@@ -18,12 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - name: Validate CITATION.cff
-        run: uvx cffconvert --validate
-      - name: Lint YAML
-        run: uvx yamllint .github CITATION.cff .yamllint.yml
-      - name: Validate JSON
-        run: |
-          for f in $(git ls-files '*.json'); do python3 -m json.tool "$f" > /dev/null || exit 1; done
-      - name: Lint workflows
-        run: uvx --from actionlint-py actionlint
+      - name: Install just
+        run: uv tool install rust-just
+      - name: Check
+        run: just check

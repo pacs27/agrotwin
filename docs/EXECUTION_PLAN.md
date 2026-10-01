@@ -37,9 +37,10 @@ Status: `[ ]` pending · `[x]` done and checked.
 ## Block B · Tooling and skeletons that compile
 
 ### B1 · Pinned toolchains
-- [ ] `rust-toolchain.toml`, `.python-version`, `.nvmrc`, `justfile` (or `Makefile`) with `fmt`, `lint`, `test`, `conformance`.
+- [x] `rust-toolchain.toml`, `.python-version`, `.nvmrc`, `justfile` (or `Makefile`) with `fmt`, `lint`, `test`, `conformance`.
 - Missing on this machine: `maturin`, `pnpm` and `just` (`cargo`, `uv` and `node` are present; Python is 3.14, pin 3.12 for PyO3/rasterio).
-- **Check:** `just check` passes from clean; same in CI.
+- Note: Rust here is a Homebrew install without `rustup`, so `rust-toolchain.toml` is only enforced in CI/rustup setups. `pnpm` run inside the repo errors because a stray `~/package.json` pins yarn; irrelevant until the JS binding exists.
+- **Check:** `just check` passes from clean (done locally; fails on a deliberately broken YAML); same in CI (verified on push).
 
 ### B2 · Rust workspace
 - [ ] Workspace `Cargo.toml` with `engine/` (empty lib with one test), strict `clippy` and `rustfmt`, `cargo-deny`.

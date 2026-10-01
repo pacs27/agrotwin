@@ -25,13 +25,13 @@ Declarative agronomic digital twin. Data are **layers** (variable + units + doma
 
 ## Commands
 
-Pending until plan step B1 (toolchains). Once it exists, the single entry point is:
+Single entry point (also what CI runs):
 
 ```
-just check    # fmt + lint + test + conformance (also run by CI)
+just check    # fmt + lint + test + conformance
 ```
 
-Until then there is nothing to build; validate what exists (e.g. `uvx cffconvert --validate` for `CITATION.cff`).
+Individual recipes: `just fmt | lint | test | conformance`. Rust and conformance recipes switch on when `Cargo.toml` (B2) and `tests/conformance/run.py` (C3) exist. Toolchains are pinned in `rust-toolchain.toml`, `.python-version` (3.12) and `.nvmrc` (22). Needed locally: `just`, `uv`, `maturin`, `pnpm`, and a Rust toolchain (rustup honors the pin; a Homebrew Rust ignores it).
 
 ## Conventions
 
