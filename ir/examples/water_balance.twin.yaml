@@ -6,9 +6,9 @@ period: "2026"
 crop: olive
 
 nodes:
-  - { id: ndvi, op: sentinel2/ndvi@1, params: { cloud_max: 20 } }
-  - { id: et0, op: aemet/et0@1, params: { station: auto } }
-  - { id: rain, op: aemet/rain@1, params: { station: auto } }
+  - { id: ndvi, op: agrotwin/sentinel2@1, params: { variable: ndvi, scene: S2_20260915, cloud_max: 20 } }
+  - { id: et0, op: agrotwin/aemet@1, params: { variable: et0, station: "5402", date: 2026-09-15 } }
+  - { id: rain, op: agrotwin/aemet@1, params: { variable: rain, station: "5402", date: 2026-09-15 } }
   - { id: soil_taw, op: file/read@1, params: { uri: "file://mapa_suelo.tif", variable: taw } }
   - id: irrigation
     op: file/table@1
@@ -23,7 +23,7 @@ nodes:
     inputs: [soil_taw]
     params: { expr: "soil_taw * 0.6" } # root depth 0.6 m
   - id: depletion
-    op: python/water_balance@1 # layerfn(kind="temporal"); input order: etc, rain, irrigation, taw
+    op: agrotwin/water_balance@1 # temporal plugin; input order: etc, rain, irrigation, taw
     inputs: [etc, rain, irrigation, taw_root]
   - id: out
     op: geojson/write@1

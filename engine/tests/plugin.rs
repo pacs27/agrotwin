@@ -328,3 +328,104 @@ fn a_source_is_told_which_window_to_fill() {
     assert_eq!(run(256), expect);
     assert_eq!(run(2), expect);
 }
+
+/// `acme/running_total@1`: a temporal op. Each pixel's total so far, which needs the whole
+/// series: the value at one time depends on the times before it.
+struct RunningTotal(Manifest);
+
+impl Operator for RunningTotal {
+    fn manifest(&self) -> &Manifest {
+        &self.0
+    }
+    fn infer(&self, inputs: &[&Spec], _: &Params) -> Result<Spec, Error> {
+        Ok(Spec {
+            kind: Kind::Temporal,
+            variable: None,
+            ..inputs[0].clone()
+        })
+    }
+    fn compute(&self, _: &[&[f64]], _: &Params, _: Window) -> Result<Vec<f64>, PluginError> {
+        Err(PluginError::new("temporal only", "use compute_series"))
+    }
+    fn compute_series(
+        &self,
+        inputs: &[&[f64]],
+        _: &Params,
+        w: Window,
+        times: &[i64],
+    ) -> Result<Vec<f64>, PluginError> {
+        let cells = w.width * w.height;
+        assert_eq!(inputs[0].len(), cells * times.len());
+        let mut out = inputs[0].to_vec();
+        for k in 1..times.len() {
+            for p in 0..cells {
+                out[k * cells + p] += out[(k - 1) * cells + p];
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[test]
+fn a_temporal_plugin_sees_the_whole_series_and_feeds_other_ops() {
+    use agrotwin_engine::exec::{execute_series, Series};
+    let mut r = Registry::new();
+    let manifest = Manifest {
+        op: "acme/running_total@1".to_string(),
+        inputs: (1, 1),
+        params: vec![],
+        requires: vec![],
+    };
+    r.register(Arc::new(RunningTotal(manifest))).unwrap();
+    let graph = Graph {
+        ir: "agrotwin/1".to_string(),
+        catalog: None,
+        area: None,
+        period: None,
+        crop: None,
+        nodes: vec![
+            node(
+                "rain",
+                "core/input@1",
+                &[],
+                json!({"units": "mm", "freq": "1D"}),
+            ),
+            node("total", "acme/running_total@1", &["rain"], json!({})),
+            node(
+                "double",
+                "core/expr@1",
+                &["total"],
+                json!({"expr": "total * 2"}),
+            ),
+        ],
+    };
+    let day = 86_400;
+    let rain = Series::new(
+        vec![0, day, 2 * day],
+        vec![
+            Raster::new(2, 1, vec![1.0, 10.0]).unwrap(),
+            Raster::new(2, 1, vec![2.0, 20.0]).unwrap(),
+            Raster::new(2, 1, vec![3.0, f64::NAN]).unwrap(),
+        ],
+    )
+    .unwrap();
+    let inputs = HashMap::from([("rain".to_string(), rain)]);
+    let opts = |tile| Options {
+        tile,
+        plugins: Arc::new(r.clone()),
+        ..Options::default()
+    };
+    let out = execute_series(&graph, &inputs, &["double"], opts(1)).unwrap();
+    let d = &out["double"];
+    assert_eq!(d.times, vec![0, day, 2 * day]);
+    assert_eq!(d.steps[0].data, vec![2.0, 20.0]);
+    assert_eq!(d.steps[1].data, vec![6.0, 60.0]);
+    assert_eq!(d.steps[2].data[0], 12.0);
+    assert!(d.steps[2].data[1].is_nan());
+    // not a single raster: a temporal op needs the time axis
+    let still = HashMap::from([(
+        "rain".to_string(),
+        Raster::new(2, 1, vec![1.0, 2.0]).unwrap(),
+    )]);
+    assert!(execute(&graph, &still, &[], opts(256)).is_err());
+}

@@ -15,7 +15,7 @@ use serde::Serialize;
 use std::sync::Arc;
 
 use crate::expr::Expr;
-use crate::graph::{self, Session};
+use crate::graph::{self, Kind, Session, Spec};
 use crate::ir::{Graph, Node};
 use crate::plugin::{Registry, Window};
 use crate::time::{Freq, FREQ_HELP};
@@ -196,7 +196,11 @@ pub fn execute(
     let specs = Session::builtin()
         .with_plugins(options.plugins.clone())
         .add_graph(graph)?;
-    if let Some(n) = graph.nodes.iter().find(|n| is_temporal(n)) {
+    if let Some(n) = graph
+        .nodes
+        .iter()
+        .find(|n| is_temporal(n, &specs, &options.plugins))
+    {
         return Err(error(
             Code::BadInput,
             format!(
@@ -347,11 +351,16 @@ pub fn execute(
     Ok(out)
 }
 
-/// Time aggregates and resamples: the nodes that read one time axis and write another.
-fn is_temporal(node: &Node) -> bool {
+/// Time aggregates and resamples, and plugin ops of kind `temporal`: the nodes that read one time
+/// axis and write another (or carry state along it).
+fn is_temporal(node: &Node, specs: &HashMap<String, Spec>, plugins: &Registry) -> bool {
     node.op == "core/resample@1"
         || node.op == "core/aggregate@1"
             && node.params.get("dim").and_then(|v| v.as_str()) == Some("time")
+        || plugins.get(&node.op).is_some()
+            && specs
+                .get(&node.id)
+                .is_some_and(|s| s.kind == Kind::Temporal)
 }
 
 /// Rasters over time: `steps[k]` is the grid at `times[k]` (seconds since the epoch, ascending).
@@ -425,10 +434,17 @@ pub fn execute_series(
     // Each time aggregate in dependency order becomes an input holding its result.
     let mut g = graph.clone();
     let mut series = inputs.clone();
-    while let Some(i) =
-        (0..g.nodes.len()).find(|&i| is_temporal(&g.nodes[i]) && !has_temporal_above(&g, i))
-    {
+    let plugins = options.plugins.clone();
+    while let Some(i) = (0..g.nodes.len()).find(|&i| {
+        is_temporal(&g.nodes[i], &specs, &plugins) && !has_temporal_above(&g, i, &specs, &plugins)
+    }) {
         let node = g.nodes[i].clone();
+        if let Some(op) = plugins.get(&node.op) {
+            let reduced = temporal_plugin(&g, &node, op.as_ref(), &series, &options)?;
+            series.insert(node.id.clone(), reduced);
+            g.nodes[i] = as_input(&node, &specs[&node.id]);
+            continue;
+        }
         let source = node.inputs[0].clone();
         let above = subgraph(&g, &needed_nodes(&g, &source));
         let needed: Vec<String> = above
@@ -473,20 +489,7 @@ pub fn execute_series(
             reduce_time(&times, &rasters, to, stat.unwrap_or("mean"))?
         };
         series.insert(node.id.clone(), reduced);
-        let mut params = serde_json::Map::new();
-        params.insert("units".into(), spec.units.clone().into());
-        if let Some(v) = &spec.variable {
-            params.insert("variable".into(), v.clone().into());
-        }
-        if let Some(f) = &spec.freq {
-            params.insert("freq".into(), f.clone().into());
-        }
-        g.nodes[i] = Node {
-            id: node.id,
-            op: "core/input@1".to_string(),
-            inputs: vec![],
-            params,
-        };
+        g.nodes[i] = as_input(&node, spec);
     }
 
     // Each output runs over its own time axis (a daily total and a 6-hourly layer can both be
@@ -515,8 +518,107 @@ pub fn execute_series(
     Ok(results)
 }
 
+/// The node that stands for `node` once its series is computed: an input with the same spec.
+fn as_input(node: &Node, spec: &Spec) -> Node {
+    let mut params = serde_json::Map::new();
+    params.insert("units".into(), spec.units.clone().into());
+    if let Some(v) = &spec.variable {
+        params.insert("variable".into(), v.clone().into());
+    }
+    if let Some(f) = &spec.freq {
+        params.insert("freq".into(), f.clone().into());
+    }
+    Node {
+        id: node.id.clone(),
+        op: "core/input@1".to_string(),
+        inputs: vec![],
+        params,
+    }
+}
+
+/// Runs a temporal plugin op: its inputs are computed step by step, handed over whole as series,
+/// and the series it returns replaces the node.
+fn temporal_plugin(
+    g: &Graph,
+    node: &Node,
+    op: &dyn crate::plugin::Operator,
+    series: &HashMap<String, Series>,
+    options: &Options,
+) -> Result<Series, Error> {
+    let keep: Vec<String> = node
+        .inputs
+        .iter()
+        .flat_map(|source| needed_nodes(g, source))
+        .collect();
+    let above = subgraph(g, &keep);
+    let needed: Vec<String> = above
+        .nodes
+        .iter()
+        .filter(|n| n.op == "core/input@1")
+        .map(|n| n.id.clone())
+        .collect();
+    let (times, steps) = bind_steps(g, series, Some(&needed))?;
+    if times.is_empty() {
+        return Err(error(
+            Code::BadInput,
+            format!("`{}` works over time but its inputs have no times", node.id),
+            "bind the inputs as series with one raster per time",
+        ));
+    }
+    let wanted: Vec<&str> = node.inputs.iter().map(String::as_str).collect();
+    let mut flat: Vec<Vec<f64>> = vec![Vec::new(); wanted.len()];
+    let (mut width, mut height) = (0, 0);
+    for bound in &steps {
+        let out = execute(&above, bound, &wanted, options.clone())?;
+        for (column, id) in flat.iter_mut().zip(&wanted) {
+            let raster = &out[*id];
+            (width, height) = (raster.width, raster.height);
+            column.extend_from_slice(&raster.data);
+        }
+    }
+    let slices: Vec<&[f64]> = flat.iter().map(Vec::as_slice).collect();
+    let window = Window {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    let values = op
+        .compute_series(&slices, &node.params, window, &times)
+        .map_err(|e| {
+            error(
+                Code::PluginFailed,
+                format!("`{}` (node `{}`) failed: {}", node.op, node.id, e.detail),
+                e.fix,
+            )
+        })?;
+    let cells = width * height;
+    if values.len() != cells * times.len() {
+        return Err(error(
+            Code::PluginFailed,
+            format!(
+                "`{}` returned {} values for {} times of {width}x{height}",
+                node.op,
+                values.len(),
+                times.len()
+            ),
+            "return one width*height raster per time, one after the other",
+        ));
+    }
+    let rasters = values
+        .chunks(cells.max(1))
+        .map(|c| Raster::new(width, height, c.to_vec()))
+        .collect::<Result<Vec<_>, _>>()?;
+    Series::new(times, rasters)
+}
+
 /// Whether `g.nodes[i]` depends on another time aggregate.
-fn has_temporal_above(g: &Graph, i: usize) -> bool {
+fn has_temporal_above(
+    g: &Graph,
+    i: usize,
+    specs: &HashMap<String, Spec>,
+    plugins: &Registry,
+) -> bool {
     let index: HashMap<&str, usize> = g
         .nodes
         .iter()
@@ -529,7 +631,7 @@ fn has_temporal_above(g: &Graph, i: usize) -> bool {
         .map(|id| index[id.as_str()])
         .collect();
     while let Some(j) = stack.pop() {
-        if is_temporal(&g.nodes[j]) {
+        if is_temporal(&g.nodes[j], specs, plugins) {
             return true;
         }
         stack.extend(g.nodes[j].inputs.iter().map(|id| index[id.as_str()]));

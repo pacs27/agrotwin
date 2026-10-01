@@ -6,7 +6,7 @@ from pathlib import Path
 import agrotwin
 import pytest
 
-from agrotwin_connectors import aemet, sentinel2
+from agrotwin_plugins import aemet, sentinel2
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

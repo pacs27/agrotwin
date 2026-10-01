@@ -112,7 +112,8 @@ fn describe(py: Python<'_>, err: &PyErr, op: &str) -> (String, String, Option<St
 struct PyOperator {
     manifest: Manifest,
     infer: Py<PyAny>,
-    compute: Py<PyAny>,
+    compute: Option<Py<PyAny>>,
+    compute_series: Option<Py<PyAny>>,
 }
 
 impl Operator for PyOperator {
@@ -183,8 +184,13 @@ impl Operator for PyOperator {
             ] {
                 win.set_item(key, v).map_err(failed)?;
             }
-            let out = self
-                .compute
+            let Some(compute) = &self.compute else {
+                return Err(PluginError::new(
+                    format!("`{op}` has no `compute`"),
+                    "register it with `compute=...`, or run it over a time series",
+                ));
+            };
+            let out = compute
                 .bind(py)
                 .call1((rows, params, win))
                 .map_err(failed)?;
@@ -192,6 +198,45 @@ impl Operator for PyOperator {
                 PluginError::new(
                     format!("`{op}` compute must return a list of floats: {e}"),
                     "return `list[float]` with one value per pixel (NaN for nodata)",
+                )
+            })
+        })
+    }
+
+    fn compute_series(
+        &self,
+        inputs: &[&[f64]],
+        params: &Params,
+        window: Window,
+        times: &[i64],
+    ) -> Result<Vec<f64>, PluginError> {
+        Python::attach(|py| {
+            let op = &self.manifest.op;
+            let failed = |e: PyErr| {
+                let (detail, fix, _) = describe(py, &e, op);
+                PluginError::new(detail, fix)
+            };
+            let Some(compute) = &self.compute_series else {
+                return Err(PluginError::new(
+                    format!("`{op}` does not work over time"),
+                    "register it with `compute_series=...`",
+                ));
+            };
+            let rows = PyList::new(py, inputs.iter().map(|i| i.to_vec())).map_err(failed)?;
+            let params = from_json(py, &Value::Object(params.clone())).map_err(failed)?;
+            let win = PyDict::new(py);
+            for (key, v) in [("width", window.width), ("height", window.height)] {
+                win.set_item(key, v).map_err(failed)?;
+            }
+            let times: Vec<String> = times.iter().map(|&t| time::format_time(t)).collect();
+            let out = compute
+                .bind(py)
+                .call1((rows, params, win, times))
+                .map_err(failed)?;
+            out.extract::<Vec<f64>>().map_err(|e| {
+                PluginError::new(
+                    format!("`{op}` compute_series must return a list of floats: {e}"),
+                    "return `list[float]`: one raster per time, one after the other",
                 )
             })
         })
@@ -214,15 +259,25 @@ impl Plugins {
 
     /// Registers `op` (`namespace/name@version`). `infer(input_specs, params)` returns the output
     /// spec as a dict; `compute(inputs, params, window)` returns the output values over `window`, a dict with `x`, `y`, `width` and `height`.
-    #[pyo3(signature = (op, infer, compute, inputs=(1, 1), params=Vec::new(), requires=Vec::new()))]
+    ///
+    /// A temporal op (its spec has kind `temporal`) passes `compute=None` and
+    /// `compute_series(inputs, params, window, times)`: every input is the whole series, one
+    /// raster per time one after the other, `window` has `width` and `height`, and `times` are
+    /// ISO 8601 strings. It returns the output series in the same layout.
+    #[pyo3(signature = (
+        op, infer, compute=None, inputs=(1, 1), params=Vec::new(), requires=Vec::new(),
+        compute_series=None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
     fn register(
         &mut self,
         op: String,
         infer: Py<PyAny>,
-        compute: Py<PyAny>,
+        compute: Option<Py<PyAny>>,
         inputs: (usize, usize),
         params: Vec<String>,
         requires: Vec<String>,
+        compute_series: Option<Py<PyAny>>,
     ) -> PyResult<()> {
         let manifest = Manifest {
             op,
@@ -234,6 +289,7 @@ impl Plugins {
             manifest,
             infer,
             compute,
+            compute_series,
         };
         self.registry
             .register(Arc::new(operator))

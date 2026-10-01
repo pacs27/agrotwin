@@ -3,8 +3,9 @@
 //! runtime behind it (native Rust, in-process Python, WASM, remote), so a plugin op goes through
 //! the same `graph.add` checks and the same executor as a built-in one.
 //!
-//! This first slice covers pointwise ops and sources (connectors): `compute` maps the values of
-//! the inputs over one window of the grid to the values of the output over that window.
+//! This slice covers pointwise ops and sources (connectors), whose `compute` maps the values of the
+//! inputs over one window of the grid to the values of the output over that window, and temporal
+//! ops, whose `compute_series` maps whole series to a series (a balance that carries state).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -79,6 +80,23 @@ pub trait Operator: Send + Sync {
         params: &Params,
         window: Window,
     ) -> Result<Vec<f64>, PluginError>;
+
+    /// For an op whose spec has kind `temporal`: the output over every time at once. Each input
+    /// holds one `window.width * window.height` raster per time, one after the other, and so
+    /// must the result; `times` are seconds since the epoch, ascending, the same for every
+    /// input. The window is the whole grid: a temporal op carries state from one time to the next.
+    fn compute_series(
+        &self,
+        _inputs: &[&[f64]],
+        _params: &Params,
+        _window: Window,
+        _times: &[i64],
+    ) -> Result<Vec<f64>, PluginError> {
+        Err(PluginError::new(
+            "this op does not work over time",
+            "return kind `pointwise` from `infer`, or implement `compute_series`",
+        ))
+    }
 }
 
 /// The plugin ops a session knows besides the built-in ones.
@@ -177,10 +195,10 @@ impl Registry {
             detail: format!("`{op}` returned a bad spec: {detail}"),
             fix: vec![fix],
         };
-        if !matches!(spec.kind, Kind::Source | Kind::Pointwise) {
+        if !matches!(spec.kind, Kind::Source | Kind::Pointwise | Kind::Temporal) {
             return Err(bad(
                 format!("kind {:?} is not supported for plugins yet", spec.kind),
-                "return kind `source` (no inputs) or `pointwise`".to_string(),
+                "return kind `source` (no inputs), `pointwise` or `temporal`".to_string(),
             ));
         }
         if let Err(e) = crate::units::Unit::parse(&spec.units) {

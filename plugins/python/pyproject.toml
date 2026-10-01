@@ -3,15 +3,15 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "agrotwin-connectors"
+name = "agrotwin-plugins"
 version = "0.0.0"
-description = "Connectors (sentinel2, aemet) as in-process agrotwin plugins"
+description = "In-process agrotwin plugins: connectors (sentinel2, aemet, table) and the water balance"
 requires-python = ">=3.12"
 license = { text = "Apache-2.0" }
 dependencies = ["agrotwin"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/agrotwin_connectors"]
+packages = ["src/agrotwin_plugins"]
 
 [tool.uv.sources]
 agrotwin = { path = "../../bindings/python" }

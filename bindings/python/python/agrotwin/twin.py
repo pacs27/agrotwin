@@ -100,6 +100,50 @@ class Twin:
 
         return decorate
 
+    def temporal(
+        self,
+        op: str,
+        units: str | None = None,
+        inputs: int | tuple[int, int] = 1,
+        params: Iterable[str] = (),
+    ) -> Callable:
+        """Registers a Python function as an op over time (a balance that carries state).
+
+        The function gets, for each input, the list of its rasters over time (each a flat list of
+        values), then `times` (ISO 8601 strings) and the params as keywords, and returns the
+        output rasters over time in the same layout. The result is a `temporal` layer measured
+        in `units` (default: those of the first input), on the first input's frequency.
+        """
+        low, high = (inputs, inputs) if isinstance(inputs, int) else inputs
+
+        def decorate(fn: Callable) -> Callable[..., Layer]:
+            def infer(specs, _params):
+                return {**specs[0], "units": units or specs[0]["units"], "kind": "temporal"}
+
+            def compute_series(columns, params, window, times):
+                cells = window["width"] * window["height"]
+                series = [
+                    [c[k * cells : (k + 1) * cells] for k in range(len(times))] for c in columns
+                ]
+                rasters = fn(*series, times=times, **params)
+                return [v for raster in rasters for v in raster]
+
+            self.plugins.register(
+                op,
+                infer,
+                inputs=(low, high),
+                params=list(params),
+                compute_series=compute_series,
+            )
+
+            def build(*layers: Layer, name: str | None = None, **kw) -> Layer:
+                return self._new(op, layers, name, **kw)
+
+            build.__name__ = fn.__name__
+            return build
+
+        return decorate
+
     # --- asking the engine ----------------------------------------------------------------
 
     def graph(self, *layers: Layer) -> dict:
@@ -170,13 +214,25 @@ class Layer:
         """Runs the graph up to this layer: `(width, height, values)`."""
         return self.twin.run(self, inputs=inputs, tile=tile)[self.id]
 
-    def save(self, path: str, inputs=None, georef: dict | None = None, property: str | None = None):
+    def save(
+        self,
+        path: str,
+        inputs=None,
+        georef: dict | None = None,
+        property: str | None = None,
+        at: str | None = None,
+    ):
         """Runs the graph and writes this layer; the format comes from the extension of `path`.
 
         `georef` is the `geo_transform`/`projection` of a raster read with `agrotwin.read_file`.
+        A layer over time is written at `at` (an index into its times; default the last one).
         """
-        raster = self.load(inputs)
-        _native.write(path, raster, georef, property or self.id)
+        loaded = self.load(inputs)
+        if len(loaded) == 4:
+            w, h, data, times = loaded
+            k = len(times) - 1 if at is None else at
+            loaded = (w, h, data[k * w * h : (k + 1) * w * h])
+        _native.write(path, loaded, georef, property or self.id)
 
     def named(self, name: str) -> Layer:
         """The same layer under a name you choose (a rename: no node is added)."""
