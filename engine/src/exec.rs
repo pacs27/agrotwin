@@ -12,9 +12,12 @@ use std::fmt;
 
 use serde::Serialize;
 
+use std::sync::Arc;
+
 use crate::expr::Expr;
 use crate::graph::{self, Session};
 use crate::ir::{Graph, Node};
+use crate::plugin::Registry;
 use crate::time::{Freq, FREQ_HELP};
 use crate::units::Unit;
 
@@ -63,6 +66,8 @@ pub enum Code {
     BadInput,
     /// A requested output is not a node of the graph.
     UnknownOutput,
+    /// A plugin op failed or returned something the engine cannot use.
+    PluginFailed,
 }
 
 impl Code {
@@ -71,6 +76,7 @@ impl Code {
             Code::Invalid => "Invalid",
             Code::BadInput => "BadInput",
             Code::UnknownOutput => "UnknownOutput",
+            Code::PluginFailed => "PluginFailed",
         }
     }
 }
@@ -114,13 +120,15 @@ impl From<graph::Error> for Error {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Options {
     /// Side of the square tiles the output is cut into.
     pub tile: usize,
     /// Test hook: use this halo for every neighborhood op instead of the one in the manifest.
     /// Setting it below the real halo breaks tile independence on purpose.
     pub force_halo: Option<usize>,
+    /// Plugin ops the graph may use besides the built-in ones.
+    pub plugins: Arc<Registry>,
 }
 
 impl Default for Options {
@@ -128,6 +136,7 @@ impl Default for Options {
         Self {
             tile: 256,
             force_halo: None,
+            plugins: Arc::new(Registry::new()),
         }
     }
 }
@@ -171,6 +180,7 @@ struct Run<'a> {
     width: usize,
     height: usize,
     force_halo: Option<usize>,
+    plugins: &'a Registry,
 }
 
 /// Runs `graph` and returns the rasters of the nodes in `want` (every node nothing else reads
@@ -183,7 +193,9 @@ pub fn execute(
     options: Options,
 ) -> Result<HashMap<String, Raster>, Error> {
     let graph = &graph::normalize_graph(graph)?;
-    let specs = Session::builtin().add_graph(graph)?;
+    let specs = Session::builtin()
+        .with_plugins(options.plugins.clone())
+        .add_graph(graph)?;
     if let Some(n) = graph.nodes.iter().find(|n| is_temporal(n)) {
         return Err(error(
             Code::BadInput,
@@ -272,6 +284,7 @@ pub fn execute(
         width,
         height,
         force_halo: options.force_halo,
+        plugins: &options.plugins,
     };
 
     let tile = options.tile.max(1);
@@ -385,7 +398,9 @@ pub fn execute_series(
     options: Options,
 ) -> Result<HashMap<String, Series>, Error> {
     let graph = &graph::normalize_graph(graph)?;
-    let specs = Session::builtin().add_graph(graph)?;
+    let specs = Session::builtin()
+        .with_plugins(options.plugins.clone())
+        .add_graph(graph)?;
     let index: HashMap<&str, usize> = graph
         .nodes
         .iter()
@@ -432,7 +447,7 @@ pub fn execute_series(
         }
         let mut rasters = Vec::with_capacity(steps.len());
         for bound in &steps {
-            let mut out = execute(&above, bound, &[&source], options)?;
+            let mut out = execute(&above, bound, &[&source], options.clone())?;
             rasters.push(out.remove(&source).expect("asked for above"));
         }
         let to = node
@@ -489,7 +504,7 @@ pub fn execute_series(
         let (times, steps) = bind_steps(&own, &series, None)?;
         let mut collected: HashMap<String, Vec<Raster>> = HashMap::new();
         for bound in &steps {
-            for (key, raster) in execute(&own, bound, &[id.as_str()], options)? {
+            for (key, raster) in execute(&own, bound, &[id.as_str()], options.clone())? {
                 collected.entry(key).or_default().push(raster);
             }
         }
@@ -853,6 +868,29 @@ impl Run<'_> {
                 let wide = region.grow(reach, self.width, self.height);
                 let a = self.eval(self.index[node.inputs[0].as_str()], wide, cache)?;
                 focal_mean(&a, wide, region, r, self.width, self.height)
+            }
+            other if self.plugins.get(other).is_some() => {
+                let op = self.plugins.get(other).expect("checked");
+                let cols = self.inputs_of(node, region, cache)?;
+                let slices: Vec<&[f64]> = cols.iter().map(|c| c.as_slice()).collect();
+                let out = op.compute(&slices, &node.params, w, h).map_err(|e| {
+                    error(
+                        Code::PluginFailed,
+                        format!("`{}` (node `{}`) failed: {}", other, node.id, e.detail),
+                        e.fix,
+                    )
+                })?;
+                if out.len() != w * h {
+                    return Err(error(
+                        Code::PluginFailed,
+                        format!(
+                            "`{other}` returned {} values for a {w}x{h} region",
+                            out.len()
+                        ),
+                        "return exactly width*height values, row by row",
+                    ));
+                }
+                out
             }
             other => {
                 return Err(error(

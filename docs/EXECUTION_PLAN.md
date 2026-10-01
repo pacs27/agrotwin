@@ -121,7 +121,10 @@ Ground rules for the whole block:
 - **Check:** one conformance `run` case per operation, including a rejected-formula case with a `fix`.
 
 ### D8 · In-process Python plugins and connectors
-- [ ] Python plugin runtime (in-process) honoring the common plugin contract; `file` connector (GeoTIFF/GeoJSON/CSV); `sentinel2` and `aemet` against recorded fixtures.
+- [x] D8a · plugin contract in the engine (`engine/src/plugin.rs`): `Manifest`, `Operator { infer, compute }`, `Registry`; plugin ops go through `graph.add` (arity and params from the manifest, returned spec canonicalized and checked) and the executor (pointwise ops and sources); a failing plugin is `PluginFailed` with a `fix`.
+- [ ] D8b · in-process Python runtime in `bindings/python` (PyO3): a Python callable registered as an `Operator`; Python exceptions become `PluginFailed` with a `fix`.
+- [ ] D8c · `file` connector (GeoTIFF/GeoJSON/CSV).
+- [ ] D8d · `sentinel2` and `aemet` against recorded fixtures (needs the domain/resolution of D7b-2c for the spec of a layer).
 - **Check:** each connector returns a layer with the right spec from fixtures; a plugin that fails produces an error with a `fix`.
 
 ### D9 · Python binding

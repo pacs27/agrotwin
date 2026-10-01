@@ -6,6 +6,7 @@ pub mod expr;
 pub mod graph;
 pub mod ir;
 pub mod plan;
+pub mod plugin;
 #[cfg(feature = "gdal")]
 pub mod raster_io;
 pub mod time;

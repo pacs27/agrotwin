@@ -17,6 +17,7 @@ use serde_json::Value;
 use crate::catalog::Catalog;
 use crate::expr::Expr;
 use crate::ir::{Graph, Node};
+use crate::plugin::Registry;
 use crate::time::{Freq, FREQ_HELP};
 use crate::units::{self, Terms, Unit};
 
@@ -145,6 +146,8 @@ enum Arity {
     Exactly(usize),
     AtLeastOne,
     OneOrTwo,
+    /// A plugin's declared `(min, max)` inputs.
+    Range(usize, usize),
 }
 
 const OPS: &[(&str, Arity)] = &[
@@ -165,6 +168,7 @@ const OPS: &[(&str, Arity)] = &[
 #[derive(Debug, Clone)]
 pub struct Session {
     catalog: Catalog,
+    plugins: std::sync::Arc<Registry>,
     specs: HashMap<String, Spec>,
 }
 
@@ -172,8 +176,15 @@ impl Session {
     pub fn new(catalog: Catalog) -> Self {
         Self {
             catalog,
+            plugins: std::sync::Arc::new(Registry::new()),
             specs: HashMap::new(),
         }
+    }
+
+    /// The same session, also knowing the ops of `plugins`.
+    pub fn with_plugins(mut self, plugins: std::sync::Arc<Registry>) -> Self {
+        self.plugins = plugins;
+        self
     }
 
     /// A session over the catalog shipped with this build.
@@ -199,19 +210,39 @@ impl Session {
                 "give each node a unique id",
             ));
         }
-        let Some(&(_, arity)) = OPS.iter().find(|(op, _)| *op == node.op) else {
-            let known: Vec<&str> = OPS.iter().map(|(op, _)| *op).collect();
-            return Err(error(
-                Code::UnknownOp,
-                "/op",
-                format!("unknown op `{}`", node.op),
-                format!("use one of: {}", known.join(", ")),
-            ));
+        let plugin = self.plugins.get(&node.op).cloned();
+        let arity = match (OPS.iter().find(|(op, _)| *op == node.op), &plugin) {
+            (Some(&(_, arity)), _) => arity,
+            (None, Some(p)) => {
+                let (lo, hi) = p.manifest().inputs;
+                Arity::Range(lo, hi)
+            }
+            (None, None) => {
+                let known: Vec<&str> = OPS
+                    .iter()
+                    .map(|(op, _)| *op)
+                    .chain(self.plugins.ids())
+                    .collect();
+                return Err(error(
+                    Code::UnknownOp,
+                    "/op",
+                    format!("unknown op `{}`", node.op),
+                    format!("use one of: {}", known.join(", ")),
+                ));
+            }
         };
         let (ok, wanted) = match arity {
             Arity::Exactly(n) => (node.inputs.len() == n, format!("exactly {n}")),
             Arity::AtLeastOne => (!node.inputs.is_empty(), "at least 1".to_string()),
             Arity::OneOrTwo => ((1..=2).contains(&node.inputs.len()), "1 or 2".to_string()),
+            Arity::Range(lo, hi) => (
+                (lo..=hi).contains(&node.inputs.len()),
+                if lo == hi {
+                    format!("exactly {lo}")
+                } else {
+                    format!("{lo} to {hi}")
+                },
+            ),
         };
         if !ok {
             return Err(error(
@@ -238,6 +269,13 @@ impl Session {
             inputs.push(spec);
         }
         let spec = match node.op.as_str() {
+            _ if plugin.is_some() => {
+                let op = plugin.as_ref().expect("checked");
+                let allowed: Vec<&str> = op.manifest().params.iter().map(String::as_str).collect();
+                check_params(node, &allowed)?;
+                let spec = op.infer(&inputs, &node.params)?;
+                Registry::check_spec(&node.op, spec)?
+            }
             "core/const@1" | "core/input@1" => self.infer_source(node)?,
             "core/focal_mean@1" => infer_focal_mean(node, inputs[0])?,
             "core/expr@1" => infer_expr(node, &inputs)?,
@@ -441,7 +479,7 @@ pub fn normalize_node(
 
 /// `EPSG:<code>` from `EPSG:32630`, `epsg:32630`, `EPSG::32630`, `32630` or
 /// `urn:ogc:def:crs:EPSG::32630`.
-fn crs_canonical(text: &str) -> Result<String, Error> {
+pub(crate) fn crs_canonical(text: &str) -> Result<String, Error> {
     let t = text.trim().to_ascii_lowercase();
     let code = t
         .strip_prefix("urn:ogc:def:crs:")

@@ -1,0 +1,200 @@
+//! The plugin contract (README section 4): an [`Operator`] has a manifest, infers its output
+//! spec from its input specs, and computes values. The engine sees an `Operator`, never the
+//! runtime behind it (native Rust, in-process Python, WASM, remote), so a plugin op goes through
+//! the same `graph.add` checks and the same executor as a built-in one.
+//!
+//! This first slice covers pointwise ops and sources (connectors): `compute` maps the values of
+//! the inputs over one region of the grid to the values of the output over that region.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
+
+use serde_json::{Map, Value};
+
+use crate::graph::{Error, Spec};
+
+/// What a plugin op declares about itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Manifest {
+    /// `namespace/name@version`, e.g. `agrotwin/kc_olive@1`.
+    pub op: String,
+    /// Inclusive range of inputs. `(0, 0)` is a source (connector).
+    pub inputs: (usize, usize),
+    /// Every param the op reads. Anything else is rejected at `graph.add`.
+    pub params: Vec<String>,
+    /// What the runtime needs, e.g. `python>=3.11`. Checked by the plan, not by the op.
+    pub requires: Vec<String>,
+}
+
+/// A compute failure inside a plugin. It always says how to fix it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginError {
+    pub detail: String,
+    pub fix: String,
+}
+
+impl PluginError {
+    pub fn new(detail: impl Into<String>, fix: impl Into<String>) -> Self {
+        Self {
+            detail: detail.into(),
+            fix: fix.into(),
+        }
+    }
+}
+
+impl fmt::Display for PluginError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} (fix: {})", self.detail, self.fix)
+    }
+}
+
+impl std::error::Error for PluginError {}
+
+pub type Params = Map<String, Value>;
+
+pub trait Operator: Send + Sync {
+    fn manifest(&self) -> &Manifest;
+
+    /// The spec of the output. Errors carry a JSON pointer into the node (`/params/...`) and a
+    /// `fix`, like every `graph.add` error. The engine checks what comes back (see
+    /// [`Registry::check_spec`]).
+    fn infer(&self, inputs: &[&Spec], params: &Params) -> Result<Spec, Error>;
+
+    /// Values of the output over one region, row-major, `width * height` of them. Each input is
+    /// the same length. Nodata is `NaN`.
+    fn compute(
+        &self,
+        inputs: &[&[f64]],
+        params: &Params,
+        width: usize,
+        height: usize,
+    ) -> Result<Vec<f64>, PluginError>;
+}
+
+/// The plugin ops a session knows besides the built-in ones.
+#[derive(Clone, Default)]
+pub struct Registry {
+    ops: BTreeMap<String, Arc<dyn Operator>>,
+}
+
+impl fmt::Debug for Registry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.ops.keys()).finish()
+    }
+}
+
+/// `namespace/name@version` with lowercase `[a-z0-9_]` words and a numeric version.
+fn valid_op_id(op: &str) -> bool {
+    let word = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    };
+    let Some((path, version)) = op.split_once('@') else {
+        return false;
+    };
+    let Some((ns, name)) = path.split_once('/') else {
+        return false;
+    };
+    word(ns) && word(name) && !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit())
+}
+
+impl Registry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers an operator. The op id must be `namespace/name@version`, outside `core/` (which
+    /// is the engine's), and not taken.
+    pub fn register(&mut self, op: Arc<dyn Operator>) -> Result<(), Error> {
+        let manifest = op.manifest();
+        let id = manifest.op.clone();
+        let reject = |detail: String, fix: &str| {
+            Err(Error {
+                code: crate::graph::Code::InvalidParam,
+                r#where: "/op".to_string(),
+                detail,
+                fix: vec![fix.to_string()],
+            })
+        };
+        if !valid_op_id(&id) {
+            return reject(
+                format!("`{id}` is not a valid op id"),
+                "name it `namespace/name@version`, e.g. `acme/kc_olive@1`",
+            );
+        }
+        if id.starts_with("core/") {
+            return reject(
+                format!("`{id}` is in the reserved `core/` namespace"),
+                "pick your own namespace, e.g. `acme/...`",
+            );
+        }
+        if manifest.inputs.0 > manifest.inputs.1 {
+            return reject(
+                format!(
+                    "`{id}` declares inputs {:?}, min above max",
+                    manifest.inputs
+                ),
+                "declare `inputs` as (min, max) with min <= max",
+            );
+        }
+        if self.ops.contains_key(&id) {
+            return reject(
+                format!("`{id}` is already registered"),
+                "register each op once, or bump its version (`@2`)",
+            );
+        }
+        self.ops.insert(id, op);
+        Ok(())
+    }
+
+    pub fn get(&self, op: &str) -> Option<&Arc<dyn Operator>> {
+        self.ops.get(op)
+    }
+
+    /// Registered op ids, sorted.
+    pub fn ids(&self) -> Vec<&str> {
+        self.ops.keys().map(String::as_str).collect()
+    }
+
+    /// Every spec a plugin returns goes through the same rules as a built-in one: a source or a
+    /// pointwise kind, UCUM units, canonical `freq` and `crs`. Returns the spec rewritten.
+    pub fn check_spec(op: &str, mut spec: Spec) -> Result<Spec, Error> {
+        use crate::graph::{Code, Kind};
+        let bad = |detail: String, fix: String| Error {
+            code: Code::InvalidParam,
+            r#where: "/op".to_string(),
+            detail: format!("`{op}` returned a bad spec: {detail}"),
+            fix: vec![fix],
+        };
+        if !matches!(spec.kind, Kind::Source | Kind::Pointwise) {
+            return Err(bad(
+                format!("kind {:?} is not supported for plugins yet", spec.kind),
+                "return kind `source` (no inputs) or `pointwise`".to_string(),
+            ));
+        }
+        if let Err(e) = crate::units::Unit::parse(&spec.units) {
+            return Err(bad(e.detail, e.fix));
+        }
+        if let Some(freq) = &spec.freq {
+            let f = crate::time::Freq::parse(freq).map_err(|why| {
+                bad(
+                    format!("freq `{freq}`: {why}"),
+                    format!(
+                        "return a frequency such as `P1D`: {}",
+                        crate::time::FREQ_HELP
+                    ),
+                )
+            })?;
+            spec.freq = Some(f.canonical());
+        }
+        if let Some(crs) = &spec.crs {
+            spec.crs = Some(
+                crate::graph::crs_canonical(crs)
+                    .map_err(|e| bad(e.detail, e.fix.first().cloned().unwrap_or_default()))?,
+            );
+        }
+        Ok(spec)
+    }
+}

@@ -1,0 +1,273 @@
+//! The plugin contract: a plugin op goes through the same `graph.add` and executor as a built-in.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use agrotwin_engine::exec::{execute, Code as ExecCode, Options, Raster};
+use agrotwin_engine::graph::{Code, Error, Kind, Session, Spec};
+use agrotwin_engine::ir::{Graph, Node};
+use agrotwin_engine::plugin::{Manifest, Operator, Params, PluginError, Registry};
+use serde_json::{json, Value};
+
+/// `acme/scale@1`: multiplies its one input by `factor` and says the result is in `units`.
+struct Scale {
+    manifest: Manifest,
+    fail: bool,
+}
+
+impl Scale {
+    fn new(op: &str, fail: bool) -> Self {
+        Self {
+            manifest: Manifest {
+                op: op.to_string(),
+                inputs: (1, 1),
+                params: vec!["factor".to_string(), "units".to_string()],
+                requires: vec![],
+            },
+            fail,
+        }
+    }
+}
+
+impl Operator for Scale {
+    fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    fn infer(&self, inputs: &[&Spec], params: &Params) -> Result<Spec, Error> {
+        if !params.get("factor").is_some_and(Value::is_number) {
+            return Err(Error {
+                code: Code::InvalidParam,
+                r#where: "/params/factor".to_string(),
+                detail: "`factor` must be a number".to_string(),
+                fix: vec!["set `factor: <number>`".to_string()],
+            });
+        }
+        let units = params
+            .get("units")
+            .and_then(Value::as_str)
+            .unwrap_or(&inputs[0].units);
+        Ok(Spec {
+            variable: None,
+            units: units.to_string(),
+            kind: Kind::Pointwise,
+            freq: inputs[0].freq.clone(),
+            crs: inputs[0].crs.clone(),
+        })
+    }
+
+    fn compute(
+        &self,
+        inputs: &[&[f64]],
+        params: &Params,
+        _w: usize,
+        _h: usize,
+    ) -> Result<Vec<f64>, PluginError> {
+        if self.fail {
+            return Err(PluginError::new(
+                "model file missing",
+                "reinstall the plugin",
+            ));
+        }
+        let k = params["factor"].as_f64().unwrap_or(1.0);
+        Ok(inputs[0].iter().map(|x| x * k).collect())
+    }
+}
+
+fn registry(op: &str, fail: bool) -> Arc<Registry> {
+    let mut r = Registry::new();
+    r.register(Arc::new(Scale::new(op, fail))).unwrap();
+    Arc::new(r)
+}
+
+fn node(id: &str, op: &str, inputs: &[&str], params: Value) -> Node {
+    Node {
+        id: id.to_string(),
+        op: op.to_string(),
+        inputs: inputs.iter().map(|s| s.to_string()).collect(),
+        params: params.as_object().cloned().unwrap_or_default(),
+    }
+}
+
+fn graph() -> Graph {
+    Graph {
+        ir: "agrotwin/1".to_string(),
+        catalog: None,
+        area: None,
+        period: None,
+        crop: None,
+        nodes: vec![
+            node("rain", "core/input@1", &[], json!({"units": "mm"})),
+            node(
+                "metres",
+                "acme/scale@1",
+                &["rain"],
+                json!({"factor": 0.001, "units": "m"}),
+            ),
+        ],
+    }
+}
+
+#[test]
+fn plugin_op_is_inferred_like_a_built_in() {
+    let mut s = Session::builtin().with_plugins(registry("acme/scale@1", false));
+    s.add(&graph().nodes[0]).unwrap();
+    let added = s.add(&graph().nodes[1]).unwrap();
+    assert_eq!(added.spec.units, "m");
+    assert_eq!(added.spec.kind, Kind::Pointwise);
+}
+
+#[test]
+fn unknown_op_lists_the_plugins() {
+    let s = &mut Session::builtin().with_plugins(registry("acme/scale@1", false));
+    let e = s
+        .add(&node("x", "acme/nope@1", &[], json!({})))
+        .unwrap_err();
+    assert_eq!(e.code, Code::UnknownOp);
+    assert!(e.fix[0].contains("acme/scale@1"), "{e}");
+}
+
+#[test]
+fn params_and_arity_are_checked_from_the_manifest() {
+    let mut s = Session::builtin().with_plugins(registry("acme/scale@1", false));
+    s.add(&graph().nodes[0]).unwrap();
+    let e = s
+        .add(&node(
+            "a",
+            "acme/scale@1",
+            &["rain"],
+            json!({"factor": 2, "oops": 1}),
+        ))
+        .unwrap_err();
+    assert_eq!(
+        (e.code, e.r#where.as_str()),
+        (Code::InvalidParam, "/params/oops")
+    );
+    assert!(e.fix[0].contains("factor"), "{e}");
+    let e = s
+        .add(&node("b", "acme/scale@1", &[], json!({"factor": 2})))
+        .unwrap_err();
+    assert_eq!(e.code, Code::WrongArity);
+    let e = s
+        .add(&node("c", "acme/scale@1", &["rain"], json!({})))
+        .unwrap_err();
+    assert_eq!(e.r#where, "/params/factor");
+}
+
+#[test]
+fn plugin_computes_in_the_executor() {
+    let opts = Options {
+        plugins: registry("acme/scale@1", false),
+        ..Options::default()
+    };
+    let inputs = HashMap::from([(
+        "rain".to_string(),
+        Raster::new(2, 1, vec![10.0, 20.0]).unwrap(),
+    )]);
+    let out = execute(&graph(), &inputs, &[], opts).unwrap();
+    assert_eq!(out["metres"].data, vec![0.01, 0.02]);
+}
+
+#[test]
+fn failing_plugin_gives_an_error_with_a_fix() {
+    let opts = Options {
+        plugins: registry("acme/scale@1", true),
+        ..Options::default()
+    };
+    let inputs = HashMap::from([(
+        "rain".to_string(),
+        Raster::new(2, 1, vec![1.0, 2.0]).unwrap(),
+    )]);
+    let e = execute(&graph(), &inputs, &[], opts).unwrap_err();
+    assert_eq!(e.code, ExecCode::PluginFailed);
+    assert!(
+        e.detail.contains("model file missing") && e.detail.contains("metres"),
+        "{e}"
+    );
+    assert_eq!(e.fix, "reinstall the plugin");
+}
+
+#[test]
+fn without_the_registry_the_op_is_unknown() {
+    let inputs = HashMap::from([("rain".to_string(), Raster::new(1, 1, vec![1.0]).unwrap())]);
+    let e = execute(&graph(), &inputs, &[], Options::default()).unwrap_err();
+    assert!(e.detail.contains("UnknownOp"), "{e}");
+}
+
+#[test]
+fn registering_rejects_bad_ids_and_duplicates() {
+    let mut r = Registry::new();
+    for bad in [
+        "scale",
+        "core/mul@2",
+        "Acme/scale@1",
+        "acme/scale@x",
+        "acme/scale",
+    ] {
+        let e = r.register(Arc::new(Scale::new(bad, false))).unwrap_err();
+        assert!(!e.fix.is_empty(), "{bad}");
+    }
+    r.register(Arc::new(Scale::new("acme/scale@1", false)))
+        .unwrap();
+    assert!(r
+        .register(Arc::new(Scale::new("acme/scale@1", false)))
+        .is_err());
+    r.register(Arc::new(Scale::new("acme/scale@2", false)))
+        .unwrap();
+}
+
+/// A plugin cannot smuggle a bad spec past the engine.
+struct BadSpec(Manifest, Spec);
+
+impl Operator for BadSpec {
+    fn manifest(&self) -> &Manifest {
+        &self.0
+    }
+    fn infer(&self, _: &[&Spec], _: &Params) -> Result<Spec, Error> {
+        Ok(self.1.clone())
+    }
+    fn compute(
+        &self,
+        _: &[&[f64]],
+        _: &Params,
+        w: usize,
+        h: usize,
+    ) -> Result<Vec<f64>, PluginError> {
+        Ok(vec![0.0; w * h])
+    }
+}
+
+#[test]
+fn plugin_specs_are_canonicalized_and_checked() {
+    let manifest = Manifest {
+        op: "acme/src@1".to_string(),
+        inputs: (0, 0),
+        params: vec![],
+        requires: vec![],
+    };
+    let spec = |units: &str, freq: Option<&str>, kind| Spec {
+        variable: None,
+        units: units.to_string(),
+        kind,
+        freq: freq.map(str::to_string),
+        crs: Some("epsg:32630".to_string()),
+    };
+    let add = |s: Spec| {
+        let mut r = Registry::new();
+        r.register(Arc::new(BadSpec(manifest.clone(), s))).unwrap();
+        Session::builtin()
+            .with_plugins(Arc::new(r))
+            .add(&node("x", "acme/src@1", &[], json!({})))
+    };
+    let ok = add(spec("mm", Some("24h"), Kind::Source)).unwrap();
+    assert_eq!(ok.spec.freq.as_deref(), Some("P1D"));
+    assert_eq!(ok.spec.crs.as_deref(), Some("EPSG:32630"));
+    for bad in [
+        spec("furlongs/fortnight", None, Kind::Source),
+        spec("mm", Some("1m"), Kind::Source),
+        spec("mm", None, Kind::Focal),
+    ] {
+        let e = add(bad).unwrap_err();
+        assert!(e.detail.contains("acme/src@1") && !e.fix.is_empty(), "{e}");
+    }
+}

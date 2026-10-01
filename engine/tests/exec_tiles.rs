@@ -131,6 +131,7 @@ fn filter_depends_on_its_halo() {
         Options {
             tile,
             force_halo: Some(0),
+            ..Options::default()
         },
     );
     assert_ne!(
@@ -170,6 +171,7 @@ fn a_wider_filter_needs_a_wider_halo() {
         Options {
             tile: 7,
             force_halo: Some(1),
+            ..Options::default()
         },
     );
     assert_ne!(whole["smooth"], short["smooth"]);
