@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: "If you use agrotwin in your work, please cite it as below."
+title: "agrotwin"
+type: software
+license: Apache-2.0
+authors:
+  - family-names: "Puig Pérez-Barquero"
+    given-names: "Francisco"
+repository-code: "https://github.com/pacs27/agrotwin"
+abstract: "Declarative agronomic digital twin: variables with meaning, layers over spatial domains, HuggingFace-style models and a language-independent engine."
+keywords:
+  - digital twin
+  - agriculture
+  - geospatial
