@@ -1,0 +1,4 @@
+ir: agrotwin/1
+nodes:
+  - { id: ndvi, op: core/input@1, params: { units: "1", variable: ndvi, freq: 1D } }
+  - { id: weekly, op: core/aggregate@1, inputs: [ndvi], params: { dim: time, to: week } }

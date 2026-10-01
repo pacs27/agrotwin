@@ -17,6 +17,7 @@ use serde_json::Value;
 use crate::catalog::Catalog;
 use crate::expr::Expr;
 use crate::ir::{Graph, Node};
+use crate::time::{Freq, FREQ_HELP};
 use crate::units::{self, Terms, Unit};
 
 /// What an op does to its inputs, which decides how it can be planned (README section 8).
@@ -29,6 +30,9 @@ pub enum Kind {
     Focal,
     /// Collapses a dimension (space → zones). Needs every tile, so it can only be a final output.
     Reduce,
+    /// Collapses time (`core/aggregate@1` with `dim: time`): one result per output period, so
+    /// every step of the period is needed.
+    Temporal,
 }
 
 /// Inferred description of a node's output. `variable` is a catalog alias and is only set when
@@ -137,6 +141,7 @@ fn unit_error(at: &str, e: units::UnitError) -> Error {
 enum Arity {
     Exactly(usize),
     AtLeastOne,
+    OneOrTwo,
 }
 
 const OPS: &[(&str, Arity)] = &[
@@ -149,7 +154,7 @@ const OPS: &[(&str, Arity)] = &[
     ("core/expr@1", Arity::AtLeastOne),
     ("core/where@1", Arity::Exactly(3)),
     ("core/clip@1", Arity::Exactly(1)),
-    ("core/aggregate@1", Arity::Exactly(2)),
+    ("core/aggregate@1", Arity::OneOrTwo),
 ];
 
 /// An open graph being built node by node.
@@ -200,6 +205,7 @@ impl Session {
         let (ok, wanted) = match arity {
             Arity::Exactly(n) => (node.inputs.len() == n, format!("exactly {n}")),
             Arity::AtLeastOne => (!node.inputs.is_empty(), "at least 1".to_string()),
+            Arity::OneOrTwo => ((1..=2).contains(&node.inputs.len()), "1 or 2".to_string()),
         };
         if !ok {
             return Err(error(
@@ -509,43 +515,57 @@ fn stat_from_cf(word: &str) -> Option<&'static str> {
     }
 }
 
-/// The statistic the catalog gives for aggregating `alias` over space.
-pub(crate) fn catalog_stat(catalog: &Catalog, alias: &str) -> Option<&'static str> {
-    catalog
-        .get(alias)?
-        .cell_methods
-        .area
-        .as_deref()
-        .and_then(stat_from_cf)
+/// The statistic the catalog gives for aggregating `alias` over `dim` (`space` or `time`).
+pub(crate) fn catalog_stat(catalog: &Catalog, alias: &str, dim: &str) -> Option<&'static str> {
+    let methods = &catalog.get(alias)?.cell_methods;
+    let word = if dim == "time" {
+        methods.time.as_deref()
+    } else {
+        methods.area.as_deref()
+    };
+    word.and_then(stat_from_cf)
 }
 
 impl Session {
-    /// `core/aggregate@1`: inputs are `[values, zones]`; `zones` holds a dimensionless label per
-    /// cell. The result is one value per zone, in ascending label order.
+    /// `core/aggregate@1`. With `dim: space` the inputs are `[values, zones]` and the result is one
+    /// value per zone; with `dim: time` the only input is `values` and the result is one layer per
+    /// period of `to`.
     fn infer_aggregate(&self, node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
         check_params(node, &["dim", "to", "stat"])?;
-        let required = |key: &str, want: &str| -> Result<(), Error> {
-            match optional_str(node, key)? {
-                Some(v) if v == want => Ok(()),
-                Some(v) => Err(error(
+        let dim = match optional_str(node, "dim")? {
+            Some(d @ ("space" | "time")) => d,
+            Some(d) => {
+                return Err(error(
                     Code::InvalidParam,
-                    &format!("/params/{key}"),
-                    format!("`{key}: {v}` is not supported yet (only `{want}`)"),
-                    format!("set `{key}: {want}`"),
-                )),
-                None => Err(error(
+                    "/params/dim",
+                    format!("`dim: {d}` is not supported yet (only `space` and `time`)"),
+                    "set `dim: space` (per zone) or `dim: time` (per period)",
+                ))
+            }
+            None => {
+                return Err(error(
                     Code::InvalidParam,
-                    &format!("/params/{key}"),
-                    format!("`core/aggregate@1` needs `{key}`"),
-                    format!("set `{key}: {want}`"),
-                )),
+                    "/params/dim",
+                    "`core/aggregate@1` needs `dim`",
+                    "set `dim: space` (per zone) or `dim: time` (per period)",
+                ))
             }
         };
-        required("dim", "space")?;
-        required("to", "zones")?;
-        let (values, zones) = (inputs[0], inputs[1]);
+        let want = if dim == "space" { 2 } else { 1 };
+        if inputs.len() != want {
+            return Err(error(
+                Code::WrongArity,
+                "/inputs",
+                format!("`dim: {dim}` takes {want} input(s), got {}", inputs.len()),
+                if dim == "space" {
+                    "pass `[values, zones]`"
+                } else {
+                    "pass `[values]`; zones belong to `dim: space`"
+                },
+            ));
+        }
         for (j, spec) in inputs.iter().enumerate() {
-            if spec.kind == Kind::Reduce {
+            if matches!(spec.kind, Kind::Reduce | Kind::Temporal) && dim == "space" {
                 return Err(error(
                     Code::InvalidParam,
                     &format!("/inputs/{j}"),
@@ -554,17 +574,7 @@ impl Session {
                 ));
             }
         }
-        if !Unit::parse(&zones.units).is_ok_and(|u| u.is_dimensionless()) {
-            return Err(error(
-                Code::UnitMismatch,
-                "/inputs/1",
-                format!(
-                    "the zones layer must be dimensionless labels, got `{}`",
-                    zones.units
-                ),
-                "pass an integer label layer with units `1`",
-            ));
-        }
+        let values = inputs[0];
         let stat = match optional_str(node, "stat")? {
             Some(s) if STATS.contains(&s) => s,
             Some(s) => {
@@ -578,7 +588,7 @@ impl Session {
             None => values
                 .variable
                 .as_deref()
-                .and_then(|a| catalog_stat(&self.catalog, a))
+                .and_then(|a| catalog_stat(&self.catalog, a, dim))
                 .ok_or_else(|| {
                     error(
                         Code::InvalidParam,
@@ -588,24 +598,109 @@ impl Session {
                     )
                 })?,
         };
-        let (freq, crs) = unify_inputs(inputs)?;
         let counting = stat == "count";
+        let (variable, units) = if counting {
+            (None, "1".to_string())
+        } else {
+            (values.variable.clone(), values.units.clone())
+        };
+        if dim == "time" {
+            let freq = temporal_target(node, values)?;
+            return Ok(Spec {
+                variable,
+                units,
+                kind: Kind::Temporal,
+                freq: Some(freq),
+                crs: values.crs.clone(),
+            });
+        }
+        match optional_str(node, "to")? {
+            Some("zones") => {}
+            Some(v) => {
+                return Err(error(
+                    Code::InvalidParam,
+                    "/params/to",
+                    format!("`to: {v}` is not supported yet for `dim: space` (only `zones`)"),
+                    "set `to: zones`",
+                ))
+            }
+            None => {
+                return Err(error(
+                    Code::InvalidParam,
+                    "/params/to",
+                    "`core/aggregate@1` needs `to`",
+                    "set `to: zones`",
+                ))
+            }
+        }
+        let zones = inputs[1];
+        if !Unit::parse(&zones.units).is_ok_and(|u| u.is_dimensionless()) {
+            return Err(error(
+                Code::UnitMismatch,
+                "/inputs/1",
+                format!(
+                    "the zones layer must be dimensionless labels, got `{}`",
+                    zones.units
+                ),
+                "pass an integer label layer with units `1`",
+            ));
+        }
+        let (freq, crs) = unify_inputs(inputs)?;
         Ok(Spec {
-            variable: if counting {
-                None
-            } else {
-                values.variable.clone()
-            },
-            units: if counting {
-                "1".to_string()
-            } else {
-                values.units.clone()
-            },
+            variable,
+            units,
             kind: Kind::Reduce,
             freq,
             crs,
         })
     }
+}
+
+/// The `to` of a time aggregate: a frequency strictly coarser than the input's. Returns it.
+fn temporal_target(node: &Node, values: &Spec) -> Result<String, Error> {
+    let Some(to) = optional_str(node, "to")? else {
+        return Err(error(
+            Code::InvalidParam,
+            "/params/to",
+            "`dim: time` needs `to`, the period to aggregate into",
+            format!("set `to` to {}", FREQ_HELP),
+        ));
+    };
+    let Some(target) = Freq::parse(to) else {
+        return Err(error(
+            Code::InvalidParam,
+            "/params/to",
+            format!("`{to}` is not a frequency"),
+            format!("use {}", FREQ_HELP),
+        ));
+    };
+    let Some(from) = values.freq.as_deref() else {
+        return Err(error(
+            Code::Misaligned,
+            "/inputs/0",
+            "the input has no frequency, so there is nothing to aggregate over time",
+            "give the source a `freq` (e.g. `freq: 1H`)",
+        ));
+    };
+    let Some(from_freq) = Freq::parse(from) else {
+        return Err(error(
+            Code::InvalidParam,
+            "/inputs/0",
+            format!("the input's frequency `{from}` is not one the engine understands"),
+            format!("use {}", FREQ_HELP),
+        ));
+    };
+    if target.nominal_hours() <= from_freq.nominal_hours() {
+        return Err(error(
+            Code::Misaligned,
+            "/params/to",
+            format!("`{to}` is not coarser than the input's frequency `{from}`"),
+            format!(
+                "aggregate to a longer period than `{from}`; going the other way is an upsample"
+            ),
+        ));
+    }
+    Ok(to.to_string())
 }
 
 fn infer_focal_mean(node: &Node, input: &Spec) -> Result<Spec, Error> {

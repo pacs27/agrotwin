@@ -8,6 +8,7 @@ pub mod ir;
 pub mod plan;
 #[cfg(feature = "gdal")]
 pub mod raster_io;
+pub mod time;
 pub mod units;
 
 /// Version of the engine crate, as reported to every binding.

@@ -131,6 +131,8 @@ def run_mismatch(expect: dict, graph_file: Path) -> str | None:
             values = got["outputs"].get(node, {}).get("data")
             if values is None or len(values) != len(want["data"]):
                 return f"tile {tile}, {node}: expected {len(want['data'])} values, got {values}"
+            if "times" in want and got["outputs"][node].get("times") != want["times"]:
+                return f"tile {tile}, {node}: expected times {want['times']}, got {got['outputs'][node].get('times')}"
             for i, (w, g) in enumerate(zip(want["data"], values)):
                 if not same(w, g, tolerance):
                     return f"tile {tile}, {node}[{i}]: expected {w}, got {g}"

@@ -38,3 +38,10 @@ cases/run-focal-mean/
                  # tolerance: 1.0e-9
                  # outputs: {smooth: {data: [3.0, 3.5, ...]}}
 ```
+
+### Series (time)
+
+A `run` input with `times` (ISO 8601, ascending) is a series: `data` holds one raster per time,
+one after the other. Outputs use the same shape and carry `times` when they have a time axis;
+an expectation may list `times` to check them. `core/aggregate@1` with `dim: time` outputs one
+raster per period, labelled with the period's start.

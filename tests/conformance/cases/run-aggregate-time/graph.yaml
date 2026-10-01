@@ -1,0 +1,8 @@
+ir: agrotwin/1
+nodes:
+  - { id: rain_6h, op: core/input@1, params: { units: mm, variable: rain, freq: 6H } }
+  - { id: daily, op: core/aggregate@1, inputs: [rain_6h], params: { dim: time, to: day } }
+  - { id: peak, op: core/aggregate@1, inputs: [rain_6h], params: { dim: time, to: day, stat: max } }
+  - { id: reports, op: core/aggregate@1, inputs: [rain_6h], params: { dim: time, to: day, stat: count } }
+  - { id: total, op: core/aggregate@1, inputs: [rain_6h], params: { dim: time, to: day } }
+  - { id: double, op: core/expr@1, inputs: [total], params: { expr: "total * 2" } }

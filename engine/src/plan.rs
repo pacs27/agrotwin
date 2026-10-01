@@ -192,6 +192,7 @@ fn describe(spec: &Spec) -> String {
         Kind::Pointwise => "pointwise",
         Kind::Focal => "focal",
         Kind::Reduce => "reduce",
+        Kind::Temporal => "temporal",
     };
     let mut s = format!("[{}] {kind}", spec.units);
     for (label, value) in [

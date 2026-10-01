@@ -15,6 +15,7 @@ use serde::Serialize;
 use crate::expr::Expr;
 use crate::graph::{self, Session};
 use crate::ir::{Graph, Node};
+use crate::time::{Freq, FREQ_HELP};
 use crate::units::Unit;
 
 /// A single-band raster of `f64`, row-major. Nodata is `NaN`.
@@ -182,6 +183,16 @@ pub fn execute(
     options: Options,
 ) -> Result<HashMap<String, Raster>, Error> {
     let specs = Session::builtin().add_graph(graph)?;
+    if let Some(n) = graph.nodes.iter().find(|n| is_time_aggregate(n)) {
+        return Err(error(
+            Code::BadInput,
+            format!(
+                "`{}` aggregates over time, which a single raster does not have",
+                n.id
+            ),
+            "run the graph with `execute_series` and bind each input as a series",
+        ));
+    }
     let index: HashMap<&str, usize> = graph
         .nodes
         .iter()
@@ -309,7 +320,7 @@ pub fn execute(
         // `add_graph` accepted the node, so a missing `stat` was resolved from the catalog.
         let catalog_stat = || {
             let alias = specs.get(&node.inputs[0])?.variable.as_deref()?;
-            graph::catalog_stat(&crate::catalog::Catalog::builtin(), alias)
+            graph::catalog_stat(&crate::catalog::Catalog::builtin(), alias, "space")
         };
         let stat = stat.or_else(catalog_stat);
         let (labels, values) = z.finish(stat.unwrap_or("mean"));
@@ -320,6 +331,311 @@ pub fn execute(
         out.insert(node.id.clone(), Raster::new(values.len(), 1, values)?);
     }
     Ok(out)
+}
+
+fn is_time_aggregate(node: &Node) -> bool {
+    node.op == "core/aggregate@1" && node.params.get("dim").and_then(|v| v.as_str()) == Some("time")
+}
+
+/// Rasters over time: `steps[k]` is the grid at `times[k]` (seconds since the epoch, ascending).
+/// A series with no `times` holds one step that applies at every time (a static layer).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Series {
+    pub times: Vec<i64>,
+    pub steps: Vec<Raster>,
+}
+
+impl Series {
+    pub fn new(times: Vec<i64>, steps: Vec<Raster>) -> Result<Self, Error> {
+        let ok = if times.is_empty() {
+            steps.len() == 1
+        } else {
+            steps.len() == times.len() && times.windows(2).all(|w| w[0] < w[1])
+        };
+        if !ok {
+            return Err(error(
+                Code::BadInput,
+                format!("{} times but {} rasters", times.len(), steps.len()),
+                "give one raster per time, with times in ascending order (or no times and one raster)",
+            ));
+        }
+        Ok(Self { times, steps })
+    }
+
+    pub fn is_static(&self) -> bool {
+        self.times.is_empty()
+    }
+
+    fn at(&self, k: usize) -> &Raster {
+        &self.steps[if self.is_static() { 0 } else { k }]
+    }
+}
+
+/// Runs `graph` over series: every step of the time axis in turn, with `core/aggregate@1`
+/// `dim: time` nodes collapsing the axis into periods. Spatial results are the same as
+/// `execute`'s; a node that is not a time aggregate is computed once per step.
+pub fn execute_series(
+    graph: &Graph,
+    inputs: &HashMap<String, Series>,
+    want: &[&str],
+    options: Options,
+) -> Result<HashMap<String, Series>, Error> {
+    let specs = Session::builtin().add_graph(graph)?;
+    let index: HashMap<&str, usize> = graph
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.id.as_str(), i))
+        .collect();
+    let want: Vec<String> = if want.is_empty() {
+        let mut read = vec![false; graph.nodes.len()];
+        for n in &graph.nodes {
+            for i in &n.inputs {
+                read[index[i.as_str()]] = true;
+            }
+        }
+        (0..graph.nodes.len())
+            .filter(|&i| !read[i])
+            .map(|i| graph.nodes[i].id.clone())
+            .collect()
+    } else {
+        want.iter().map(|s| s.to_string()).collect()
+    };
+
+    // Each time aggregate in dependency order becomes an input holding its result.
+    let mut g = graph.clone();
+    let mut series = inputs.clone();
+    while let Some(i) = (0..g.nodes.len())
+        .find(|&i| is_time_aggregate(&g.nodes[i]) && !has_time_aggregate_above(&g, i))
+    {
+        let node = g.nodes[i].clone();
+        let source = node.inputs[0].clone();
+        let above = subgraph(&g, &needed_nodes(&g, &source));
+        let needed: Vec<String> = above
+            .nodes
+            .iter()
+            .filter(|n| n.op == "core/input@1")
+            .map(|n| n.id.clone())
+            .collect();
+        let (times, steps) = bind_steps(&g, &series, Some(&needed))?;
+        if times.is_empty() {
+            return Err(error(
+                Code::BadInput,
+                format!(
+                    "`{}` aggregates over time but its inputs have no times",
+                    node.id
+                ),
+                "bind the inputs as series with one raster per time",
+            ));
+        }
+        let mut rasters = Vec::with_capacity(steps.len());
+        for bound in &steps {
+            let mut out = execute(&above, bound, &[&source], options)?;
+            rasters.push(out.remove(&source).expect("asked for above"));
+        }
+        let to = node
+            .params
+            .get("to")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        let spec = &specs[&node.id];
+        let stat = node
+            .params
+            .get("stat")
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                let alias = specs.get(&source)?.variable.as_deref()?;
+                graph::catalog_stat(&crate::catalog::Catalog::builtin(), alias, "time")
+            });
+        let reduced = reduce_time(&times, &rasters, to, stat.unwrap_or("mean"))?;
+        series.insert(node.id.clone(), reduced);
+        let mut params = serde_json::Map::new();
+        params.insert("units".into(), spec.units.clone().into());
+        if let Some(v) = &spec.variable {
+            params.insert("variable".into(), v.clone().into());
+        }
+        if let Some(f) = &spec.freq {
+            params.insert("freq".into(), f.clone().into());
+        }
+        g.nodes[i] = Node {
+            id: node.id,
+            op: "core/input@1".to_string(),
+            inputs: vec![],
+            params,
+        };
+    }
+
+    // Each output runs over its own time axis (a daily total and a 6-hourly layer can both be
+    // asked for), on just the nodes it needs.
+    let mut results = HashMap::new();
+    for id in &want {
+        if !index.contains_key(id.as_str()) {
+            return Err(error(
+                Code::UnknownOutput,
+                format!("no node `{id}` in the graph"),
+                "ask for a node id that exists",
+            ));
+        }
+        let own = subgraph(&g, &needed_nodes(&g, id));
+        let (times, steps) = bind_steps(&own, &series, None)?;
+        let mut collected: HashMap<String, Vec<Raster>> = HashMap::new();
+        for bound in &steps {
+            for (key, raster) in execute(&own, bound, &[id.as_str()], options)? {
+                collected.entry(key).or_default().push(raster);
+            }
+        }
+        for (key, rasters) in collected {
+            results.insert(key, Series::new(times.clone(), rasters)?);
+        }
+    }
+    Ok(results)
+}
+
+/// Whether `g.nodes[i]` depends on another time aggregate.
+fn has_time_aggregate_above(g: &Graph, i: usize) -> bool {
+    let index: HashMap<&str, usize> = g
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.id.as_str(), i))
+        .collect();
+    let mut stack: Vec<usize> = g.nodes[i]
+        .inputs
+        .iter()
+        .map(|id| index[id.as_str()])
+        .collect();
+    while let Some(j) = stack.pop() {
+        if is_time_aggregate(&g.nodes[j]) {
+            return true;
+        }
+        stack.extend(g.nodes[j].inputs.iter().map(|id| index[id.as_str()]));
+    }
+    false
+}
+
+/// `g` cut down to the given node ids, in their original order.
+fn subgraph(g: &Graph, keep: &[String]) -> Graph {
+    let mut sub = g.clone();
+    sub.nodes.retain(|n| keep.contains(&n.id));
+    sub
+}
+
+/// Ids of `id` and of every node it reads, directly or not.
+fn needed_nodes(g: &Graph, id: &str) -> Vec<String> {
+    let index: HashMap<&str, usize> = g
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.id.as_str(), i))
+        .collect();
+    let mut seen = vec![false; g.nodes.len()];
+    let mut stack = vec![index[id]];
+    let mut found = Vec::new();
+    while let Some(j) = stack.pop() {
+        if std::mem::replace(&mut seen[j], true) {
+            continue;
+        }
+        found.push(g.nodes[j].id.clone());
+        stack.extend(g.nodes[j].inputs.iter().map(|id| index[id.as_str()]));
+    }
+    found
+}
+
+/// The input rasters of one time step.
+type Bound = HashMap<String, Raster>;
+
+/// The common time axis of the series bound to the graph's inputs, and the inputs of each step.
+/// With `only`, just those inputs set the axis; the others are bound to their first raster so
+/// the grid still checks out.
+fn bind_steps(
+    g: &Graph,
+    series: &HashMap<String, Series>,
+    only: Option<&[String]>,
+) -> Result<(Vec<i64>, Vec<Bound>), Error> {
+    let mut times: Option<(&str, &Vec<i64>)> = None;
+    let mut bound: Vec<(&str, &Series)> = Vec::new();
+    for node in g.nodes.iter().filter(|n| n.op == "core/input@1") {
+        let Some(s) = series.get(&node.id) else {
+            return Err(error(
+                Code::BadInput,
+                format!("no series for input node `{}`", node.id),
+                format!("bind a series to `{}` when running the graph", node.id),
+            ));
+        };
+        bound.push((&node.id, s));
+        if s.is_static() || only.is_some_and(|o| !o.contains(&node.id)) {
+            continue;
+        }
+        match times {
+            Some((first, t)) if *t != s.times => {
+                return Err(error(
+                    Code::BadInput,
+                    format!("inputs `{first}` and `{}` have different times", node.id),
+                    "align the inputs to one time axis first",
+                ))
+            }
+            _ => times = Some((&node.id, &s.times)),
+        }
+    }
+    let times = times.map(|(_, t)| t.clone()).unwrap_or_default();
+    let steps = (0..times.len().max(1))
+        .map(|k| {
+            bound
+                .iter()
+                .map(|(id, s)| {
+                    let live = only.is_none_or(|o| o.iter().any(|x| x == id));
+                    let at = if live { s.at(k) } else { &s.steps[0] };
+                    (id.to_string(), at.clone())
+                })
+                .collect()
+        })
+        .collect();
+    Ok((times, steps))
+}
+
+/// Collapses a time axis into the periods of `to`, pixel by pixel. NaN steps are skipped; a pixel
+/// with no valid step is NaN (0 for `count`).
+fn reduce_time(times: &[i64], steps: &[Raster], to: &str, stat: &str) -> Result<Series, Error> {
+    let freq = Freq::parse(to).ok_or_else(|| {
+        error(
+            Code::BadInput,
+            format!("`{to}` is not a frequency"),
+            format!("use {FREQ_HELP}"),
+        )
+    })?;
+    let (w, h) = (steps[0].width, steps[0].height);
+    let mut groups: Vec<(i64, Vec<usize>)> = Vec::new();
+    for (k, &t) in times.iter().enumerate() {
+        let start = freq.floor(t);
+        match groups.last_mut() {
+            Some((s, ks)) if *s == start => ks.push(k),
+            _ => groups.push((start, vec![k])),
+        }
+    }
+    let rasters = groups
+        .iter()
+        .map(|(_, ks)| {
+            let data = (0..w * h)
+                .map(|p| {
+                    let valid: Vec<f64> = ks
+                        .iter()
+                        .map(|&k| steps[k].data[p])
+                        .filter(|v| !v.is_nan())
+                        .collect();
+                    match stat {
+                        "count" => valid.len() as f64,
+                        _ if valid.is_empty() => f64::NAN,
+                        "sum" => valid.iter().sum(),
+                        "min" => valid.iter().copied().fold(f64::INFINITY, f64::min),
+                        "max" => valid.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                        _ => valid.iter().sum::<f64>() / valid.len() as f64,
+                    }
+                })
+                .collect();
+            Raster::new(w, h, data)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Series::new(groups.iter().map(|(s, _)| *s).collect(), rasters)
 }
 
 /// Per-zone accumulators filled tile by tile. Cells whose label or value is NaN are skipped.
