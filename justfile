@@ -10,6 +10,7 @@ default:
 fmt:
     if [ -f Cargo.toml ]; then cargo fmt --all --check; fi
     git diff --check
+    uv run --project bindings/python ruff format --check bindings/python
 
 # Static checks: repo hygiene, plus clippy once there is Rust code.
 lint:
@@ -18,12 +19,14 @@ lint:
     for f in $(git ls-files '*.json'); do python3 -m json.tool "$f" > /dev/null; done
     uvx --from actionlint-py actionlint
     if [ -f Cargo.toml ]; then cargo clippy --workspace --all-targets -- -D warnings; fi
+    uv run --project bindings/python ruff check bindings/python
 
 deny:
     if [ -f Cargo.toml ]; then cargo deny check; fi
 
 test:
     if [ -f Cargo.toml ]; then cargo test --workspace; fi
+    uv run --project bindings/python pytest -q bindings/python
 
 conformance:
     if [ -f tests/conformance/run.py ]; then uv run tests/conformance/run.py; fi

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["engine"]
+members = ["engine", "bindings/python"]
 
 [workspace.package]
 version = "0.0.0"

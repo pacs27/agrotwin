@@ -1,0 +1,20 @@
+[package]
+name = "agrotwin-python"
+description = "Python binding for the agrotwin engine (thin: no semantics here)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "agrotwin"
+crate-type = ["cdylib"]
+
+[dependencies]
+agrotwin-engine = { path = "../../engine", version = "0.0.0" }
+pyo3 = "0.29"
+
+[lints]
+workspace = true

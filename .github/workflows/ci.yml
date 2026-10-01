@@ -14,12 +14,19 @@ concurrency:
 
 jobs:
   repo-hygiene:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
       - name: Install just
         run: uv tool install rust-just
       - uses: taiki-e/install-action@cargo-deny
       - name: Check
         run: just check
+      - name: Build wheel
+        run: uv tool run maturin build --manifest-path bindings/python/Cargo.toml

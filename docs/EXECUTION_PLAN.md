@@ -47,8 +47,8 @@ Status: `[ ]` pending · `[x]` done and checked.
 - **Check:** `cargo test`, `cargo clippy -- -D warnings`, `cargo deny check` (all inside `just check`; clippy confirmed to fail on a deliberate lint).
 
 ### B3 · Empty Python binding
-- [ ] `bindings/python` with PyO3 + maturin: `import agrotwin; agrotwin.version()` calls the Rust engine. `uv` for the environment, `ruff` and `pytest`.
-- **Check:** `maturin develop && pytest` passes; the wheel builds in CI (macOS and Linux).
+- [x] `bindings/python` with PyO3 + maturin: `import agrotwin; agrotwin.version()` calls the Rust engine. `uv` for the environment, `ruff` and `pytest`.
+- **Check:** `maturin develop && pytest` passes; the wheel builds in CI (macOS and Linux). `just check` runs the pytest/ruff part too.
 
 ---
 
