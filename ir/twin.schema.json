@@ -19,7 +19,7 @@
     "OpId": {
       "description": "namespace/name@version. Changing semantics means a new version, never editing @1.",
       "type": "string",
-      "pattern": "^[a-z][a-z0-9_-]*/[a-z][a-z0-9_]*@[1-9][0-9]*$"
+      "pattern": "^[a-z][a-z0-9_-]*/[a-z][a-z0-9_-]*@[1-9][0-9]*$"
     },
     "Node": {
       "type": "object",

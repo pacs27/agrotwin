@@ -63,7 +63,8 @@ Builds on what the README already covers (JSON-LD catalog, CF/SDM/UCUM/EPPO mapp
 
 ### C2 · Twin IR v0
 - [x] `ir/twin.proto` and `ir/twin.schema.json`: nodes, versioned operations, `LayerSpec`, errors with `fix`; `ir/examples/water_balance.twin.yaml` is case 11.1 as IR; `ir/validate.py` adds the graph checks a schema cannot express (unique ids, dangling inputs, cycles). Interim and structural only: real validation belongs to the engine.
-- Tests (`ir/test_ir.py`, 25): the example validates; negative cases (bad op id, client-written `spec`, duplicate id, dangling input, cycle, error without `fix`); and the proto and the schema must declare the same fields, so neither can drift.
+- Decision: the `.twin.yaml` is the IR itself (a list of `nodes`); README §9.4 was aligned to it, and a test keeps its YAML block valid. A higher-level syntax (`connect` + `layers`) may come later as sugar that compiles to the IR. Op names allow hyphens (`hf/water-net@1`).
+- Tests (`ir/test_ir.py`, 26): the example validates; negative cases (bad op id, client-written `spec`, duplicate id, dangling input, cycle, error without `fix`); and the proto and the schema must declare the same fields, so neither can drift.
 - **Check:** `just check` compiles the proto and runs those tests. Confirmed to fail when a proto field is removed or the op-id pattern is loosened.
 
 ### C3 · Conformance suite

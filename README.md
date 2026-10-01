@@ -732,32 +732,31 @@ gd2 = GemeloDigital.load("olivar.twin.yaml", area="olivar_sur.geojson")   # plan
 ```
 
 ```yaml
-# olivar.twin.yaml
-name: Olivar Norte
-crop: olive
-period: 2026
+# olivar.twin.yaml  (Twin IR: lista de nodos, ver ir/twin.schema.json)
+ir: agrotwin/1
+catalog: 0.1.0
 area: file://finca.geojson
+period: "2026"
+crop: olive
 
-connect:
-  aemet:     { station: auto }
-  sentinel2: { cloud_max: 20 }
-  finquet:   { devices: auto }
-
-layers:
-  kc:      "1.44 * sentinel2.ndvi - 0.1"
-  etc:     "kc * aemet.et0"
-  balance: "finquet.soil_moisture.to('mm', depth='60cm') - etc + aemet.rain"
-  pred:    "model('hf://paco/water-net')(finquet.soil_moisture, aemet.et0, sentinel2.ndvi)"
-
-outputs:
-  - layer: balance
-    by: [parcel]
-    to: { format: geojson, uri: "file://balance.geojson" }
-  - when: "balance.by('sector') < 20"
-    to: { format: modbus, uri: "192.168.1.50:4001", value: 1 }
+nodes:
+  - { id: soil_moisture, op: finquet/soil_moisture@1, params: { devices: auto } }
+  - { id: ndvi,          op: sentinel2/ndvi@1,        params: { cloud_max: 20 } }
+  - { id: et0,           op: aemet/et0@1,             params: { station: auto } }
+  - { id: rain,          op: aemet/rain@1,            params: { station: auto } }
+  - { id: kc,            op: core/expr@1, inputs: [ndvi], params: { expr: "1.44 * ndvi - 0.1" } }
+  - { id: etc,           op: core/mul@1,  inputs: [kc, et0] }
+  - { id: sm_mm,         op: core/convert@1, inputs: [soil_moisture], params: { units: mm, depth: 60 cm } }
+  - { id: balance,       op: core/expr@1, inputs: [sm_mm, etc, rain], params: { expr: "sm_mm - etc + rain" } }
+  - { id: pred,          op: hf/water-net@1, inputs: [soil_moisture, et0, ndvi] }
+  - { id: out_geojson,   op: geojson/write@1, inputs: [balance], params: { by: [parcel], uri: "file://balance.geojson" } }
+  - id: out_valve
+    op: modbus/write@1
+    inputs: [balance]
+    params: { when: "balance.by('sector') < 20", uri: "192.168.1.50:4001", value: 1 }
 ```
 
-Este YAML es **el mismo** que genera el editor visual de nodos y el que pueden leer y escribir los agentes.
+Cada nodo es `{id, op@versión, inputs, params}`; el `spec` (unidades, resolución, frecuencia…) lo devuelve el motor, no se escribe. Las fórmulas en texto (`core/expr`) son las mismas que se escriben en Python (`gd.etc = gd.kc * gd.aemet.et0`): los SDKs y el editor construyen estos nodos con `graph.add`, y por eso producen el mismo fichero. Otro ejemplo completo, el caso 11.1, está en [`ir/examples/water_balance.twin.yaml`](ir/examples/water_balance.twin.yaml).
 
 ### 9.5 Editor visual (estilo Node-RED para GIS)
 

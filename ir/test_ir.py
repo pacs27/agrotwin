@@ -168,3 +168,15 @@ def test_proto_kind_matches_schema_kind(proto):
     values = {v.name.removeprefix("KIND_").lower() for v in proto["Kind"].value}
     values.discard("unspecified")
     assert values == set(validate.SCHEMA["$defs"]["Kind"]["enum"])
+
+
+# --- documentation must not drift from the schema -----------------------------------------
+
+
+def test_readme_twin_yaml_block_validates():
+    readme = (HERE.parent / "README.md").read_text()
+    blocks = [
+        b for b in readme.split("```yaml\n")[1:] if b.lstrip().startswith("# olivar.twin.yaml")
+    ]
+    assert len(blocks) == 1
+    validate.validate_graph(validate.yaml.safe_load(blocks[0].split("```")[0]))
