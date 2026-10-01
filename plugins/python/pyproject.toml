@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agrotwin-connectors"
+version = "0.0.0"
+description = "Connectors (sentinel2, aemet) as in-process agrotwin plugins"
+requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
+dependencies = ["agrotwin"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agrotwin_connectors"]
+
+[tool.uv.sources]
+agrotwin = { path = "../../bindings/python" }
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[tool.ruff]
+line-length = 100

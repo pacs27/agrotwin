@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use agrotwin_engine::connector;
 use agrotwin_engine::exec::{self, Raster};
 use agrotwin_engine::graph::{self, Code, Session, Spec};
 use agrotwin_engine::ir::Graph;
@@ -307,11 +308,29 @@ fn run<'py>(
     Ok(result)
 }
 
+/// Reads a GeoTIFF or CSV grid with the `file` connector: `{width, height, data, spec}`, NaN for
+/// nodata. The caller says the `units`; the spec is the one the engine would infer for the layer.
+#[pyfunction]
+fn read_file<'py>(py: Python<'py>, path: &str, units: &str) -> PyResult<Bound<'py, PyDict>> {
+    let layer =
+        connector::read_file(std::path::Path::new(path), units).map_err(|e| exec_error(py, &e))?;
+    let out = PyDict::new(py);
+    out.set_item("width", layer.raster.width)?;
+    out.set_item("height", layer.raster.height)?;
+    out.set_item("data", layer.raster.data)?;
+    out.set_item(
+        "spec",
+        from_json(py, &serde_json::to_value(layer.spec).unwrap_or(Value::Null))?,
+    )?;
+    Ok(out)
+}
+
 #[pymodule]
 fn agrotwin(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(add, m)?)?;
     m.add_function(wrap_pyfunction!(run, m)?)?;
+    m.add_function(wrap_pyfunction!(read_file, m)?)?;
     m.add_class::<Plugins>()?;
     m.add("AgrotwinError", m.py().get_type::<AgrotwinError>())?;
     m.add("PluginFailure", m.py().get_type::<PluginFailure>())?;

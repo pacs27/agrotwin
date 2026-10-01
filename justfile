@@ -11,7 +11,7 @@ default:
 fmt:
     if [ -f Cargo.toml ]; then cargo fmt --all --check; fi
     git diff --check
-    uv run --project bindings/python ruff format --check --config bindings/python/pyproject.toml bindings/python catalog ir tests/conformance
+    uv run --project bindings/python ruff format --check --config bindings/python/pyproject.toml bindings/python plugins/python catalog ir tests/conformance
 
 # Static checks: repo hygiene, plus clippy once there is Rust code.
 lint:
@@ -24,6 +24,7 @@ lint:
     uvx --from actionlint-py actionlint
     if [ -f Cargo.toml ]; then cargo clippy --workspace --all-targets --all-features -- -D warnings; fi
     uv run --project bindings/python ruff check bindings/python
+    uv run --project plugins/python ruff check plugins/python
 
 # Regenerate catalog/context.jsonld from catalog/variables.yaml.
 catalog:
@@ -39,6 +40,7 @@ deny:
 test:
     if [ -f Cargo.toml ]; then cargo test --workspace --all-features; fi
     uv run --project bindings/python pytest -q bindings/python
+    uv run --project plugins/python pytest -q plugins/python
     uv run --with pytest --with pyyaml --with jsonschema pytest -q catalog
     uv run --with pytest --with pyyaml --with jsonschema --with grpcio-tools pytest -q ir
     uv run --with pytest --with pyyaml --with jsonschema pytest -q tests/conformance

@@ -1,0 +1,13 @@
+{
+  "type": "Feature",
+  "id": "S2_20260915",
+  "properties": {
+    "datetime": "2026-09-15T11:02:00Z",
+    "eo:cloud_cover": 8.5,
+    "proj:epsg": 32630,
+    "gsd": 10
+  },
+  "assets": {
+    "ndvi": {"href": "ndvi.csv"}
+  }
+}
