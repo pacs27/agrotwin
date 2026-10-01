@@ -1,0 +1,10 @@
+ok: true
+normalized:
+  /properties/mlm:output/0/variables/0: {from: plants, to: "agrotwin:plants"}
+  /properties/agrotwin:res: {from: 0.03 m, to: 0.03m}
+stac:
+  /type: Feature
+  /stac_extensions/0: https://stac-extensions.github.io/mlm/v1.6.0/schema.json
+  /properties/agrotwin:res: 0.03m
+  /properties/agrotwin:valid_for/res_range/1: 0.1m
+  /properties/mlm:input/0/value_scaling/0/mean: 123.7

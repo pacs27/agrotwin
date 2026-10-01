@@ -1,0 +1,10 @@
+ok: true
+normalized:
+  /properties/mlm:tasks/0: {from: Regression, to: regression}
+  /properties/mlm:input/0/variables/2: {from: NDVI, to: "cf:normalized_difference_vegetation_index"}
+  /properties/agrotwin:res: {from: 10 metres, to: 10m}
+  /properties/agrotwin:valid_for/crop/0: {from: olveu, to: OLVEU}
+  /properties/agrotwin:valid_for/region/0: {from: es, to: ES}
+stac:
+  /properties/mlm:framework: onnxruntime
+  /properties/mlm:input/0/input/data_type: float32

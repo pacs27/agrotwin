@@ -1,0 +1,2 @@
+ok: false
+error: {code: UnknownVariable, where: /properties/mlm:input/0/variables/0}

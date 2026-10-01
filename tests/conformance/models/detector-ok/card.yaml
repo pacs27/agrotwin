@@ -1,0 +1,23 @@
+id: paco/olive-tree-detector
+properties:
+  mlm:name: olive-tree-detector
+  mlm:architecture: YOLOv8
+  mlm:tasks: [object-detection]
+  mlm:framework: onnxruntime
+  mlm:input:
+    - name: image
+      bands: [red, green, blue]
+      input: { shape: [-1, 3, 1024, 1024], dim_order: [batch, bands, height, width], data_type: float32 }
+      value_scaling:
+        - { type: z-score, mean: 123.7, stddev: 58.4 }
+  mlm:output:
+    - name: trees
+      tasks: [object-detection]
+      result: { shape: [-1, 6], dim_order: [batch, bands], data_type: float32 }
+      variables: [plants]
+  agrotwin:res: 0.03 m
+  agrotwin:valid_for:
+    crop: [OLVEU]
+    region: [ES, PT, IT]
+    res_range: [0.01 m, 0.10 m]
+  license: CC-BY-4.0

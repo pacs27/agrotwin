@@ -7,10 +7,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use agrotwin_engine::catalog;
 use agrotwin_engine::connector;
 use agrotwin_engine::exec::{self, Raster};
 use agrotwin_engine::graph::{self, Code, Session, Spec};
 use agrotwin_engine::ir::{self, Graph};
+use agrotwin_engine::model;
 use agrotwin_engine::plugin::{Manifest, Operator, Params, PluginError, Registry, Window};
 use agrotwin_engine::time;
 use pyo3::exceptions::PyException;
@@ -499,6 +501,18 @@ fn explain<'py>(
     Ok(plan_of(py, graph, plugins)?.explain(node))
 }
 
+/// Reads a `twin-model.yaml` card: `{stac, normalized}` with the canonical STAC MLM item and how
+/// each rewritten value was read. A bad card raises `AgrotwinError` with a `fix`.
+#[pyfunction]
+fn model_card<'py>(py: Python<'py>, yaml: &str) -> PyResult<Bound<'py, PyAny>> {
+    let card = model::ModelCard::parse(yaml, &catalog::Catalog::builtin())
+        .map_err(|e| engine_error(py, &e))?;
+    from_json(
+        py,
+        &serde_json::json!({ "stac": card.stac(), "normalized": card.normalized }),
+    )
+}
+
 /// Reads a GeoTIFF or CSV grid with the `file` connector: `{width, height, data, spec}`, NaN for
 /// nodata. The caller says the `units`; the spec is the one the engine would infer for the layer.
 #[pyfunction]
@@ -570,6 +584,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(add, m)?)?;
     m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(read_file, m)?)?;
+    m.add_function(wrap_pyfunction!(model_card, m)?)?;
     m.add_function(wrap_pyfunction!(validate, m)?)?;
     m.add_function(wrap_pyfunction!(write, m)?)?;
     m.add_function(wrap_pyfunction!(normalized, m)?)?;

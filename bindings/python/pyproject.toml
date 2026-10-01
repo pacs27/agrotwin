@@ -10,7 +10,7 @@ license = { text = "Apache-2.0" }
 dynamic = ["version"]
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.8"]
+dev = ["pytest>=8", "ruff>=0.8", "pyyaml>=6"]
 
 [tool.maturin]
 features = ["pyo3/extension-module"]

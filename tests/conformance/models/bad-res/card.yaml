@@ -1,0 +1,14 @@
+id: x/y
+properties:
+  mlm:name: y
+  mlm:tasks: [regression]
+  mlm:framework: onnxruntime
+  agrotwin:res: 3
+  mlm:input:
+    - name: series
+      variables: [et0]
+      input: { shape: [-1, 1], dim_order: [batch, channel], data_type: float32 }
+  mlm:output:
+    - name: pred
+      variables: [om]
+      result: { shape: [-1, 1], dim_order: [batch, channel], data_type: float32 }

@@ -1,0 +1,2 @@
+ok: false
+error: {code: InvalidParam, where: /properties/mlm:input/0/input/dim_order}

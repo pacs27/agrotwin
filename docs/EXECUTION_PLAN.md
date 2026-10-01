@@ -141,6 +141,14 @@ Ground rules for the whole block:
 - [x] Case 11.1 (water balance) runs from Python on fixtures (`plugins/python/tests/test_case_11_1.py`): Sentinel-2 NDVI every two days → daily `kc` → `etc = kc * et0` → `agrotwin/water_balance@1` (a temporal plugin: `Operator::compute_series`, `Twin.temporal`) → GeoJSON and COG. The engine types the graph at build time (`taw` is mm/m, so root depth is a `0.6 m` layer, not a bare factor). Final op names: `agrotwin/sentinel2@1`, `agrotwin/aemet@1`, `agrotwin/water_balance@1`; its IR (`ir/examples/water_balance.twin.yaml`) passes the whole suite in Rust and through the binding. Connector series (`agrotwin_plugins.series`) bind to graph inputs; sources that know the time axis themselves, `file/read`, `file/table` and a `geojson/write` op remain for later.
 - **Check:** this is the phase 1 "done when" in the ROADMAP; CI green on Linux and macOS. Update README §9.4 / ROADMAP only for names that changed.
 
+## Phase 2 · Models
+
+### D12 · Model card
+- [x] `engine/src/model.rs`: `ModelCard::parse(yaml, catalog)` reads a `twin-model.yaml` (STAC item + MLM v1.6 + `agrotwin:*`) and keeps one spelling: task words (`Object Detection` → `object-detection`), data types, catalog aliases → canonical ids (`ndvi` → `cf:normalized_difference_vegetation_index`), resolutions (`10 metres` → `10m`), EPPO and ISO codes uppercase. Errors carry a JSON pointer into the card and a `fix`; unknown variables are `UnknownVariable`. `stac()` is the canonical card as `model.stac.json`; `normalized` says how each value was read. Python: `agrotwin.model_card(yaml)`.
+- **Check:** `tests/conformance/models/` (flexible spellings, a full detector card, unknown variable, bad task, bad `dim_order`, bad resolution), run by `engine/tests/model.rs` and `bindings/python/tests/test_model.py`.
+- [ ] D13 · ONNX operator: a model card + weights become an `Operator` (pixel adapter first), with the card checked against the input specs at `graph.add` (variables, units, resolution range).
+- [ ] D14 · `detection` and `points` adapters, cases 11.2 and 11.4 (`train()` and `push()`).
+
 ---
 
 ## Decisions after phase 0

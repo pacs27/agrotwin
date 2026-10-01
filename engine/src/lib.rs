@@ -6,6 +6,7 @@ pub mod exec;
 pub mod expr;
 pub mod graph;
 pub mod ir;
+pub mod model;
 pub mod plan;
 pub mod plugin;
 #[cfg(feature = "gdal")]
