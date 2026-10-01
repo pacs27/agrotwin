@@ -1,0 +1,140 @@
+{
+  "steps": [
+    {
+      "node": "ndvi",
+      "op": "core/const@1",
+      "inputs": [],
+      "spec": {
+        "variable": "ndvi",
+        "units": "1",
+        "kind": "source",
+        "freq": "1d",
+        "crs": "EPSG:25830"
+      }
+    },
+    {
+      "node": "et0",
+      "op": "core/const@1",
+      "inputs": [],
+      "spec": {
+        "variable": "et0",
+        "units": "mm/d",
+        "kind": "source",
+        "freq": "1d",
+        "crs": "EPSG:25830"
+      }
+    },
+    {
+      "node": "rain",
+      "op": "core/const@1",
+      "inputs": [],
+      "spec": {
+        "variable": "rain",
+        "units": "mm",
+        "kind": "source"
+      }
+    },
+    {
+      "node": "irrigation",
+      "op": "core/const@1",
+      "inputs": [],
+      "spec": {
+        "variable": "irrigation",
+        "units": "mm",
+        "kind": "source"
+      }
+    },
+    {
+      "node": "soil_taw",
+      "op": "core/const@1",
+      "inputs": [],
+      "spec": {
+        "variable": "taw",
+        "units": "mm/m",
+        "kind": "source"
+      }
+    },
+    {
+      "node": "root_depth",
+      "op": "core/const@1",
+      "inputs": [],
+      "spec": {
+        "units": "m",
+        "kind": "source"
+      }
+    },
+    {
+      "node": "kc",
+      "op": "core/mul@1",
+      "inputs": [
+        "ndvi",
+        "ndvi"
+      ],
+      "spec": {
+        "units": "1",
+        "kind": "pointwise",
+        "freq": "1d",
+        "crs": "EPSG:25830"
+      }
+    },
+    {
+      "node": "etc",
+      "op": "core/mul@1",
+      "inputs": [
+        "kc",
+        "et0"
+      ],
+      "spec": {
+        "units": "mm/d",
+        "kind": "pointwise",
+        "freq": "1d",
+        "crs": "EPSG:25830"
+      }
+    },
+    {
+      "node": "taw_root",
+      "op": "core/mul@1",
+      "inputs": [
+        "soil_taw",
+        "root_depth"
+      ],
+      "spec": {
+        "units": "mm/m.m",
+        "kind": "pointwise"
+      }
+    },
+    {
+      "node": "water_in",
+      "op": "core/add@1",
+      "inputs": [
+        "rain",
+        "irrigation"
+      ],
+      "spec": {
+        "units": "mm",
+        "kind": "pointwise"
+      }
+    },
+    {
+      "node": "water_in_m3_ha",
+      "op": "core/convert@1",
+      "inputs": [
+        "water_in"
+      ],
+      "spec": {
+        "units": "m3/ha",
+        "kind": "pointwise"
+      }
+    }
+  ],
+  "estimate": {
+    "steps": 11,
+    "reads": 6,
+    "computes": 5,
+    "outputs": [
+      "etc",
+      "taw_root",
+      "water_in_m3_ha"
+    ]
+  }
+}

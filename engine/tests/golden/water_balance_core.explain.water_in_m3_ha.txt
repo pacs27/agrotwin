@@ -1,0 +1,4 @@
+water_in_m3_ha  core/convert@1  [m3/ha] pointwise
+└─ water_in  core/add@1  [mm] pointwise
+   ├─ rain  core/const@1  [mm] source variable=rain
+   └─ irrigation  core/const@1  [mm] source variable=irrigation

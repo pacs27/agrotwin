@@ -1,0 +1,3 @@
+taw_root  core/mul@1  [mm/m.m] pointwise
+├─ soil_taw  core/const@1  [mm/m] source variable=taw
+└─ root_depth  core/const@1  [m] source

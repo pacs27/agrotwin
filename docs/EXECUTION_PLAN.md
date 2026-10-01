@@ -102,7 +102,7 @@ Ground rules for the whole block:
 - **Check:** new cases pass in Rust; the client still cannot write a `spec` (existing case stays green).
 
 ### D5 · `explain` and `plan`
-- [ ] `explain(node)` renders the dependency tree with specs; `plan(graph)` returns steps and an estimate (no execution).
+- [x] `explain(node)` renders the dependency tree with specs; `plan(graph)` returns steps and an estimate (no execution).
 - **Check:** golden-file tests on the case 11.1 graph; `plan` of a graph with a cycle or dangling input is rejected with the same errors.
 
 ### D6 · Local executor and tiles

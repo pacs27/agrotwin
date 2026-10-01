@@ -3,6 +3,7 @@
 pub mod catalog;
 pub mod graph;
 pub mod ir;
+pub mod plan;
 pub mod units;
 
 /// Version of the engine crate, as reported to every binding.

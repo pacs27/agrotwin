@@ -1,0 +1,18 @@
+# Case 11.1 (README) rebuilt with `core` ops only, so `graph.add` can infer every spec.
+# Plugin sources become constants; the temporal water balance is out of scope until D11.
+ir: agrotwin/1
+catalog: 0.1.0
+crop: olive
+
+nodes:
+  - { id: ndvi, op: core/const@1, params: { value: 0.6, variable: ndvi, freq: 1d, crs: "EPSG:25830" } }
+  - { id: et0, op: core/const@1, params: { value: 4.5, units: mm/d, variable: et0, freq: 1d, crs: "EPSG:25830" } }
+  - { id: rain, op: core/const@1, params: { value: 2.0, units: mm, variable: rain } }
+  - { id: irrigation, op: core/const@1, params: { value: 8.0, units: mm, variable: irrigation } }
+  - { id: soil_taw, op: core/const@1, params: { value: 120, units: mm/m, variable: taw } }
+  - { id: root_depth, op: core/const@1, params: { value: 0.6, units: m } }
+  - { id: kc, op: core/mul@1, inputs: [ndvi, ndvi] }
+  - { id: etc, op: core/mul@1, inputs: [kc, et0] }
+  - { id: taw_root, op: core/mul@1, inputs: [soil_taw, root_depth] }
+  - { id: water_in, op: core/add@1, inputs: [rain, irrigation] }
+  - { id: water_in_m3_ha, op: core/convert@1, inputs: [water_in], params: { to: m3/ha } }
