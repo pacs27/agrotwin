@@ -1,0 +1,78 @@
+// Twin IR v1: the neutral, versioned graph every client builds and the engine executes.
+// Source of truth together with twin.schema.json (a test keeps the two in sync).
+// A client writes Graph/Node. LayerSpec is returned by the engine from graph.add, never written.
+syntax = "proto3";
+
+package agrotwin.ir.v1;
+
+import "google/protobuf/struct.proto";
+
+message Graph {
+  string ir = 1;                 // "agrotwin/1"
+  string catalog = 2;            // catalog version the graph was written against, e.g. "0.1.0"
+  string area = 3;               // optional session context, e.g. "file://finca.geojson"
+  string period = 4;             // optional, e.g. "2026"
+  string crop = 5;               // optional crop alias or EPPO code
+  repeated Node nodes = 6;
+}
+
+message Node {
+  string id = 1;                 // unique in the graph; also the name used inside core/expr formulas
+  string op = 2;                 // namespaced and versioned: "core/mul@1". Never edit @1, create @2.
+  repeated string inputs = 3;    // ids of other nodes; order is defined by the operation's manifest
+  google.protobuf.Struct params = 4;
+}
+
+enum Kind {
+  KIND_UNSPECIFIED = 0;
+  KIND_SOURCE = 1;
+  KIND_POINTWISE = 2;
+  KIND_FOCAL = 3;
+  KIND_TEMPORAL = 4;
+  KIND_ZONAL = 5;
+  KIND_GLOBAL = 6;
+  KIND_NETWORK = 7;
+  KIND_SINK = 8;
+}
+
+message Domain {
+  string kind = 1;               // grid | points | polygons | network
+  string res = 2;                // UCUM length for grids, e.g. "10 m"
+}
+
+message Resample {
+  string space = 1;
+  string time = 2;
+}
+
+// Inferred by the engine at graph.add. Clients never send it.
+message LayerSpec {
+  string variable = 1;           // catalog alias
+  string units = 2;              // UCUM
+  Domain domain = 3;
+  string freq = 4;               // "1D", "5D", "15min", "static"
+  string crs = 5;                // "EPSG:32630"
+  Resample resample = 6;
+  Kind kind = 7;
+}
+
+// Every error carries at least one actionable fix.
+message Error {
+  string code = 1;               // "UnitMismatch", "RuntimeUnavailable", ...
+  string where = 2;              // node id or expression
+  string detail = 3;
+  repeated string fix = 4;
+}
+
+message Added {
+  string ref = 1;
+  LayerSpec spec = 2;
+}
+
+// Result of graph.add.
+message AddResult {
+  oneof result {
+    Added ok = 1;
+    Error error = 2;
+  }
+}

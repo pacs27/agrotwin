@@ -62,8 +62,9 @@ Builds on what the README already covers (JSON-LD catalog, CF/SDM/UCUM/EPPO mapp
 - **Check:** `just check` validates the YAML against the schema and fails if `context.jsonld` is stale; CI also runs `just catalog-verify`, which checks every `cf:` id against the live CF table. Confirmed to fail on a made-up CF id, a missing `match`, an invalid enum value and a stale JSON-LD.
 
 ### C2 · Twin IR v0
-- [ ] `ir/twin.proto` and `ir/twin.schema.json`: nodes, versioned operations, `LayerSpec`, errors with `fix`.
-- **Check:** case 11.1 written by hand as IR validates against the schema.
+- [x] `ir/twin.proto` and `ir/twin.schema.json`: nodes, versioned operations, `LayerSpec`, errors with `fix`; `ir/examples/water_balance.twin.yaml` is case 11.1 as IR; `ir/validate.py` adds the graph checks a schema cannot express (unique ids, dangling inputs, cycles). Interim and structural only: real validation belongs to the engine.
+- Tests (`ir/test_ir.py`, 25): the example validates; negative cases (bad op id, client-written `spec`, duplicate id, dangling input, cycle, error without `fix`); and the proto and the schema must declare the same fields, so neither can drift.
+- **Check:** `just check` compiles the proto and runs those tests. Confirmed to fail when a proto field is removed or the op-id pattern is loosened.
 
 ### C3 · Conformance suite
 - [ ] `tests/conformance/` with the first IR graphs and their expected output, and a runner that only validates for now.

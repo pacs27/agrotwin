@@ -1,0 +1,31 @@
+# Case 11.1 (README): water balance with AEMET + Sentinel-2 on one farm, as Twin IR.
+ir: agrotwin/1
+catalog: 0.1.0
+area: file://finca.geojson
+period: "2026"
+crop: olive
+
+nodes:
+  - { id: ndvi, op: sentinel2/ndvi@1, params: { cloud_max: 20 } }
+  - { id: et0, op: aemet/et0@1, params: { station: auto } }
+  - { id: rain, op: aemet/rain@1, params: { station: auto } }
+  - { id: soil_taw, op: file/read@1, params: { uri: "file://mapa_suelo.tif", variable: taw } }
+  - id: irrigation
+    op: file/table@1
+    params: { uri: "file://riegos.csv", variable: irrigation, time: fecha }
+  - id: kc
+    op: core/expr@1
+    inputs: [ndvi]
+    params: { expr: "1.44 * ndvi - 0.1" }
+  - { id: etc, op: core/mul@1, inputs: [kc, et0] }
+  - id: taw_root
+    op: core/expr@1
+    inputs: [soil_taw]
+    params: { expr: "soil_taw * 0.6" } # root depth 0.6 m
+  - id: depletion
+    op: python/water_balance@1 # layerfn(kind="temporal"); input order: etc, rain, irrigation, taw
+    inputs: [etc, rain, irrigation, taw_root]
+  - id: out
+    op: geojson/write@1
+    inputs: [depletion]
+    params: { by: [parcel, week], uri: "file://agotamiento.geojson" }

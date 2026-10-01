@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/pacs27/agrotwin/ir/twin.schema.json",
+  "title": "agrotwin Twin IR v1",
+  "description": "A graph as written by a client. The engine-inferred spec is not part of a node.",
+  "type": "object",
+  "required": ["ir", "nodes"],
+  "additionalProperties": false,
+  "properties": {
+    "ir": { "const": "agrotwin/1" },
+    "catalog": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "area": { "type": "string" },
+    "period": { "type": "string" },
+    "crop": { "type": "string" },
+    "nodes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Node" } }
+  },
+  "$defs": {
+    "NodeId": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "OpId": {
+      "description": "namespace/name@version. Changing semantics means a new version, never editing @1.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]*/[a-z][a-z0-9_]*@[1-9][0-9]*$"
+    },
+    "Node": {
+      "type": "object",
+      "required": ["id", "op"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/NodeId" },
+        "op": { "$ref": "#/$defs/OpId" },
+        "inputs": { "type": "array", "items": { "$ref": "#/$defs/NodeId" } },
+        "params": { "type": "object" }
+      }
+    },
+    "Kind": {
+      "enum": [
+        "source",
+        "pointwise",
+        "focal",
+        "temporal",
+        "zonal",
+        "global",
+        "network",
+        "sink"
+      ]
+    },
+    "LayerSpec": {
+      "description": "Returned by the engine from graph.add. Never written by a client.",
+      "type": "object",
+      "required": ["variable", "units", "domain", "freq", "crs", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "variable": { "type": "string" },
+        "units": { "type": "string" },
+        "domain": {
+          "type": "object",
+          "required": ["kind"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "enum": ["grid", "points", "polygons", "network"] },
+            "res": { "type": "string" }
+          }
+        },
+        "freq": { "type": "string" },
+        "crs": { "type": "string" },
+        "resample": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "space": { "type": "string" }, "time": { "type": "string" } }
+        },
+        "kind": { "$ref": "#/$defs/Kind" }
+      }
+    },
+    "Error": {
+      "description": "Every error says how to fix it.",
+      "type": "object",
+      "required": ["code", "where", "detail", "fix"],
+      "additionalProperties": false,
+      "properties": {
+        "code": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]*$" },
+        "where": { "type": "string" },
+        "detail": { "type": "string" },
+        "fix": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+      }
+    },
+    "Added": {
+      "type": "object",
+      "required": ["ref", "spec"],
+      "additionalProperties": false,
+      "properties": {
+        "ref": { "$ref": "#/$defs/NodeId" },
+        "spec": { "$ref": "#/$defs/LayerSpec" }
+      }
+    }
+  }
+}
