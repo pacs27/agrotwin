@@ -10,16 +10,26 @@ default:
 fmt:
     if [ -f Cargo.toml ]; then cargo fmt --all --check; fi
     git diff --check
-    uv run --project bindings/python ruff format --check bindings/python
+    uv run --project bindings/python ruff format --check --config bindings/python/pyproject.toml bindings/python catalog
 
 # Static checks: repo hygiene, plus clippy once there is Rust code.
 lint:
     uvx cffconvert --validate
-    uvx yamllint .github CITATION.cff .yamllint.yml
+    uvx yamllint .github CITATION.cff .yamllint.yml catalog
+    uv run catalog/build.py --check
+    uv run --with ruff ruff check --config bindings/python/pyproject.toml catalog
     for f in $(git ls-files '*.json'); do python3 -m json.tool "$f" > /dev/null; done
     uvx --from actionlint-py actionlint
     if [ -f Cargo.toml ]; then cargo clippy --workspace --all-targets -- -D warnings; fi
     uv run --project bindings/python ruff check bindings/python
+
+# Regenerate catalog/context.jsonld from catalog/variables.yaml.
+catalog:
+    uv run catalog/build.py
+
+# Check every cf: id against the live CF table (needs network; CI runs it, `check` does not).
+catalog-verify:
+    uv run catalog/build.py --verify
 
 deny:
     if [ -f Cargo.toml ]; then cargo deny check; fi

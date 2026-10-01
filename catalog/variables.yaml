@@ -1,0 +1,158 @@
+# Index over standards: alias -> standard id + UCUM units + CF cell_methods.
+# Spec: README section 3.1. Never edit context.jsonld by hand; run `just catalog`.
+version: 0.1.0
+cf_version: 95
+
+variables:
+  # --- Remote sensing --------------------------------------------------
+  ndvi:
+    id: cf:normalized_difference_vegetation_index
+    match: exact
+    units: "1"
+    values: [-1, 1]
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  lai:
+    id: cf:leaf_area_index
+    match: exact
+    units: m2/m2
+    values: [0, 10]
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  canopy_temperature:
+    id: cf:canopy_temperature
+    match: exact
+    units: K
+    cell_methods: { area: mean, time: mean }
+    upsample: { space: bilinear, time: ffill }
+
+  # --- Weather ---------------------------------------------------------
+  air_temperature:
+    id: cf:air_temperature
+    match: exact
+    units: K
+    cell_methods: { area: mean, time: mean }
+    upsample: { space: bilinear, time: ffill }
+  tmax:
+    id: cf:air_temperature
+    match: close # same quantity as air_temperature, daily maximum
+    units: K
+    cell_methods: { area: mean, time: maximum }
+    upsample: { space: bilinear, time: ffill }
+  tmin:
+    id: cf:air_temperature
+    match: close # same quantity as air_temperature, daily minimum
+    units: K
+    cell_methods: { area: mean, time: minimum }
+    upsample: { space: bilinear, time: ffill }
+  relative_humidity:
+    id: cf:relative_humidity
+    match: exact
+    units: "1"
+    values: [0, 1]
+    cell_methods: { area: mean, time: mean }
+    upsample: { space: bilinear, time: ffill }
+  dew_point:
+    id: cf:dew_point_temperature
+    match: exact
+    units: K
+    cell_methods: { area: mean, time: mean }
+    upsample: { space: bilinear, time: ffill }
+  wind_speed:
+    id: cf:wind_speed
+    match: exact
+    units: m/s
+    values: [0, 75]
+    cell_methods: { area: mean, time: mean }
+    upsample: { space: bilinear, time: ffill }
+  wind_direction:
+    id: cf:wind_from_direction
+    match: exact
+    units: deg
+    values: [0, 360]
+    cell_methods: { area: mean, time: mean } # circular mean in the engine
+    upsample: { space: nearest, time: ffill }
+  solar_radiation:
+    id: cf:surface_downwelling_shortwave_flux_in_air
+    match: exact
+    units: W/m2
+    values: [0, 1500]
+    cell_methods: { area: mean, time: mean }
+    upsample: { space: bilinear, time: ffill }
+  rain:
+    id: cf:lwe_thickness_of_precipitation_amount
+    match: exact
+    units: mm
+    values: [0, 500]
+    cell_methods: { area: mean, time: sum }
+    upsample: { space: bilinear, time: uniform }
+
+  # --- Evapotranspiration and crop water -------------------------------
+  et0:
+    id: cf:water_potential_evapotranspiration_amount
+    match: broad # FAO-56 ET0 is one specific potential ET (reference crop)
+    units: mm/d
+    values: [0, 20]
+    cell_methods: { area: mean, time: sum }
+    upsample: { space: bilinear, time: uniform }
+  etc:
+    id: cf:water_evapotranspiration_amount
+    match: broad # crop ET under standard conditions (Kc * ET0)
+    units: mm/d
+    values: [0, 20]
+    cell_methods: { area: mean, time: sum }
+    upsample: { space: bilinear, time: uniform }
+  kc:
+    id: agrotwin:kc # FAO-56 crop coefficient; not in any standard checked
+    units: "1"
+    values: [0, 1.5]
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  irrigation:
+    id: agrotwin:irrigation # applied water depth; no verified DDI/CF match yet
+    units: mm
+    values: [0, 200]
+    cell_methods: { area: mean, time: sum }
+    upsample: { space: nearest, time: uniform }
+  depletion:
+    id: agrotwin:root_zone_depletion # FAO-56 Dr; output of the water balance
+    units: mm
+    values: [0, 500]
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+
+  # --- Soil ------------------------------------------------------------
+  taw:
+    id: agrotwin:taw # total available water per metre of root depth (FAO-56)
+    units: mm/m
+    values: [0, 400]
+    cell_methods: { area: mean }
+    upsample: { space: bilinear, time: constant }
+  soil_moisture:
+    id: cf:volume_fraction_of_condensed_water_in_soil
+    match: exact
+    units: m3/m3
+    values: [0, 0.6]
+    cell_methods: { area: mean, time: mean }
+    upsample: { space: bilinear, time: ffill }
+    dims: [depth]
+  soil_temperature:
+    id: cf:soil_temperature
+    match: exact
+    units: K
+    cell_methods: { area: mean, time: mean }
+    upsample: { space: bilinear, time: ffill }
+    dims: [depth]
+  om:
+    id: agrotwin:om # soil organic matter; not in CF v95
+    units: "%"
+    values: [0, 15]
+    cell_methods: { area: mean }
+    upsample: { space: bilinear, time: constant }
+
+  # --- Crop ------------------------------------------------------------
+  plants:
+    id: agrotwin:plants # plant count; not in CF v95
+    units: "{count}"
+    cell_methods: { area: sum }
+    upsample: { space: proportional, time: constant }

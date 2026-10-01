@@ -26,6 +26,8 @@ jobs:
       - name: Install just
         run: uv tool install rust-just
       - uses: taiki-e/install-action@cargo-deny
+      - name: Verify catalog ids against CF
+        run: just catalog-verify
       - name: Check
         run: just check
       - name: Build wheel

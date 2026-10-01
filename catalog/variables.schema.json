@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "agrotwin variable catalog",
+  "type": "object",
+  "required": ["version", "cf_version", "variables"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "cf_version": { "type": "integer", "minimum": 1 },
+    "variables": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
+      "additionalProperties": { "$ref": "#/$defs/variable" }
+    }
+  },
+  "$defs": {
+    "variable": {
+      "type": "object",
+      "required": ["id", "units", "cell_methods"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Standard id when one exists, otherwise agrotwin:<alias>.",
+          "type": "string",
+          "pattern": "^(cf|eppo|ddi|agrovoc|agrotwin):[A-Za-z0-9_.-]+$"
+        },
+        "match": {
+          "description": "SKOS-style equivalence with the standard id. Required unless the id is agrotwin:*.",
+          "enum": ["exact", "close", "broad"]
+        },
+        "units": { "description": "UCUM expression.", "type": "string", "minLength": 1 },
+        "values": {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "cell_methods": {
+          "description": "CF cell_methods per dimension.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "area": { "enum": ["mean", "sum", "mode"] },
+            "time": { "enum": ["mean", "sum", "point", "maximum", "minimum"] }
+          }
+        },
+        "upsample": {
+          "description": "Rule for increasing resolution; the only part CF does not define.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "space": { "enum": ["bilinear", "nearest", "proportional"] },
+            "time": { "enum": ["linear", "ffill", "uniform", "constant"] }
+          }
+        },
+        "dims": { "type": "array", "items": { "type": "string" } },
+        "aliases": { "type": "array", "items": { "type": "string" } },
+        "deprecated": { "type": "boolean" }
+      },
+      "if": { "properties": { "id": { "not": { "pattern": "^agrotwin:" } } } },
+      "then": { "required": ["match"] },
+      "else": { "properties": { "match": false } }
+    }
+  }
+}

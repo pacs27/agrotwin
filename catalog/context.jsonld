@@ -1,0 +1,28 @@
+{
+  "@context": {
+    "cf": "http://vocab.nerc.ac.uk/standard_name/",
+    "agrotwin": "urn:agrotwin:",
+    "ndvi": "cf:normalized_difference_vegetation_index",
+    "lai": "cf:leaf_area_index",
+    "canopy_temperature": "cf:canopy_temperature",
+    "air_temperature": "cf:air_temperature",
+    "tmax": "cf:air_temperature",
+    "tmin": "cf:air_temperature",
+    "relative_humidity": "cf:relative_humidity",
+    "dew_point": "cf:dew_point_temperature",
+    "wind_speed": "cf:wind_speed",
+    "wind_direction": "cf:wind_from_direction",
+    "solar_radiation": "cf:surface_downwelling_shortwave_flux_in_air",
+    "rain": "cf:lwe_thickness_of_precipitation_amount",
+    "et0": "cf:water_potential_evapotranspiration_amount",
+    "etc": "cf:water_evapotranspiration_amount",
+    "kc": "agrotwin:kc",
+    "irrigation": "agrotwin:irrigation",
+    "depletion": "agrotwin:root_zone_depletion",
+    "taw": "agrotwin:taw",
+    "soil_moisture": "cf:volume_fraction_of_condensed_water_in_soil",
+    "soil_temperature": "cf:soil_temperature",
+    "om": "agrotwin:om",
+    "plants": "agrotwin:plants"
+  }
+}
