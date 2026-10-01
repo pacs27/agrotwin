@@ -9,7 +9,7 @@ rust-version.workspace = true
 publish = false
 
 [lib]
-name = "agrotwin"
+name = "_native"
 crate-type = ["cdylib"]
 
 [dependencies]

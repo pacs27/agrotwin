@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use crate::graph::{self, Kind, Session, Spec};
 use crate::ir::{self, Graph};
+use crate::plugin::Registry;
 
 /// One node to run, with its inferred spec. Steps come in dependency order: every input of a
 /// step appears before it.
@@ -76,8 +77,13 @@ pub fn plan_text(text: &str) -> Result<Plan, Error> {
 
 /// Plans a graph that already passed `ir::load`. Nothing is executed or read.
 pub fn plan(graph: &Graph) -> Result<Plan, Error> {
+    plan_with(graph, std::sync::Arc::new(Registry::new()))
+}
+
+/// Like [`plan`], for a graph that also uses the ops of `plugins`.
+pub fn plan_with(graph: &Graph, plugins: std::sync::Arc<Registry>) -> Result<Plan, Error> {
     let graph = &graph::normalize_graph(graph)?;
-    let specs = Session::builtin().add_graph(graph)?;
+    let specs = Session::builtin().with_plugins(plugins).add_graph(graph)?;
     let index: HashMap<&str, usize> = graph
         .nodes
         .iter()

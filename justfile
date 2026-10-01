@@ -48,5 +48,6 @@ test:
 conformance:
     uv run tests/conformance/run.py
     if [ -f Cargo.toml ]; then uv run tests/conformance/run.py --impl rust; fi
+    uv run --project bindings/python --with pyyaml --with jsonschema python tests/conformance/run.py --impl python-binding
 
 check: fmt lint deny test conformance

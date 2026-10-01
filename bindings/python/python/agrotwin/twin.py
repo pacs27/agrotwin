@@ -1,0 +1,264 @@
+"""`Twin` and lazy `Layer`: sugar over the Twin IR.
+
+Nothing here knows what a unit, a frequency or a CRS is. A `Layer` is a node id in a graph; an
+operator appends a node and asks the engine (`agrotwin.add`) what came out, so a wrong layer
+fails when it is made, with the engine's own error and `fix`.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Iterable
+from decimal import Decimal
+from typing import Any
+
+from . import _native
+
+_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _literal(x: float) -> str:
+    """A number as the formula parser reads it (no exponent)."""
+    return format(Decimal(repr(float(x))), "f")
+
+
+class Twin:
+    """A graph under construction, the plugins it can call, and the context it runs in."""
+
+    def __init__(self, area=None, period=None, crop=None, plugins: _native.Plugins | None = None):
+        self.context = {k: v for k, v in (("area", area), ("period", period), ("crop", crop)) if v}
+        self.plugins = plugins if plugins is not None else _native.Plugins()
+        self._nodes: dict[str, dict] = {}
+        self._count = 0
+
+    # --- building -------------------------------------------------------------------------
+
+    def _new(
+        self, op: str, inputs: Iterable[Layer] = (), name: str | None = None, **params
+    ) -> Layer:
+        inputs = list(inputs)
+        if name is None:
+            self._count += 1
+            name = f"n{self._count}"
+        elif not _NAME.match(name):
+            raise _native.AgrotwinError(
+                "InvalidParam", "/id", f"`{name}` cannot be a layer name (letters, digits, `_`)"
+            )
+        node: dict[str, Any] = {"id": name, "op": op}
+        if inputs:
+            node["inputs"] = [layer.id for layer in inputs]
+        if params:
+            node["params"] = params
+        self._nodes[name] = node
+        layer = Layer(self, name)
+        try:
+            layer._spec = layer._ask()
+        except Exception:
+            del self._nodes[name]
+            raise
+        return layer
+
+    def input(self, name: str, units: str = "1", **spec) -> Layer:
+        """A raster you bind when you run: `tw.input("rain", "mm", freq="daily")`."""
+        return self._new("core/input@1", name=name, units=units, **spec)
+
+    def const(self, value: float, units: str = "1", name: str | None = None, **spec) -> Layer:
+        return self._new("core/const@1", name=name, value=value, units=units, **spec)
+
+    def op(self, op: str, *inputs: Layer, name: str | None = None, **params) -> Layer:
+        """Any op by its id, core or plugin: `tw.op("agrotwin/aemet@1", station="5402", ...)`."""
+        return self._new(op, inputs, name, **params)
+
+    def layerfn(
+        self,
+        op: str,
+        units: str | None = None,
+        inputs: int = 1,
+        params: Iterable[str] = (),
+    ) -> Callable:
+        """Registers a Python function as a pointwise op and returns a builder for it.
+
+        The function gets one list of values per input, then the params as keywords, and
+        returns a list. `units` is what the result is measured in (default: those of the first
+        input); frequency, CRS and resolution are the first input's.
+        """
+
+        def decorate(fn: Callable) -> Callable[..., Layer]:
+            def infer(specs, _params):
+                return {**specs[0], "units": units or specs[0]["units"], "kind": "pointwise"}
+
+            def compute(values, params, _window):
+                return fn(*values, **params)
+
+            self.plugins.register(op, infer, compute, inputs=(inputs, inputs), params=list(params))
+
+            def build(*layers: Layer, name: str | None = None, **kw) -> Layer:
+                return self._new(op, layers, name, **kw)
+
+            build.__name__ = fn.__name__
+            return build
+
+        return decorate
+
+    # --- asking the engine ----------------------------------------------------------------
+
+    def graph(self, *layers: Layer) -> dict:
+        """The IR of everything `layers` depend on (all of it if none are given)."""
+        keep = self._ancestors(layers) if layers else set(self._nodes)
+        graph: dict[str, Any] = {"ir": "agrotwin/1", **self.context}
+        graph["nodes"] = [n for k, n in self._nodes.items() if k in keep]
+        return graph
+
+    def _ancestors(self, layers: Iterable[Layer]) -> set[str]:
+        keep: set[str] = set()
+        todo = [layer.id for layer in layers]
+        while todo:
+            node_id = todo.pop()
+            if node_id not in keep:
+                keep.add(node_id)
+                todo.extend(self._nodes[node_id].get("inputs", []))
+        return keep
+
+    def plan(self, *layers: Layer) -> dict:
+        return _native.plan(self.graph(*layers), self.plugins)
+
+    def run(self, *layers: Layer, inputs=None, tile: int = 256) -> dict:
+        """Runs the graph of `layers`; `inputs` maps each `tw.input` name to its raster."""
+        graph = self.graph(*layers)
+        bound = {k: _raster(v) for k, v in (inputs or {}).items()}
+        want = [layer.id for layer in layers] or None
+        return _native.run(graph, bound, want, self.plugins, tile)
+
+
+def _raster(value) -> tuple[int, int, list[float]]:
+    """`(width, height, values)` as is, or a list of rows."""
+    if isinstance(value, tuple):
+        return value
+    rows = [list(map(float, row)) for row in value]
+    return len(rows[0]) if rows else 0, len(rows), [x for row in rows for x in row]
+
+
+class Layer:
+    """A variable, lazily: a node of its twin's graph. Operators build more graph."""
+
+    def __init__(self, twin: Twin, id: str):
+        self.twin = twin
+        self.id = id
+        self._spec: dict | None = None
+
+    def _ask(self) -> dict:
+        return _native.add(self.twin.graph(self), self.twin.plugins)[self.id]
+
+    @property
+    def spec(self) -> dict:
+        """What the engine inferred: units, kind, freq, crs, resolution."""
+        return dict(self._spec or self._ask())
+
+    def __repr__(self) -> str:
+        spec = self.spec
+        parts = [self.id, spec["units"], spec["kind"]]
+        parts += [str(spec[k]) for k in ("variable", "freq", "crs", "resolution") if k in spec]
+        return f"Layer({' · '.join(parts)})"
+
+    def explain(self) -> str:
+        return _native.explain(self.twin.graph(self), self.id, self.twin.plugins)
+
+    def plan(self) -> dict:
+        return self.twin.plan(self)
+
+    def load(self, inputs=None, tile: int = 256):
+        """Runs the graph up to this layer: `(width, height, values)`."""
+        return self.twin.run(self, inputs=inputs, tile=tile)[self.id]
+
+    def named(self, name: str) -> Layer:
+        """The same layer under a name you choose (a rename: no node is added)."""
+        node = self.twin._nodes.pop(self.id)
+        node["id"] = name
+        for other in self.twin._nodes.values():
+            other["inputs"] = [name if i == self.id else i for i in other.get("inputs", [])]
+        self.twin._nodes[name] = node
+        self.id = name
+        return self
+
+    # --- operators: each one is a node ----------------------------------------------------
+
+    def _expr(self, template: str, *operands) -> Layer:
+        """A `core/expr@1` over this layer and the others; `{0}`, `{1}`... are the operands."""
+        layers: list[Layer] = []
+        words = []
+        for x in operands:
+            if isinstance(x, Layer):
+                if x.twin is not self.twin:
+                    raise ValueError("layers of different twins cannot be combined")
+                if x not in layers:
+                    layers.append(x)
+                words.append(x.id)
+            else:
+                words.append(_literal(x))
+        return self.twin._new("core/expr@1", layers, expr=template.format(*words))
+
+    def _binary(self, symbol: str, other, swap: bool = False) -> Layer:
+        a, b = (other, self) if swap else (self, other)
+        return self._expr(f"({{0}} {symbol} {{1}})", a, b)
+
+    def __add__(self, other):
+        return self._binary("+", other)
+
+    __radd__ = __add__
+
+    def __sub__(self, other):
+        return self._binary("-", other)
+
+    def __rsub__(self, other):
+        return self._binary("-", other, swap=True)
+
+    def __mul__(self, other):
+        return self._binary("*", other)
+
+    __rmul__ = __mul__
+
+    def __truediv__(self, other):
+        return self._binary("/", other)
+
+    def __rtruediv__(self, other):
+        return self._binary("/", other, swap=True)
+
+    def __lt__(self, other):
+        return self._binary("<", other)
+
+    def __le__(self, other):
+        return self._binary("<=", other)
+
+    def __gt__(self, other):
+        return self._binary(">", other)
+
+    def __ge__(self, other):
+        return self._binary(">=", other)
+
+    __hash__ = object.__hash__
+
+    def where(self, then, otherwise) -> Layer:
+        """Where this (a 1/0 mask) holds, `then`, else `otherwise`."""
+        return self._expr("where({0}, {1}, {2})", self, then, otherwise)
+
+    def clip(self, min=None, max=None) -> Layer:
+        params = {k: v for k, v in (("min", min), ("max", max)) if v is not None}
+        return self.twin._new("core/clip@1", [self], **params)
+
+    def to(self, units: str) -> Layer:
+        return self.twin._new("core/convert@1", [self], to=units)
+
+    def focal_mean(self, radius: int = 1) -> Layer:
+        return self.twin._new("core/focal_mean@1", [self], radius=radius)
+
+    def per_zone(self, zones: Layer, stat: str | None = None) -> Layer:
+        params = {"dim": "space", "to": "zones", **({"stat": stat} if stat else {})}
+        return self.twin._new("core/aggregate@1", [self, zones], **params)
+
+    def per_time(self, to: str, stat: str | None = None) -> Layer:
+        params = {"dim": "time", "to": to, **({"stat": stat} if stat else {})}
+        return self.twin._new("core/aggregate@1", [self], **params)
+
+    def resample(self, to: str, method: str | None = None) -> Layer:
+        params = {"to": to, **({"method": method} if method else {})}
+        return self.twin._new("core/resample@1", [self], **params)

@@ -129,8 +129,8 @@ Ground rules for the whole block:
 - **Check:** each connector returns a layer with the right spec from fixtures; a plugin that fails produces an error with a `fix`.
 
 ### D9 · Python binding
-- [ ] `bindings/python`: `Twin`, lazy `Layer` with operators, `@layerfn`. It builds IR and calls the engine; it does not reimplement any rule.
-- [ ] The conformance runner gets `--impl python-binding`.
+- [x] `bindings/python` (mixed layout: native `agrotwin._native` + pure Python `agrotwin/twin.py`): `Twin`, lazy `Layer` with operators (`+ - * /`, comparisons, `where`, `clip`, `to`, `per_zone`, `per_time`, `resample`, `focal_mean`), `Twin.layerfn`. It builds IR and calls the engine (`add`, `plan`, `explain`, `run` incl. time series, `validate`, `normalized`); a layer that does not type-check fails when it is made, with the engine's error and `fix`.
+- [x] The conformance runner gets `--impl python-binding` (52/52, run by `just conformance`).
 - **Check:** every conformance case passes through the binding; a test asserts the binding contains no validation or unit logic of its own (it only forwards).
 
 ### D10 · Sinks

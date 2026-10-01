@@ -12,7 +12,8 @@ CASES = sorted(p for p in run.CASES.iterdir() if p.is_dir())
 
 
 @pytest.mark.skipif(shutil.which("cargo") is None, reason="needs a Rust toolchain")
-@pytest.mark.parametrize("impl", sorted(run.IMPLS))
+# `python-binding` needs the installed extension: `just conformance` runs it in its own env.
+@pytest.mark.parametrize("impl", sorted(set(run.IMPLS) - {"python-binding"}))
 @pytest.mark.parametrize("case", CASES, ids=lambda p: p.name)
 def test_case_passes(case, impl):
     assert run.run_case(case, impl) in (None, run.SKIPPED)

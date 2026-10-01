@@ -28,12 +28,14 @@ Every case is a directory under `cases/` with a `graph.yaml` and an `expect.yaml
     outputs: {metres: {data: [0.001, ...]}}                    # null is nodata
 
 Error codes and JSON-pointer locations are part of the contract: every binding must report the
-same ones. `--impl python` (default) runs the reference, `ir/validate.py`; `--impl rust` runs the
+same ones. `--impl python` (default) runs the reference, `ir/validate.py`; `--impl python-binding` runs the
+engine through the Python binding (needs `agrotwin` installed); `--impl rust` runs the
 engine through its `twin-check`, `twin-add` and `twin-run` binaries.
 """
 
 import argparse
 import json
+import math
 import subprocess
 import sys
 from pathlib import Path
@@ -127,11 +129,12 @@ def same(want, got, tolerance: float) -> bool:
     return abs(want - got) <= tolerance
 
 
-def run_mismatch(expect: dict, graph_file: Path) -> str | None:
+def run_mismatch(expect: dict, graph_file: Path, impl: str = "rust") -> str | None:
     """Compare a `run` case: every output within `tolerance`, for every tile size listed."""
     tolerance = expect.get("tolerance", 1e-9)
     for tile in expect.get("tiles", [256]):
-        got = rust_run(graph_file, expect.get("inputs", {}), tile)
+        runner = binding_run if impl == "python-binding" else rust_run
+        got = runner(graph_file, expect.get("inputs", {}), tile)
         if not got.get("valid"):
             return f"tile {tile}: expected outputs, got {got}"
         for node, want in expect["outputs"].items():
@@ -146,9 +149,70 @@ def run_mismatch(expect: dict, graph_file: Path) -> str | None:
     return None
 
 
-IMPLS = {"python": python_outcome, "rust": rust_outcome}
+def binding_error(e) -> dict:
+    return {
+        "code": e.code,
+        "where": e.where or "",
+        "detail": e.detail,
+        "fix": e.fix,
+    }
+
+
+def binding_outcome(graph_file: Path) -> dict:
+    """What the Python binding (and so the engine behind it) says about a graph."""
+    import agrotwin
+
+    try:
+        agrotwin.validate(yaml.safe_load(graph_file.read_text()))
+    except agrotwin.AgrotwinError as e:
+        return {"valid": False, "error": {"code": e.code, "where": e.where}}
+    return {"valid": True}
+
+
+def binding_add_outcome(graph_file: Path) -> dict:
+    """The binding's `graph.add` over every node, in the shape `twin-add` prints."""
+    import agrotwin
+
+    graph = yaml.safe_load(graph_file.read_text())
+    try:
+        agrotwin.validate(graph)
+        return {
+            "valid": True,
+            "specs": agrotwin.add(graph),
+            "normalized": agrotwin.normalized(graph),
+        }
+    except agrotwin.AgrotwinError as e:
+        return {"valid": False, "error": binding_error(e)}
+
+
+def binding_run(graph_file: Path, inputs: dict, tile: int) -> dict:
+    """The binding's `run`: inputs and outputs are `{width, height, data, times?}` with null nodata."""
+    import agrotwin
+
+    bound = {}
+    for node, r in inputs.items():
+        data = [float("nan") if v is None else v for v in r["data"]]
+        item = (r["width"], r["height"], data)
+        bound[node] = (*item, r["times"]) if r.get("times") else item
+    try:
+        out = agrotwin.run(yaml.safe_load(graph_file.read_text()), bound, tile=tile)
+    except agrotwin.AgrotwinError as e:
+        return {"valid": False, "error": binding_error(e)}
+    outputs = {}
+    for node, (w, h, data, *times) in out.items():
+        values = [None if math.isnan(v) else v for v in data]
+        outputs[node] = {
+            "width": w,
+            "height": h,
+            "data": values,
+            **({"times": times[0]} if times else {}),
+        }
+    return {"valid": True, "outputs": outputs}
+
+
+IMPLS = {"python": python_outcome, "rust": rust_outcome, "python-binding": binding_outcome}
 # The reference validator only validates; `graph.add` inference lives in the engine.
-ADD_IMPLS = {"rust": rust_add_outcome}
+ADD_IMPLS = {"rust": rust_add_outcome, "python-binding": binding_add_outcome}
 SKIPPED = "skipped"
 
 
@@ -162,7 +226,7 @@ def run_case(case: Path, impl: str = "python") -> str | None:
     if not graph_file.is_file():
         return f"missing graph: {graph_file}"
     if expect.get("run"):
-        return run_mismatch(expect, graph_file) if impl == "rust" else SKIPPED
+        return run_mismatch(expect, graph_file, impl) if impl != "python" else SKIPPED
     if expect.get("add"):
         if impl not in ADD_IMPLS:
             return SKIPPED

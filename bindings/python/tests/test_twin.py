@@ -1,0 +1,135 @@
+"""`Twin` and `Layer` build IR and forward to the engine; they decide nothing themselves."""
+
+import math
+import re
+from pathlib import Path
+
+import agrotwin
+import pytest
+from agrotwin import Twin
+
+
+def test_arithmetic_is_lazy_and_typed_by_the_engine():
+    tw = Twin()
+    rain = tw.input("rain", "mm", freq="daily")
+    etc = tw.input("etc", "mm", freq="24h")
+    deficit = (etc - rain).clip(min=0)
+    assert deficit.spec["units"] == "mm" and deficit.spec["freq"] == "P1D"
+    assert repr(deficit).startswith("Layer(n")
+    # nothing ran: only the graph exists
+    assert [n["op"] for n in tw.graph()["nodes"]][-1] == "core/clip@1"
+
+
+def test_load_runs_the_graph():
+    tw = Twin()
+    ndvi = tw.input("ndvi", "1")
+    kc = 1.44 * ndvi - 0.1
+    w, h, data = kc.load({"ndvi": [[0.5, 0.25], [0.0, 1.0]]})
+    assert (w, h) == (2, 2)
+    assert data == pytest.approx([0.62, 0.26, -0.1, 1.34])
+
+
+def test_where_and_comparisons():
+    tw = Twin()
+    balance, taw = tw.input("balance", "mm"), tw.input("taw", "mm")
+    stress = (balance < 0.5 * taw).where(1, 0)
+    out = stress.load({"balance": [[10, 40]], "taw": [[40, 40]]})
+    assert out[2] == [1.0, 0.0]
+
+
+def test_unit_mismatch_is_the_engines_error_with_a_fix():
+    tw = Twin()
+    rain, temp = tw.input("rain", "mm"), tw.input("temp", "Cel")
+    with pytest.raises(agrotwin.AgrotwinError) as e:
+        rain + temp
+    assert e.value.code == "UnitMismatch" and e.value.fix
+    # the failed node is not left behind
+    assert len(tw.graph()["nodes"]) == 2
+
+
+def test_the_binding_does_not_interpret_values():
+    tw = Twin()
+    with pytest.raises(agrotwin.AgrotwinError) as e:
+        tw.input("x", "furlongs")
+    assert e.value.fix
+    with pytest.raises(agrotwin.AgrotwinError) as e:
+        tw.input("y", "mm", freq="1m")  # minute or month: the engine refuses to guess
+    assert e.value.code == "InvalidParam"
+
+
+def test_the_engine_normalizes_what_the_binding_sends():
+    tw = Twin()
+    daily = tw.input("daily", "mm", freq="24h", crs=32630, resolution="10 metres")
+    assert (daily.spec["freq"], daily.spec["crs"], daily.spec["resolution"]) == (
+        "P1D",
+        "EPSG:32630",
+        "10m",
+    )
+
+
+def test_time_and_space_verbs():
+    tw = Twin()
+    rain_6h = tw.input("rain_6h", "mm", variable="rain", freq="6H")
+    weekly = rain_6h.per_time("1W")
+    assert weekly.spec["freq"] == "P1W"
+    finer = tw.input("ndvi", "1", variable="ndvi", freq="1D").resample("6H")
+    assert finer.spec["freq"] == "PT6H"
+    temp, parcel = tw.input("temp", "Cel"), tw.input("parcel", "1")
+    zoned = temp.per_zone(parcel, stat="mean")
+    out = zoned.load({"temp": [[1, 3], [5, 7]], "parcel": [[1, 1], [2, 2]]})
+    assert out[2] == [2.0, 6.0]
+
+
+def test_explain_and_plan():
+    tw = Twin()
+    a, b = tw.input("a", "mm"), tw.input("b", "mm")
+    total = (a + b).to("m")
+    assert "n1" in total.explain() or "core/expr@1" in total.explain()
+    plan = total.plan()
+    assert plan["estimate"]["reads"] == 2 and plan["steps"][-1]["spec"]["units"] == "m"
+
+
+def test_a_python_function_becomes_a_layer_op():
+    tw = Twin()
+
+    @tw.layerfn("acme/double@1", units="mm")
+    def double(values):
+        return [2 * v for v in values]
+
+    rain = tw.input("rain", "mm")
+    out = double(rain).load({"rain": [[1, 2], [3, math.nan]]})
+    assert out[2][:3] == [2.0, 4.0, 6.0] and math.isnan(out[2][3])
+
+
+def test_a_failing_function_fails_with_a_fix():
+    tw = Twin()
+
+    @tw.layerfn("acme/boom@1")
+    def boom(values):
+        raise agrotwin.PluginFailure("model file missing", "reinstall the plugin")
+
+    with pytest.raises(agrotwin.AgrotwinError) as e:
+        boom(tw.input("x", "mm")).load({"x": [[1]]})
+    assert e.value.code == "PluginFailed" and e.value.fix == ["reinstall the plugin"]
+
+
+def test_layers_of_two_twins_do_not_mix():
+    a, b = Twin().input("x", "mm"), Twin().input("y", "mm")
+    with pytest.raises(ValueError):
+        a + b
+
+
+def test_names_are_checked_by_the_binding_only_as_identifiers():
+    with pytest.raises(agrotwin.AgrotwinError):
+        Twin().input("not a name", "mm")
+
+
+def test_no_rule_lives_in_the_binding():
+    """The python side never parses units, frequencies or CRS and never builds an error code."""
+    source = Path(agrotwin.__file__).parent.joinpath("twin.py").read_text()
+    forbidden = r"ucum|P1D|PT\d|EPSG|Misaligned|UnitMismatch|\bfreq\w*\.split|parse_unit"
+    # `EPSG`/codes may only appear in the docstrings that say they are not here
+    code = re.sub(r'""".*?"""', "", source, flags=re.DOTALL)
+    assert not re.search(forbidden, code, flags=re.IGNORECASE), re.findall(
+        forbidden, code, flags=re.IGNORECASE
+    )

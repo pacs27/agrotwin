@@ -1,0 +1,36 @@
+"""agrotwin: a thin client of the Rust engine.
+
+`Twin` and `Layer` only build a Twin IR graph and ask the engine about it; every rule (units,
+alignment, validation, planning) lives in the engine and comes back as an `AgrotwinError`.
+"""
+
+from ._native import (
+    AgrotwinError,
+    PluginFailure,
+    Plugins,
+    add,
+    explain,
+    normalized,
+    plan,
+    read_file,
+    run,
+    validate,
+    version,
+)
+from .twin import Layer, Twin
+
+__all__ = [
+    "AgrotwinError",
+    "Layer",
+    "PluginFailure",
+    "Plugins",
+    "Twin",
+    "add",
+    "explain",
+    "normalized",
+    "plan",
+    "read_file",
+    "run",
+    "validate",
+    "version",
+]

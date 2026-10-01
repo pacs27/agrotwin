@@ -10,8 +10,9 @@ use std::sync::Arc;
 use agrotwin_engine::connector;
 use agrotwin_engine::exec::{self, Raster};
 use agrotwin_engine::graph::{self, Code, Session, Spec};
-use agrotwin_engine::ir::Graph;
+use agrotwin_engine::ir::{self, Graph};
 use agrotwin_engine::plugin::{Manifest, Operator, Params, PluginError, Registry, Window};
+use agrotwin_engine::time;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -275,23 +276,67 @@ fn add<'py>(
     from_json(py, &serde_json::to_value(specs).unwrap_or(Value::Null))
 }
 
-/// Executes a graph over rasters: `inputs` maps a node id to `(width, height, values)` with NaN
-/// for nodata; the result maps each requested node (default: every one) to the same triple.
+/// A raster bound to an input: `(width, height, values)`, or with a fourth item the ISO 8601
+/// times of a series, whose `values` hold one raster per time, one after the other.
+#[derive(FromPyObject)]
+enum RasterIn {
+    Series((usize, usize, Vec<f64>, Vec<String>)),
+    Still((usize, usize, Vec<f64>)),
+}
+
+fn series_in(py: Python<'_>, id: &str, input: RasterIn) -> PyResult<exec::Series> {
+    let bad = |detail: String| {
+        exec_error(
+            py,
+            &exec::Error {
+                code: exec::Code::BadInput,
+                detail,
+                fix: "bind each input as (width, height, values) with one raster per time".into(),
+            },
+        )
+    };
+    let (w, h, data, times) = match input {
+        RasterIn::Still((w, h, data)) => (w, h, data, vec![]),
+        RasterIn::Series((w, h, data, times)) => (w, h, data, times),
+    };
+    let times = times
+        .iter()
+        .map(|t| time::parse_time(t).ok_or_else(|| bad(format!("input {id}: bad time `{t}`"))))
+        .collect::<PyResult<Vec<_>>>()?;
+    let cells = (w * h).max(1);
+    if data.len() != w * h * times.len().max(1) {
+        return Err(bad(format!(
+            "input {id}: expected {} values, got {}",
+            w * h * times.len().max(1),
+            data.len()
+        )));
+    }
+    let steps = data
+        .chunks(cells)
+        .map(|c| Raster::new(w, h, c.to_vec()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| exec_error(py, &e))?;
+    exec::Series::new(times, steps).map_err(|e| exec_error(py, &e))
+}
+
+/// Executes a graph over rasters: `inputs` maps a node id to `(width, height, values)` (NaN is
+/// nodata), or `(width, height, values, times)` for a series. The result maps each requested
+/// node (default: every one) to the same shape.
 #[pyfunction]
 #[pyo3(signature = (graph, inputs, want=None, plugins=None, tile=256))]
 fn run<'py>(
     py: Python<'py>,
     graph: &Bound<'py, PyAny>,
-    inputs: HashMap<String, (usize, usize, Vec<f64>)>,
+    inputs: HashMap<String, RasterIn>,
     want: Option<Vec<String>>,
     plugins: Option<&Bound<'py, Plugins>>,
     tile: usize,
 ) -> PyResult<Bound<'py, PyDict>> {
     let graph = graph_of(py, graph)?;
-    let mut rasters = HashMap::new();
-    for (id, (w, h, data)) in inputs {
-        let raster = Raster::new(w, h, data).map_err(|e| exec_error(py, &e))?;
-        rasters.insert(id, raster);
+    let mut series = HashMap::new();
+    for (id, input) in inputs {
+        let s = series_in(py, &id, input)?;
+        series.insert(id, s);
     }
     let options = exec::Options {
         tile,
@@ -300,12 +345,102 @@ fn run<'py>(
     };
     let want = want.unwrap_or_default();
     let want: Vec<&str> = want.iter().map(String::as_str).collect();
-    let out = exec::execute(&graph, &rasters, &want, options).map_err(|e| exec_error(py, &e))?;
+    let out =
+        exec::execute_series(&graph, &series, &want, options).map_err(|e| exec_error(py, &e))?;
     let result = PyDict::new(py);
-    for (id, r) in out {
-        result.set_item(id, (r.width, r.height, r.data))?;
+    for (id, s) in out {
+        let first = &s.steps[0];
+        let data: Vec<f64> = s
+            .steps
+            .iter()
+            .flat_map(|r| r.data.iter().copied())
+            .collect();
+        if s.is_static() {
+            result.set_item(id, (first.width, first.height, data))?;
+        } else {
+            let times: Vec<String> = s.times.iter().map(|&t| time::format_time(t)).collect();
+            result.set_item(id, (first.width, first.height, data, times))?;
+        }
     }
     Ok(result)
+}
+
+/// Checks that a document is a Twin IR graph: the schema and its structure (unique ids, known
+/// inputs, no cycles). Returns nothing; errors are the same ones every implementation reports.
+#[pyfunction]
+fn validate(py: Python<'_>, graph: &Bound<'_, PyAny>) -> PyResult<()> {
+    ir::from_value(&to_json(py, graph)?)
+        .map(|_| ())
+        .map_err(|e| {
+            let err =
+                AgrotwinError::new_err((e.code.as_str(), e.r#where.clone(), e.detail.clone()));
+            let value = err.value(py);
+            let _ = value.setattr("code", e.code.as_str());
+            let _ = value.setattr("where", e.r#where);
+            let _ = value.setattr("detail", e.detail);
+            let _ = value.setattr(
+                "fix",
+                vec!["fix the graph so it validates against the Twin IR schema"],
+            );
+            err
+        })
+}
+
+/// The params that were not written canonically, per node, and how the engine read them:
+/// `{node: {param: {from, to, ...}}}`. Empty for a graph already in canonical form.
+#[pyfunction]
+fn normalized<'py>(py: Python<'py>, graph: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let graph = graph_of(py, graph)?;
+    let mut out = serde_json::Map::new();
+    for node in &graph.nodes {
+        let (_, changed) = graph::normalize_node(node).map_err(|e| engine_error(py, &e))?;
+        if !changed.is_empty() {
+            out.insert(node.id.clone(), serde_json::json!(changed));
+        }
+    }
+    from_json(py, &Value::Object(out))
+}
+
+fn plan_of(
+    py: Python<'_>,
+    graph: &Bound<'_, PyAny>,
+    plugins: Option<&Bound<'_, Plugins>>,
+) -> PyResult<agrotwin_engine::plan::Plan> {
+    let graph = graph_of(py, graph)?;
+    agrotwin_engine::plan::plan_with(&graph, registry_of(plugins)).map_err(|e| {
+        let err = AgrotwinError::new_err((e.code, e.r#where.clone(), e.detail.clone()));
+        let value = err.value(py);
+        let _ = value.setattr("code", e.code);
+        let _ = value.setattr("where", e.r#where);
+        let _ = value.setattr("detail", e.detail);
+        let _ = value.setattr("fix", e.fix);
+        err
+    })
+}
+
+/// What the engine would do with a graph, without reading data: steps in execution order, each
+/// with its inferred spec, and a data-free estimate.
+#[pyfunction]
+#[pyo3(signature = (graph, plugins=None))]
+fn plan<'py>(
+    py: Python<'py>,
+    graph: &Bound<'py, PyAny>,
+    plugins: Option<&Bound<'py, Plugins>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let plan = plan_of(py, graph, plugins)?;
+    from_json(py, &serde_json::to_value(plan).unwrap_or(Value::Null))
+}
+
+/// The dependency tree under `node`, as text; `None` if `node` is not in the graph.
+#[pyfunction]
+#[pyo3(signature = (graph, node, plugins=None))]
+fn explain<'py>(
+    py: Python<'py>,
+    graph: &Bound<'py, PyAny>,
+    node: &str,
+    plugins: Option<&Bound<'py, Plugins>>,
+) -> PyResult<Option<String>> {
+    Ok(plan_of(py, graph, plugins)?.explain(node))
 }
 
 /// Reads a GeoTIFF or CSV grid with the `file` connector: `{width, height, data, spec}`, NaN for
@@ -326,11 +461,15 @@ fn read_file<'py>(py: Python<'py>, path: &str, units: &str) -> PyResult<Bound<'p
 }
 
 #[pymodule]
-fn agrotwin(m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(add, m)?)?;
     m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(read_file, m)?)?;
+    m.add_function(wrap_pyfunction!(validate, m)?)?;
+    m.add_function(wrap_pyfunction!(normalized, m)?)?;
+    m.add_function(wrap_pyfunction!(plan, m)?)?;
+    m.add_function(wrap_pyfunction!(explain, m)?)?;
     m.add_class::<Plugins>()?;
     m.add("AgrotwinError", m.py().get_type::<AgrotwinError>())?;
     m.add("PluginFailure", m.py().get_type::<PluginFailure>())?;
