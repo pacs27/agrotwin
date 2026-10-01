@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod ir;
+pub mod units;
 
 /// Version of the engine crate, as reported to every binding.
 pub fn version() -> &'static str {

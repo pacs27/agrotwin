@@ -93,7 +93,7 @@ Ground rules for the whole block:
 - **Check:** all 10 conformance cases pass with `--impl rust`, identical to the Python reference; `just check` runs both.
 
 ### D3 · Units
-- [ ] UCUM subset in the engine (the units used by the catalog): parse, compatibility, conversion. Incompatible conversions return an error with a `fix`.
+- [x] UCUM subset in the engine (the units used by the catalog): parse, compatibility, conversion. Incompatible conversions return an error with a `fix`.
 - **Check:** unit tests for every catalog unit; a table-driven test of valid and rejected conversions (`mm` ↔ `m3/ha`, `kg/ha` ↔ `t/ha`, `K` ↔ `Cel`; `mm` → `K` rejected).
 
 ### D4 · `graph.add` and spec inference
