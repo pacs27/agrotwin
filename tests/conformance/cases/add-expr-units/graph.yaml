@@ -1,0 +1,8 @@
+ir: agrotwin/1
+nodes:
+  - { id: rain, op: core/const@1, params: { value: 4, units: mm } }
+  - { id: days, op: core/const@1, params: { value: 2, units: d } }
+  - { id: ndvi, op: core/const@1, params: { value: 0.5, variable: ndvi } }
+  - { id: rate, op: core/expr@1, inputs: [rain, days], params: { expr: "rain / days" } }
+  - { id: kc, op: core/expr@1, inputs: [ndvi], params: { expr: "1.44 * ndvi - 0.1" } }
+  - { id: mask, op: core/expr@1, inputs: [ndvi], params: { expr: "ndvi > 0.3" } }

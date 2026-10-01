@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: rain, op: core/const@1, params: { value: 4, units: mm } }
+  - { id: temp, op: core/const@1, params: { value: 290, units: K } }
+  - { id: bad, op: core/expr@1, inputs: [rain, temp], params: { expr: "rain + temp" } }

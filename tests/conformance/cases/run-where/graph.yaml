@@ -1,0 +1,6 @@
+ir: agrotwin/1
+nodes:
+  - { id: ndvi, op: core/input@1 }
+  - { id: dense, op: core/expr@1, inputs: [ndvi], params: { expr: "ndvi > 0.3" } }
+  - { id: bare, op: core/const@1, params: { value: -1 } }
+  - { id: pick, op: core/where@1, inputs: [dense, ndvi, bare] }

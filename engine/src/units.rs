@@ -171,6 +171,118 @@ fn split_exponent(term: &str) -> (&str, i32) {
     }
 }
 
+/// A unit as symbolic terms (`mm` -> 1, `m3/m3` -> `m3` cancels), so formulas can multiply and
+/// divide units and still print a readable result. Atoms are kept as written; `m` and `km` do
+/// not cancel each other (convert first).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Terms(std::collections::BTreeMap<String, i32>);
+
+impl Terms {
+    pub fn parse(text: &str) -> Result<Terms, UnitError> {
+        Unit::parse(text)?; // reports syntax and unknown atoms with a fix
+        let mut terms = Terms::default();
+        let (mut depth, mut start, mut divides) = (0, 0, false);
+        let mut push = |divides: bool, term: &str| {
+            if term == "1" || (term.starts_with('{') && term.ends_with('}')) {
+                return;
+            }
+            let (symbol, exp) = split_exponent(term);
+            terms.add(symbol, if divides { -exp } else { exp });
+        };
+        for (i, c) in text.char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                '.' | '/' if depth == 0 => {
+                    if i > start {
+                        push(divides, &text[start..i]);
+                    }
+                    divides = c == '/';
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        push(divides, &text[start..]);
+        Ok(terms)
+    }
+
+    fn add(&mut self, symbol: &str, exp: i32) {
+        let e = self.0.entry(symbol.to_string()).or_insert(0);
+        *e += exp;
+        if *e == 0 {
+            self.0.remove(symbol);
+        }
+    }
+
+    pub fn is_one(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn mul(&self, other: &Terms) -> Terms {
+        let mut out = self.clone();
+        for (s, e) in &other.0 {
+            out.add(s, *e);
+        }
+        out
+    }
+
+    pub fn div(&self, other: &Terms) -> Terms {
+        let mut out = self.clone();
+        for (s, e) in &other.0 {
+            out.add(s, -*e);
+        }
+        out
+    }
+
+    pub fn powi(&self, n: i32) -> Terms {
+        Terms(
+            self.0
+                .iter()
+                .filter(|(_, e)| **e * n != 0)
+                .map(|(s, e)| (s.clone(), e * n))
+                .collect(),
+        )
+    }
+
+    /// Square root, if every exponent is even.
+    pub fn sqrt(&self) -> Option<Terms> {
+        self.0
+            .values()
+            .all(|e| e % 2 == 0)
+            .then(|| Terms(self.0.iter().map(|(s, e)| (s.clone(), e / 2)).collect()))
+    }
+
+    /// UCUM text: numerators joined by `.`, then each denominator term after a `/`.
+    pub fn render(&self) -> String {
+        let atom = |s: &str, e: i32| {
+            if e == 1 {
+                s.to_string()
+            } else {
+                format!("{s}{e}")
+            }
+        };
+        let top: Vec<String> = self
+            .0
+            .iter()
+            .filter(|(_, e)| **e > 0)
+            .map(|(s, e)| atom(s, *e))
+            .collect();
+        let bottom: Vec<String> = self
+            .0
+            .iter()
+            .filter(|(_, e)| **e < 0)
+            .map(|(s, e)| atom(s, -*e))
+            .collect();
+        let head = if top.is_empty() {
+            "1".to_string()
+        } else {
+            top.join(".")
+        };
+        bottom.iter().fold(head, |acc, b| format!("{acc}/{b}"))
+    }
+}
+
 impl Unit {
     /// The dimensionless unit `1`.
     pub const ONE: Unit = Unit {

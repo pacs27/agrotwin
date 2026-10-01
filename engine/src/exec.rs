@@ -12,6 +12,7 @@ use std::fmt;
 
 use serde::Serialize;
 
+use crate::expr::Expr;
 use crate::graph::{self, Session};
 use crate::ir::{Graph, Node};
 use crate::units::Unit;
@@ -163,6 +164,8 @@ struct Run<'a> {
     graph: &'a Graph,
     index: HashMap<&'a str, usize>,
     units: HashMap<String, Unit>,
+    /// Parsed `core/expr@1` formulas by node index.
+    exprs: HashMap<usize, Expr>,
     inputs: &'a HashMap<String, Raster>,
     width: usize,
     height: usize,
@@ -238,10 +241,21 @@ pub fn execute(
         .iter()
         .filter_map(|(id, s)| Unit::parse(&s.units).ok().map(|u| (id.clone(), u)))
         .collect();
+    let exprs = graph
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.op == "core/expr@1")
+        .filter_map(|(i, n)| {
+            let text = n.params.get("expr")?.as_str()?;
+            Expr::parse(text, &n.inputs).ok().map(|e| (i, e))
+        })
+        .collect();
     let run = Run {
         graph,
         index,
         units,
+        exprs,
         inputs,
         width,
         height,
@@ -292,6 +306,18 @@ impl Run<'_> {
         }
     }
 
+    fn inputs_of(
+        &self,
+        node: &Node,
+        region: Region,
+        cache: &mut Cache,
+    ) -> Result<Vec<std::rc::Rc<Vec<f64>>>, Error> {
+        node.inputs
+            .iter()
+            .map(|id| self.eval(self.index[id.as_str()], region, cache))
+            .collect()
+    }
+
     /// Values of node `i` over `region`, row-major.
     fn eval(
         &self,
@@ -336,6 +362,54 @@ impl Run<'_> {
                     .map(|&x| from.convert(x, to).unwrap_or(f64::NAN))
                     .collect()
             }
+            "core/expr@1" => {
+                let cols = self.inputs_of(node, region, cache)?;
+                let expr = &self.exprs[&i];
+                let mut vars = vec![0.0; cols.len()];
+                (0..w * h)
+                    .map(|p| {
+                        for (v, c) in vars.iter_mut().zip(&cols) {
+                            *v = c[p];
+                        }
+                        expr.eval(&vars)
+                    })
+                    .collect()
+            }
+            "core/where@1" => {
+                let c = self.inputs_of(node, region, cache)?;
+                (0..w * h)
+                    .map(|p| match c[0][p] {
+                        m if m.is_nan() => f64::NAN,
+                        m if m != 0.0 => c[1][p],
+                        _ => c[2][p],
+                    })
+                    .collect()
+            }
+            "core/clip@1" => {
+                let a = self.eval(self.index[node.inputs[0].as_str()], region, cache)?;
+                let lo = node
+                    .params
+                    .get("min")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(f64::NEG_INFINITY);
+                let hi = node
+                    .params
+                    .get("max")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(f64::INFINITY);
+                // NaN stays NaN: comparisons with it are false, so `clamp` is not used.
+                a.iter()
+                    .map(|&x| {
+                        if x < lo {
+                            lo
+                        } else if x > hi {
+                            hi
+                        } else {
+                            x
+                        }
+                    })
+                    .collect()
+            }
             "core/focal_mean@1" => {
                 let r = graph::halo(node);
                 let reach = self.halo(node);
@@ -347,7 +421,7 @@ impl Run<'_> {
                 return Err(error(
                     Code::Invalid,
                     format!("the executor does not run `{other}`"),
-                    "use core/const, input, add, mul, convert or focal_mean",
+                    "use core/const, input, add, mul, convert, focal_mean, expr, where or clip",
                 ))
             }
         };

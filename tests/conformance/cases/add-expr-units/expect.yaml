@@ -1,0 +1,5 @@
+add: true
+specs:
+  rate: { units: mm/d, kind: pointwise }
+  kc: { units: "1", kind: pointwise }
+  mask: { units: "1" }

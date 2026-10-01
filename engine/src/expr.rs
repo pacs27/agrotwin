@@ -1,0 +1,593 @@
+//! `core/expr@1`: the text formula language, parsed by the engine so a rule written in the web
+//! editor, in Python or by an agent becomes exactly the same graph.
+//!
+//! Grammar (lowest to highest precedence):
+//!
+//! ```text
+//! compare := sum (('<' | '<=' | '>' | '>=' | '==' | '!=') sum)?
+//! sum     := product (('+' | '-') product)*
+//! product := unary (('*' | '/') unary)*
+//! unary   := '-' unary | power
+//! power   := atom ('^' integer-literal)?
+//! atom    := number | name | name '(' compare (',' compare)* ')' | '(' compare ')'
+//! ```
+//!
+//! Names are the ids of the node's inputs. Functions: `abs`, `sqrt`, `exp`, `ln`, `min`, `max`.
+//! A comparison gives 1 or 0 (dimensionless). Units are checked here, so a formula that adds
+//! `mm` to `K` is rejected at `graph.add` with a fix, like any other op.
+
+use crate::units::Terms;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Ne,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Func {
+    Abs,
+    Sqrt,
+    Exp,
+    Ln,
+    Min,
+    Max,
+}
+
+impl Func {
+    fn parse(name: &str) -> Option<(Func, usize)> {
+        Some(match name {
+            "abs" => (Func::Abs, 1),
+            "sqrt" => (Func::Sqrt, 1),
+            "exp" => (Func::Exp, 1),
+            "ln" => (Func::Ln, 1),
+            "min" => (Func::Min, 2),
+            "max" => (Func::Max, 2),
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Expr {
+    Num(f64),
+    /// Index into the node's inputs.
+    Var(usize),
+    Neg(Box<Expr>),
+    Pow(Box<Expr>, i32),
+    Bin(BinOp, Box<Expr>, Box<Expr>),
+    Call(Func, Vec<Expr>),
+}
+
+/// A formula that does not parse, with the column (0-based) where it went wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseError {
+    pub column: usize,
+    pub detail: String,
+    pub fix: String,
+}
+
+/// A formula whose units do not work out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitIssue {
+    /// True when the units have the same dimension but different scale (a `convert` fixes it).
+    pub same_dimension: bool,
+    pub detail: String,
+    pub fix: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    Num(f64),
+    Name(String),
+    Op(&'static str),
+    End,
+}
+
+fn lex(text: &str) -> Result<Vec<(usize, Tok)>, ParseError> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let (pos, c) = chars[i];
+        if c.is_whitespace() {
+            i += 1;
+        } else if c.is_ascii_digit() || c == '.' {
+            let start = i;
+            while i < chars.len() && (chars[i].1.is_ascii_digit() || chars[i].1 == '.') {
+                i += 1;
+            }
+            if i < chars.len() && matches!(chars[i].1, 'e' | 'E') {
+                let mut j = i + 1;
+                if j < chars.len() && matches!(chars[j].1, '+' | '-') {
+                    j += 1;
+                }
+                if j < chars.len() && chars[j].1.is_ascii_digit() {
+                    while j < chars.len() && chars[j].1.is_ascii_digit() {
+                        j += 1;
+                    }
+                    i = j;
+                }
+            }
+            let lit: String = chars[start..i].iter().map(|(_, c)| c).collect();
+            let n = lit.parse::<f64>().map_err(|_| ParseError {
+                column: pos,
+                detail: format!("`{lit}` is not a number"),
+                fix: "write numbers like 1.44 or 2e-3".to_string(),
+            })?;
+            out.push((pos, Tok::Num(n)));
+        } else if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].1.is_ascii_alphanumeric() || chars[i].1 == '_') {
+                i += 1;
+            }
+            out.push((
+                pos,
+                Tok::Name(chars[start..i].iter().map(|(_, c)| c).collect()),
+            ));
+        } else {
+            let two: String = chars[i..].iter().take(2).map(|(_, c)| c).collect();
+            let op = ["<=", ">=", "==", "!="]
+                .into_iter()
+                .find(|o| two == *o)
+                .or_else(|| {
+                    ["+", "-", "*", "/", "^", "(", ")", ",", "<", ">"]
+                        .into_iter()
+                        .find(|o| c.to_string() == *o)
+                });
+            let Some(op) = op else {
+                return Err(ParseError {
+                    column: pos,
+                    detail: format!("unexpected character `{c}`"),
+                    fix: "use numbers, input names, + - * / ^, comparisons and parentheses"
+                        .to_string(),
+                });
+            };
+            i += op.len();
+            out.push((pos, Tok::Op(op)));
+        }
+    }
+    out.push((text.len(), Tok::End));
+    Ok(out)
+}
+
+struct Parser<'a> {
+    toks: Vec<(usize, Tok)>,
+    at: usize,
+    inputs: &'a [String],
+}
+
+impl Parser<'_> {
+    fn peek(&self) -> &Tok {
+        &self.toks[self.at].1
+    }
+
+    fn column(&self) -> usize {
+        self.toks[self.at].0
+    }
+
+    fn bump(&mut self) -> Tok {
+        let t = self.toks[self.at].1.clone();
+        if self.at + 1 < self.toks.len() {
+            self.at += 1;
+        }
+        t
+    }
+
+    fn eat(&mut self, op: &str) -> bool {
+        if matches!(self.peek(), Tok::Op(o) if *o == op) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn fail<T>(&self, detail: impl Into<String>, fix: impl Into<String>) -> Result<T, ParseError> {
+        Err(ParseError {
+            column: self.column(),
+            detail: detail.into(),
+            fix: fix.into(),
+        })
+    }
+
+    fn compare(&mut self) -> Result<Expr, ParseError> {
+        let lhs = self.sum()?;
+        let op = match self.peek() {
+            Tok::Op("<") => BinOp::Lt,
+            Tok::Op("<=") => BinOp::Le,
+            Tok::Op(">") => BinOp::Gt,
+            Tok::Op(">=") => BinOp::Ge,
+            Tok::Op("==") => BinOp::Eq,
+            Tok::Op("!=") => BinOp::Ne,
+            _ => return Ok(lhs),
+        };
+        self.bump();
+        let rhs = self.sum()?;
+        Ok(Expr::Bin(op, Box::new(lhs), Box::new(rhs)))
+    }
+
+    fn sum(&mut self) -> Result<Expr, ParseError> {
+        let mut lhs = self.product()?;
+        loop {
+            let op = match self.peek() {
+                Tok::Op("+") => BinOp::Add,
+                Tok::Op("-") => BinOp::Sub,
+                _ => return Ok(lhs),
+            };
+            self.bump();
+            lhs = Expr::Bin(op, Box::new(lhs), Box::new(self.product()?));
+        }
+    }
+
+    fn product(&mut self) -> Result<Expr, ParseError> {
+        let mut lhs = self.unary()?;
+        loop {
+            let op = match self.peek() {
+                Tok::Op("*") => BinOp::Mul,
+                Tok::Op("/") => BinOp::Div,
+                _ => return Ok(lhs),
+            };
+            self.bump();
+            lhs = Expr::Bin(op, Box::new(lhs), Box::new(self.unary()?));
+        }
+    }
+
+    fn unary(&mut self) -> Result<Expr, ParseError> {
+        if self.eat("-") {
+            return Ok(Expr::Neg(Box::new(self.unary()?)));
+        }
+        let base = self.atom()?;
+        if self.eat("^") {
+            let negative = self.eat("-");
+            let column = self.column();
+            return match self.bump() {
+                Tok::Num(n) if n.fract() == 0.0 && n.abs() <= 16.0 => {
+                    let n = n as i32;
+                    Ok(Expr::Pow(Box::new(base), if negative { -n } else { n }))
+                }
+                _ => Err(ParseError {
+                    column,
+                    detail: "an exponent must be an integer literal between -16 and 16".to_string(),
+                    fix: "write `x ^ 2`; use `sqrt(x)` for roots".to_string(),
+                }),
+            };
+        }
+        Ok(base)
+    }
+
+    fn atom(&mut self) -> Result<Expr, ParseError> {
+        let column = self.column();
+        match self.bump() {
+            Tok::Num(n) => Ok(Expr::Num(n)),
+            Tok::Op("(") => {
+                let e = self.compare()?;
+                if !self.eat(")") {
+                    return self.fail("missing `)`", "close the parenthesis");
+                }
+                Ok(e)
+            }
+            Tok::Name(name) => {
+                if self.eat("(") {
+                    let Some((func, arity)) = Func::parse(&name) else {
+                        return Err(ParseError {
+                            column,
+                            detail: format!("unknown function `{name}`"),
+                            fix: "functions: abs, sqrt, exp, ln, min, max".to_string(),
+                        });
+                    };
+                    let mut args = vec![self.compare()?];
+                    while self.eat(",") {
+                        args.push(self.compare()?);
+                    }
+                    if !self.eat(")") {
+                        return self.fail("missing `)`", "close the call with `)`");
+                    }
+                    if args.len() != arity {
+                        return Err(ParseError {
+                            column,
+                            detail: format!(
+                                "`{name}` takes {arity} argument(s), got {}",
+                                args.len()
+                            ),
+                            fix: format!("pass exactly {arity} argument(s) to `{name}`"),
+                        });
+                    }
+                    return Ok(Expr::Call(func, args));
+                }
+                match self.inputs.iter().position(|i| *i == name) {
+                    Some(i) => Ok(Expr::Var(i)),
+                    None => Err(ParseError {
+                        column,
+                        detail: format!("`{name}` is not an input of this node"),
+                        fix: if self.inputs.is_empty() {
+                            "list the layers the formula uses in `inputs`".to_string()
+                        } else {
+                            format!("use one of the inputs: {}", self.inputs.join(", "))
+                        },
+                    }),
+                }
+            }
+            Tok::Op(o) => Err(ParseError {
+                column,
+                detail: format!("unexpected `{o}`"),
+                fix: "check the operators; a value is missing here".to_string(),
+            }),
+            Tok::End => Err(ParseError {
+                column,
+                detail: "the formula ends too soon".to_string(),
+                fix: "finish the expression".to_string(),
+            }),
+        }
+    }
+}
+
+impl Expr {
+    /// Parses `text`, resolving names against the node's `inputs`.
+    pub fn parse(text: &str, inputs: &[String]) -> Result<Expr, ParseError> {
+        let mut p = Parser {
+            toks: lex(text)?,
+            at: 0,
+            inputs,
+        };
+        let e = p.compare()?;
+        if *p.peek() != Tok::End {
+            return p.fail(
+                "unexpected input after the expression",
+                "remove it, or join it with an operator",
+            );
+        }
+        Ok(e)
+    }
+
+    /// Units of the result given the units of each input, or why they do not work out.
+    pub fn units(&self, inputs: &[Terms]) -> Result<Terms, UnitIssue> {
+        match self {
+            Expr::Num(_) => Ok(Terms::default()),
+            Expr::Var(i) => Ok(inputs[*i].clone()),
+            Expr::Neg(e) => e.units(inputs),
+            Expr::Pow(e, n) => Ok(e.units(inputs)?.powi(*n)),
+            Expr::Bin(op, a, b) => {
+                let (ua, ub) = (a.units(inputs)?, b.units(inputs)?);
+                match op {
+                    BinOp::Mul => Ok(ua.mul(&ub)),
+                    BinOp::Div => Ok(ua.div(&ub)),
+                    BinOp::Add | BinOp::Sub => same(&ua, &ub, a, b).map(|()| ua),
+                    _ => same(&ua, &ub, a, b).map(|()| Terms::default()),
+                }
+            }
+            Expr::Call(f, args) => {
+                let u: Vec<Terms> = args
+                    .iter()
+                    .map(|a| a.units(inputs))
+                    .collect::<Result<_, _>>()?;
+                match f {
+                    Func::Abs => Ok(u[0].clone()),
+                    Func::Min | Func::Max => {
+                        same(&u[0], &u[1], &args[0], &args[1]).map(|()| u[0].clone())
+                    }
+                    Func::Sqrt => u[0].sqrt().ok_or_else(|| UnitIssue {
+                        same_dimension: false,
+                        detail: format!("cannot take the square root of [{}]", u[0].render()),
+                        fix:
+                            "take the root of a quantity whose units have even exponents (m2, mm2)"
+                                .to_string(),
+                    }),
+                    Func::Exp | Func::Ln => {
+                        if u[0].is_one() {
+                            Ok(Terms::default())
+                        } else {
+                            Err(UnitIssue {
+                                same_dimension: false,
+                                detail: format!(
+                                    "`exp`/`ln` need a dimensionless argument, got [{}]",
+                                    u[0].render()
+                                ),
+                                fix: "divide by a reference value with the same units first"
+                                    .to_string(),
+                            })
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Value of the formula for one pixel; `vars[i]` is input `i`. Nodata (`NaN`) propagates.
+    pub fn eval(&self, vars: &[f64]) -> f64 {
+        match self {
+            Expr::Num(n) => *n,
+            Expr::Var(i) => vars[*i],
+            Expr::Neg(e) => -e.eval(vars),
+            Expr::Pow(e, n) => e.eval(vars).powi(*n),
+            Expr::Bin(op, a, b) => {
+                let (x, y) = (a.eval(vars), b.eval(vars));
+                let flag = |c: bool| {
+                    if x.is_nan() || y.is_nan() {
+                        f64::NAN
+                    } else {
+                        f64::from(c)
+                    }
+                };
+                match op {
+                    BinOp::Add => x + y,
+                    BinOp::Sub => x - y,
+                    BinOp::Mul => x * y,
+                    BinOp::Div => x / y,
+                    BinOp::Lt => flag(x < y),
+                    BinOp::Le => flag(x <= y),
+                    BinOp::Gt => flag(x > y),
+                    BinOp::Ge => flag(x >= y),
+                    BinOp::Eq => flag(x == y),
+                    BinOp::Ne => flag(x != y),
+                }
+            }
+            Expr::Call(f, args) => {
+                let x = args[0].eval(vars);
+                match f {
+                    Func::Abs => x.abs(),
+                    Func::Sqrt => x.sqrt(),
+                    Func::Exp => x.exp(),
+                    Func::Ln => x.ln(),
+                    // `f64::min` ignores NaN; nodata must win.
+                    Func::Min | Func::Max => {
+                        let y = args[1].eval(vars);
+                        if x.is_nan() || y.is_nan() {
+                            f64::NAN
+                        } else if *f == Func::Min {
+                            x.min(y)
+                        } else {
+                            x.max(y)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn describe(e: &Expr) -> String {
+    match e {
+        Expr::Var(i) => format!("input #{i}"),
+        Expr::Num(n) => format!("the number {n}"),
+        _ => "a sub-expression".to_string(),
+    }
+}
+
+fn same(ua: &Terms, ub: &Terms, a: &Expr, b: &Expr) -> Result<(), UnitIssue> {
+    if ua == ub {
+        return Ok(());
+    }
+    let same_dimension = crate::units::Unit::parse(&ua.render())
+        .and_then(|x| crate::units::Unit::parse(&ub.render()).map(|y| x.compatible(&y)))
+        .unwrap_or(false);
+    Err(UnitIssue {
+        same_dimension,
+        detail: format!(
+            "{} is in [{}] but {} is in [{}]",
+            describe(a),
+            ua.render(),
+            describe(b),
+            ub.render()
+        ),
+        fix: if same_dimension {
+            "insert a core/convert@1 node so both sides use the same units".to_string()
+        } else {
+            "combine only quantities with the same units; a bare number is dimensionless, \
+             so put constants with units in a core/const@1 node"
+                .to_string()
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(n: &[&str]) -> Vec<String> {
+        n.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    fn eval(text: &str, inputs: &[&str], vars: &[f64]) -> f64 {
+        Expr::parse(text, &names(inputs)).unwrap().eval(vars)
+    }
+
+    #[test]
+    fn precedence_and_associativity() {
+        assert_eq!(eval("1 + 2 * 3", &[], &[]), 7.0);
+        assert_eq!(eval("(1 + 2) * 3", &[], &[]), 9.0);
+        assert_eq!(eval("10 - 4 - 3", &[], &[]), 3.0);
+        assert_eq!(eval("8 / 4 / 2", &[], &[]), 1.0);
+        assert_eq!(eval("-2 ^ 2", &[], &[]), -4.0); // unary minus binds looser than ^
+        assert_eq!(eval("2 ^ -1", &[], &[]), 0.5);
+        assert_eq!(eval("1e1 + 2.5e-1", &[], &[]), 10.25);
+    }
+
+    #[test]
+    fn the_readme_kc_formula() {
+        assert!((eval("1.44 * ndvi - 0.1", &["ndvi"], &[0.5]) - 0.62).abs() < 1e-12);
+    }
+
+    #[test]
+    fn functions_and_comparisons() {
+        assert_eq!(eval("max(a, b)", &["a", "b"], &[3.0, 5.0]), 5.0);
+        assert_eq!(eval("min(a, 2)", &["a"], &[3.0]), 2.0);
+        assert_eq!(eval("sqrt(abs(a))", &["a"], &[-9.0]), 3.0);
+        assert_eq!(eval("a >= b", &["a", "b"], &[3.0, 3.0]), 1.0);
+        assert_eq!(eval("a != b", &["a", "b"], &[3.0, 3.0]), 0.0);
+    }
+
+    #[test]
+    fn nodata_propagates_through_min_max_and_comparisons() {
+        assert!(eval("min(a, b)", &["a", "b"], &[f64::NAN, 1.0]).is_nan());
+        assert!(eval("max(a, b)", &["a", "b"], &[1.0, f64::NAN]).is_nan());
+        assert!(eval("a < 1", &["a"], &[f64::NAN]).is_nan());
+    }
+
+    #[test]
+    fn syntax_errors_say_where_and_how_to_fix() {
+        let cases = [
+            ("1 +", 3, "ends too soon"),
+            ("1 + * 2", 4, "unexpected `*`"),
+            ("(1 + 2", 6, "missing `)`"),
+            ("1 2", 2, "after the expression"),
+            ("a ^ b", 4, "integer literal"),
+            ("1 $ 2", 2, "unexpected character"),
+            ("foo(1)", 0, "unknown function"),
+            ("max(1)", 0, "takes 2"),
+            ("nope + 1", 0, "not an input"),
+        ];
+        for (text, column, needle) in cases {
+            let e = Expr::parse(text, &names(&["a"])).unwrap_err();
+            assert_eq!(e.column, column, "{text}");
+            assert!(e.detail.contains(needle), "{text}: {}", e.detail);
+            assert!(!e.fix.is_empty());
+        }
+    }
+
+    fn units(text: &str, inputs: &[(&str, &str)]) -> Result<String, UnitIssue> {
+        let n: Vec<&str> = inputs.iter().map(|(n, _)| *n).collect();
+        let t: Vec<Terms> = inputs
+            .iter()
+            .map(|(_, u)| Terms::parse(u).unwrap())
+            .collect();
+        Expr::parse(text, &names(&n))
+            .unwrap()
+            .units(&t)
+            .map(|u| u.render())
+    }
+
+    #[test]
+    fn units_multiply_divide_and_cancel() {
+        let io = [("a", "mm"), ("b", "m2"), ("c", "d")];
+        assert_eq!(units("a * b", &io).unwrap(), "m2.mm");
+        assert_eq!(units("a / c", &io).unwrap(), "mm/d");
+        assert_eq!(units("(a / c) * c", &io).unwrap(), "mm");
+        assert_eq!(units("b ^ 2", &io).unwrap(), "m4");
+        assert_eq!(units("sqrt(b)", &io).unwrap(), "m");
+        assert_eq!(units("a / a", &io).unwrap(), "1");
+        assert_eq!(units("a > 3 * a / 4", &io).unwrap(), "1");
+    }
+
+    #[test]
+    fn adding_different_units_is_rejected_with_a_fix() {
+        let io = [("a", "mm"), ("b", "m"), ("t", "K")];
+        let e = units("a + b", &io).unwrap_err();
+        assert!(e.same_dimension && e.fix.contains("core/convert@1"));
+        let e = units("a + t", &io).unwrap_err();
+        assert!(!e.same_dimension);
+        let e = units("a + 1", &io).unwrap_err();
+        assert!(e.fix.contains("core/const@1"));
+        assert!(units("sqrt(a)", &io).is_err()); // mm has an odd exponent
+        assert!(units("exp(a)", &io).is_err());
+        assert_eq!(units("exp(a / a)", &io).unwrap(), "1");
+    }
+}

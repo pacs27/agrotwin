@@ -1,0 +1,4 @@
+ir: agrotwin/1
+nodes:
+  - { id: ndvi, op: core/input@1, params: { variable: ndvi } }
+  - { id: kc, op: core/expr@1, inputs: [ndvi], params: { expr: "1.44 * ndvi - 0.1" } }

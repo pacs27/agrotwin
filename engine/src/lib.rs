@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod exec;
+pub mod expr;
 pub mod graph;
 pub mod ir;
 pub mod plan;

@@ -15,8 +15,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::catalog::Catalog;
+use crate::expr::Expr;
 use crate::ir::{Graph, Node};
-use crate::units::{self, Unit};
+use crate::units::{self, Terms, Unit};
 
 /// What an op does to its inputs, which decides how it can be planned (README section 8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -57,6 +58,8 @@ pub enum Code {
     UnknownOp,
     WrongArity,
     InvalidParam,
+    /// A `core/expr@1` formula that does not parse.
+    InvalidExpr,
     UnknownVariable,
     InvalidUnit,
     UnitMismatch,
@@ -71,6 +74,7 @@ impl Code {
             Code::UnknownOp => "UnknownOp",
             Code::WrongArity => "WrongArity",
             Code::InvalidParam => "InvalidParam",
+            Code::InvalidExpr => "InvalidExpr",
             Code::UnknownVariable => "UnknownVariable",
             Code::InvalidUnit => "InvalidUnit",
             Code::UnitMismatch => "UnitMismatch",
@@ -126,13 +130,23 @@ fn unit_error(at: &str, e: units::UnitError) -> Error {
 }
 
 /// (op id, number of inputs). The manifest of the ops this build infers.
-const OPS: &[(&str, usize)] = &[
-    ("core/const@1", 0),
-    ("core/input@1", 0),
-    ("core/focal_mean@1", 1),
-    ("core/add@1", 2),
-    ("core/mul@1", 2),
-    ("core/convert@1", 1),
+/// Number of inputs an op takes: exactly `n`, or at least one (`core/expr@1`).
+#[derive(Clone, Copy)]
+enum Arity {
+    Exactly(usize),
+    AtLeastOne,
+}
+
+const OPS: &[(&str, Arity)] = &[
+    ("core/const@1", Arity::Exactly(0)),
+    ("core/input@1", Arity::Exactly(0)),
+    ("core/focal_mean@1", Arity::Exactly(1)),
+    ("core/add@1", Arity::Exactly(2)),
+    ("core/mul@1", Arity::Exactly(2)),
+    ("core/convert@1", Arity::Exactly(1)),
+    ("core/expr@1", Arity::AtLeastOne),
+    ("core/where@1", Arity::Exactly(3)),
+    ("core/clip@1", Arity::Exactly(1)),
 ];
 
 /// An open graph being built node by node.
@@ -180,19 +194,23 @@ impl Session {
                 format!("use one of: {}", known.join(", ")),
             ));
         };
-        if node.inputs.len() != arity {
+        let (ok, wanted) = match arity {
+            Arity::Exactly(n) => (node.inputs.len() == n, format!("exactly {n}")),
+            Arity::AtLeastOne => (!node.inputs.is_empty(), "at least 1".to_string()),
+        };
+        if !ok {
             return Err(error(
                 Code::WrongArity,
                 "/inputs",
                 format!(
-                    "`{}` takes {arity} input(s), got {}",
+                    "`{}` takes {wanted} input(s), got {}",
                     node.op,
                     node.inputs.len()
                 ),
-                format!("pass exactly {arity} input(s)"),
+                format!("pass {wanted} input(s)"),
             ));
         }
-        let mut inputs = Vec::with_capacity(arity);
+        let mut inputs = Vec::with_capacity(node.inputs.len());
         for (j, name) in node.inputs.iter().enumerate() {
             let Some(spec) = self.specs.get(name) else {
                 return Err(error(
@@ -207,6 +225,9 @@ impl Session {
         let spec = match node.op.as_str() {
             "core/const@1" | "core/input@1" => self.infer_source(node)?,
             "core/focal_mean@1" => infer_focal_mean(node, inputs[0])?,
+            "core/expr@1" => infer_expr(node, &inputs)?,
+            "core/where@1" => infer_where(node, &inputs)?,
+            "core/clip@1" => infer_clip(node, inputs[0])?,
             "core/add@1" => infer_add(node, &inputs)?,
             "core/mul@1" => infer_mul(node, &inputs)?,
             _ => infer_convert(node, inputs[0])?,
@@ -316,6 +337,158 @@ fn focal_radius(node: &Node) -> Option<usize> {
             .filter(|r| (1..=64).contains(r))
             .map(|r| r as usize),
     }
+}
+
+/// `freq`/`crs` shared by all inputs, or `Misaligned` at the first input that disagrees.
+fn unify_inputs(inputs: &[&Spec]) -> Result<(Option<String>, Option<String>), Error> {
+    let (mut freq, mut crs): (Option<String>, Option<String>) = (None, None);
+    for (j, spec) in inputs.iter().enumerate() {
+        for (what, have, want) in [
+            ("frequency", &mut freq, &spec.freq),
+            ("crs", &mut crs, &spec.crs),
+        ] {
+            match (&*have, want) {
+                (Some(x), Some(y)) if x != y => {
+                    return Err(error(
+                        Code::Misaligned,
+                        &format!("/inputs/{j}"),
+                        format!("the inputs have different {what}: `{x}` and `{y}`"),
+                        format!("bring all inputs to the same {what} first"),
+                    ))
+                }
+                (None, Some(y)) => *have = Some(y.clone()),
+                _ => {}
+            }
+        }
+    }
+    Ok((freq, crs))
+}
+
+fn terms_of(spec: &Spec, j: usize) -> Result<Terms, Error> {
+    Terms::parse(&spec.units).map_err(|e| unit_error(&format!("/inputs/{j}"), e))
+}
+
+fn infer_expr(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
+    check_params(node, &["expr"])?;
+    let Some(text) = optional_str(node, "expr")? else {
+        return Err(error(
+            Code::InvalidParam,
+            "/params/expr",
+            "`expr` is required",
+            "set `expr: \"1.44 * ndvi - 0.1\"`, naming the inputs by id",
+        ));
+    };
+    let expr = Expr::parse(text, &node.inputs).map_err(|e| {
+        error(
+            Code::InvalidExpr,
+            "/params/expr",
+            format!("column {}: {}", e.column, e.detail),
+            e.fix,
+        )
+    })?;
+    let terms = inputs
+        .iter()
+        .enumerate()
+        .map(|(j, s)| terms_of(s, j))
+        .collect::<Result<Vec<_>, _>>()?;
+    let units = expr
+        .units(&terms)
+        .map_err(|e| error(Code::UnitMismatch, "/params/expr", e.detail, e.fix))?;
+    let (freq, crs) = unify_inputs(inputs)?;
+    Ok(Spec {
+        variable: None,
+        units: units.render(),
+        kind: Kind::Pointwise,
+        freq,
+        crs,
+    })
+}
+
+fn infer_where(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
+    check_params(node, &[])?;
+    let (cond, a, b) = (
+        terms_of(inputs[0], 0)?,
+        terms_of(inputs[1], 1)?,
+        terms_of(inputs[2], 2)?,
+    );
+    if !cond.is_one() {
+        return Err(error(
+            Code::UnitMismatch,
+            "/inputs/0",
+            format!("the condition must be dimensionless (a 1/0 mask), got [{}]", inputs[0].units),
+            "build the condition with a comparison, e.g. a core/expr@1 node with `expr: \"ndvi > 0.3\"`",
+        ));
+    }
+    if a != b {
+        return Err(error(
+            Code::UnitMismatch,
+            "/inputs/2",
+            format!(
+                "the two branches have different units: `{}` and `{}`",
+                inputs[1].units, inputs[2].units
+            ),
+            format!(
+                "insert a core/convert@1 node with `to: {}` on input `{}`",
+                inputs[1].units, node.inputs[2]
+            ),
+        ));
+    }
+    let (freq, crs) = unify_inputs(inputs)?;
+    Ok(Spec {
+        variable: if inputs[1].variable == inputs[2].variable {
+            inputs[1].variable.clone()
+        } else {
+            None
+        },
+        units: inputs[1].units.clone(),
+        kind: Kind::Pointwise,
+        freq,
+        crs,
+    })
+}
+
+fn infer_clip(node: &Node, input: &Spec) -> Result<Spec, Error> {
+    check_params(node, &["min", "max"])?;
+    let bound = |key: &str| -> Result<Option<f64>, Error> {
+        match node.params.get(key) {
+            None => Ok(None),
+            Some(v) => v.as_f64().map(Some).ok_or_else(|| {
+                error(
+                    Code::InvalidParam,
+                    &format!("/params/{key}"),
+                    format!("`{key}` must be a number in the units of the input"),
+                    format!("set `{key}: <number>`"),
+                )
+            }),
+        }
+    };
+    let (lo, hi) = (bound("min")?, bound("max")?);
+    if lo.is_none() && hi.is_none() {
+        return Err(error(
+            Code::InvalidParam,
+            "/params",
+            "`core/clip@1` needs `min`, `max` or both",
+            "set `min: 0` and/or `max: 100`, in the units of the input",
+        ));
+    }
+    if let (Some(lo), Some(hi)) = (lo, hi) {
+        if lo > hi {
+            return Err(error(
+                Code::InvalidParam,
+                "/params/min",
+                format!("`min` ({lo}) is above `max` ({hi})"),
+                "swap them, or drop one bound",
+            ));
+        }
+    }
+    Ok(Spec {
+        // Limiting the range of a quantity leaves it the same quantity.
+        variable: input.variable.clone(),
+        units: input.units.clone(),
+        kind: Kind::Pointwise,
+        freq: input.freq.clone(),
+        crs: input.crs.clone(),
+    })
 }
 
 fn infer_focal_mean(node: &Node, input: &Spec) -> Result<Spec, Error> {

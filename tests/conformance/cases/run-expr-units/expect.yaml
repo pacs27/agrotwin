@@ -1,0 +1,7 @@
+run: true
+inputs:
+  rain: { width: 3, height: 1, data: [2, 8, 0] }
+tiles: [1, 256]
+tolerance: 1.0e-9
+outputs:
+  rate: { data: [1, 4, 0] }

@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: rain, op: core/input@1, params: { units: mm } }
+  - { id: capped, op: core/clip@1, inputs: [rain], params: { min: 0, max: 50 } }
+  - { id: floor, op: core/clip@1, inputs: [rain], params: { min: 5 } }

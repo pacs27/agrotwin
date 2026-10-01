@@ -26,7 +26,7 @@ cases/add-unit-mismatch/
                  # error: {code: UnitMismatch, where: /nodes/2/inputs/1}
 ```
 
-Add error codes: `UnknownOp`, `WrongArity`, `InvalidParam`, `UnknownVariable`, `InvalidUnit`, `UnitMismatch`, `Misaligned` (plus `DuplicateNodeId` and `UnknownInput`).
+Add error codes: `UnknownOp`, `WrongArity`, `InvalidParam`, `InvalidExpr` (a formula that does not parse or names something that is not an input), `UnknownVariable`, `InvalidUnit`, `UnitMismatch`, `Misaligned` (plus `DuplicateNodeId` and `UnknownInput`).
 
 `run` cases (`run: true`, engine only) execute the graph over small rasters bound to `core/input@1` nodes and compare every output within `tolerance`. `null` is nodata. The case lists `tiles`; the output must be the same for each tile size, which is what `halo` in the op manifest guarantees.
 

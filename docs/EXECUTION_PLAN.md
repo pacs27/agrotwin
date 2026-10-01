@@ -112,7 +112,8 @@ Ground rules for the whole block:
 - **Check:** a graph of 3 ops over a 4×4 and a 1000×1000 synthetic raster gives the expected values; a 3×3 filter case (with `halo: 1`) gives the same result for every tile size (property test), and fails if `halo` is set to 0.
 
 ### D7 · Core operations
-- [ ] `core/expr` (formula parser), `where`, `clip`, `by`, and alignment (resample, point → grid broadcast, temporal interpolation) following the catalog rules (`upsample`, `cell_methods`).
+- [x] D7a · `core/expr` (formula parser with unit checking), `where`, `clip`.
+- [ ] D7b · `by` and alignment (resample, point → grid broadcast, temporal interpolation) following the catalog rules (`upsample`, `cell_methods`). Needs a domain/resolution model in `Spec` first.
 - **Check:** one conformance `run` case per operation, including a rejected-formula case with a `fix`.
 
 ### D8 · In-process Python plugins and connectors

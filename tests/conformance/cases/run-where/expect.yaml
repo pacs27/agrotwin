@@ -1,0 +1,7 @@
+run: true
+inputs:
+  ndvi: { width: 4, height: 1, data: [0.1, 0.3, 0.8, null] }
+tiles: [1, 256]
+tolerance: 1.0e-9
+outputs:
+  pick: { data: [-1, -1, 0.8, null] }

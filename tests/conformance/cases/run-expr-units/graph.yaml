@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: rain, op: core/input@1, params: { units: mm } }
+  - { id: days, op: core/const@1, params: { value: 2, units: d } }
+  - { id: rate, op: core/expr@1, inputs: [rain, days], params: { expr: "max(rain, 3 * rain / 4) / days" } }

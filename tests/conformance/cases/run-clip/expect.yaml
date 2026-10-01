@@ -1,0 +1,8 @@
+run: true
+inputs:
+  rain: { width: 5, height: 1, data: [-3, 0, 20, 80, null] }
+tiles: [1, 256]
+tolerance: 1.0e-9
+outputs:
+  capped: { data: [0, 0, 20, 50, null] }
+  floor: { data: [5, 5, 20, 80, null] }
