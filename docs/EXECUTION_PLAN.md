@@ -84,8 +84,8 @@ Ground rules for the whole block:
 - Error codes and `where` pointers stay identical to the Python reference validator (`ir/validate.py`) until the Rust engine replaces it; then the reference is retired.
 
 ### D1 · Catalog in the engine
-- [ ] `engine/` loads `catalog/variables.yaml` (embedded at build time) and exposes lookup by id and alias.
-- **Check:** Rust tests; the alias → id table equals `catalog/context.jsonld` (so Rust and `build.py` cannot drift).
+- [x] `engine/src/catalog.rs` loads `catalog/variables.yaml` (embedded with `include_str!`) and exposes lookup by alias and by canonical id (`tmax` and `air_temperature` share one). Dependencies: `serde`, `serde_yaml_ng`.
+- **Check:** 7 Rust tests; the alias → id table equals `catalog/context.jsonld` (Rust and `build.py` cannot drift). Confirmed to fail when one id in `context.jsonld` is changed. Note: embedding by relative path works in the workspace; revisit before publishing the crate.
 
 ### D2 · IR in Rust
 - [ ] Rust types for the IR generated from `ir/twin.proto`, plus YAML/JSON loading and the structural checks of `ir/validate.py` (schema, unique ids, dangling inputs, cycles) with the same codes and `where`.
@@ -108,7 +108,8 @@ Ground rules for the whole block:
 ### D6 · Local executor and tiles
 - [ ] Execute `core` arithmetic over small rasters in tiles, on the local executor. Rasters are read with GDAL bindings (we do not rewrite GDAL).
 - [ ] Conformance gains `run` cases: synthetic inputs and expected output within a tolerance.
-- **Check:** a graph of 3 ops over a 4×4 and a 1000×1000 synthetic raster gives the expected values; tile size does not change the result (property test).
+- [ ] The operation manifest declares `halo` (pixels of neighborhood an op needs) so the executor overlaps tiles for neighborhood ops (filters, denoising). This is a property of the plugin contract, not of models; model-card preprocessing stays in the card, scene-dependent preprocessing is an ordinary op in the user's graph.
+- **Check:** a graph of 3 ops over a 4×4 and a 1000×1000 synthetic raster gives the expected values; a 3×3 filter case (with `halo: 1`) gives the same result for every tile size (property test), and fails if `halo` is set to 0.
 
 ### D7 · Core operations
 - [ ] `core/expr` (formula parser), `where`, `clip`, `by`, and alignment (resample, point → grid broadcast, temporal interpolation) following the catalog rules (`upsample`, `cell_methods`).

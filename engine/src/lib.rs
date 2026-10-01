@@ -1,4 +1,6 @@
-//! agrotwin engine. Empty skeleton (plan step B2); semantics land here from phase 1.
+//! agrotwin engine. All semantics live here (invariant 2); bindings only forward.
+
+pub mod catalog;
 
 /// Version of the engine crate, as reported to every binding.
 pub fn version() -> &'static str {
