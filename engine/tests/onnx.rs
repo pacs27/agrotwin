@@ -165,3 +165,134 @@ fn a_card_that_does_not_fit_or_weights_that_do_not_exist_fail_with_a_fix() {
         .unwrap();
     assert!(e.detail.contains("pixel"), "{e:?}");
 }
+
+// --- the detection adapter (case 11.2) ---------------------------------------------------------
+
+const PLANTS: [(usize, usize); 7] = [
+    (3, 2),
+    (14, 9),
+    (15, 20),
+    (30, 25),
+    (39, 0),
+    (20, 29),
+    (27, 12),
+];
+const DETECTOR: &str = "model/plant_detector@1";
+
+fn detector() -> Arc<Registry> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/models");
+    let catalog = Catalog::builtin();
+    let card = std::fs::read_to_string(dir.join("plant-detector.twin-model.yaml")).unwrap();
+    let card = ModelCard::parse(&card, &catalog).unwrap();
+    let model = OnnxModel::load(card, &dir.join("plant-detector.onnx"), &catalog).unwrap();
+    let mut r = Registry::new();
+    r.register(model).unwrap();
+    Arc::new(r)
+}
+
+fn flight(resolution: &str) -> Vec<Node> {
+    let mut nodes: Vec<Node> = ["red", "green", "blue"]
+        .iter()
+        .map(|b| layer(b, "", "1", resolution))
+        .collect();
+    for n in &mut nodes {
+        n.params.remove("variable");
+    }
+    nodes.push(node(
+        "plants",
+        DETECTOR,
+        &["red", "green", "blue"],
+        json!({}),
+    ));
+    nodes
+}
+
+/// A 40 x 30 image: dark soil with a bright green pixel at each plant.
+fn image() -> HashMap<String, Raster> {
+    let (w, h) = (40, 30);
+    let mut green = vec![20.0; w * h];
+    for (x, y) in PLANTS {
+        green[y * w + x] = 200.0;
+    }
+    HashMap::from([
+        (
+            "red".to_string(),
+            Raster::new(w, h, vec![10.0; w * h]).unwrap(),
+        ),
+        ("green".to_string(), Raster::new(w, h, green).unwrap()),
+        (
+            "blue".to_string(),
+            Raster::new(w, h, vec![10.0; w * h]).unwrap(),
+        ),
+    ])
+}
+
+#[test]
+fn a_detector_counts_one_plant_per_box_whatever_the_tiling() {
+    let mut s = Session::builtin().with_plugins(detector());
+    let mut last = None;
+    for n in flight("0.03m") {
+        last = Some(s.add(&n).unwrap());
+    }
+    let spec = last.unwrap().spec;
+    assert_eq!(
+        (spec.units.as_str(), spec.variable.as_deref()),
+        ("{count}", Some("plants"))
+    );
+
+    let g = graph(flight("0.03m"));
+    let mut want = vec![0.0; 40 * 30];
+    for (x, y) in PLANTS {
+        want[y * 40 + x] = 1.0;
+    }
+    // Executor tiles smaller than, equal to and larger than the model's 16 px tile.
+    for tile in [8, 16, 64] {
+        let opts = Options {
+            tile,
+            plugins: detector(),
+            ..Options::default()
+        };
+        let out = execute(&g, &image(), &["plants"], opts).unwrap();
+        assert_eq!(out["plants"].data, want, "tile {tile}");
+    }
+}
+
+#[test]
+fn detector_inputs_and_params_are_checked_at_graph_add() {
+    let mut s = Session::builtin().with_plugins(detector());
+    let nodes = flight("0.5m");
+    for n in &nodes[..3] {
+        s.add(n).unwrap();
+    }
+    let e = s.add(&nodes[3]).unwrap_err();
+    assert_eq!(e.code, Code::Misaligned, "{e:?}"); // 0.5 m is outside 0.01..0.10 m
+
+    let mut s = Session::builtin().with_plugins(detector());
+    let nodes = flight("0.03m");
+    for n in &nodes[..3] {
+        s.add(n).unwrap();
+    }
+    let bad = node(
+        "plants",
+        DETECTOR,
+        &["red", "green", "blue"],
+        json!({"min_score": 3}),
+    );
+    let e = s.add(&bad).unwrap_err();
+    assert_eq!(
+        (e.code, e.r#where.as_str()),
+        (Code::InvalidParam, "/params/min_score")
+    );
+
+    let mut metres = layer("red", "", "m", "0.03m");
+    metres.params.remove("variable");
+    let mut s = Session::builtin().with_plugins(detector());
+    s.add(&metres).unwrap();
+    s.add(&nodes[1]).unwrap();
+    s.add(&nodes[2]).unwrap();
+    let e = s.add(&nodes[3]).unwrap_err();
+    assert_eq!(
+        (e.code, e.r#where.as_str()),
+        (Code::UnitMismatch, "/inputs/0")
+    );
+}

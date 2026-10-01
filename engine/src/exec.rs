@@ -973,17 +973,26 @@ impl Run<'_> {
             }
             other if self.plugins.get(other).is_some() => {
                 let op = self.plugins.get(other).expect("checked");
-                let cols = self.inputs_of(node, region, cache)?;
+                // A plugin that looks at neighbors (a detector reading a tile with context) is
+                // given the region grown by its halo, and only the region itself is kept.
+                let reach = match (self.force_halo, op.halo(&node.params)) {
+                    (_, 0) => 0,
+                    (Some(forced), _) => forced,
+                    (None, h) => h,
+                };
+                let wide = region.grow(reach, self.width, self.height);
+                let (ww, wh) = (wide.width(), wide.height());
+                let cols = self.inputs_of(node, wide, cache)?;
                 let slices: Vec<&[f64]> = cols.iter().map(|c| c.as_slice()).collect();
                 let out = op
                     .compute(
                         &slices,
                         &node.params,
                         Window {
-                            x: region.x0,
-                            y: region.y0,
-                            width: w,
-                            height: h,
+                            x: wide.x0,
+                            y: wide.y0,
+                            width: ww,
+                            height: wh,
                         },
                     )
                     .map_err(|e| {
@@ -993,17 +1002,26 @@ impl Run<'_> {
                             e.fix,
                         )
                     })?;
-                if out.len() != w * h {
+                if out.len() != ww * wh {
                     return Err(error(
                         Code::PluginFailed,
                         format!(
-                            "`{other}` returned {} values for a {w}x{h} region",
+                            "`{other}` returned {} values for a {ww}x{wh} region",
                             out.len()
                         ),
                         "return exactly width*height values, row by row",
                     ));
                 }
-                out
+                if wide == region {
+                    out
+                } else {
+                    let mut kept = Vec::with_capacity(w * h);
+                    for y in region.y0..region.y1 {
+                        let row = (y - wide.y0) * ww + (region.x0 - wide.x0);
+                        kept.extend_from_slice(&out[row..row + w]);
+                    }
+                    kept
+                }
             }
             other => {
                 return Err(error(

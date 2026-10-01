@@ -51,3 +51,35 @@ def test_an_onnx_model_is_a_function_of_layers():
     with pytest.raises(agrotwin.AgrotwinError) as e:
         model(et0, ndvi, sm)
     assert e.value.code == "UnknownVariable" and e.value.fix
+
+
+def test_case_11_2_counting_plants_per_parcel():
+    """A detector on a flight, tiled with overlap, then summed per parcel (README 11.2)."""
+    plants = [(3, 2), (14, 9), (15, 20), (30, 25), (39, 0), (20, 29), (27, 12)]
+    w, h = 40, 30
+    green = [20.0] * (w * h)
+    for x, y in plants:
+        green[y * w + x] = 200.0
+    flat = [10.0] * (w * h)
+    parcel = [1.0 if x < 20 else 2.0 for y in range(h) for x in range(w)]
+
+    tw = agrotwin.Twin()
+    detector = tw.model(
+        FIXTURES / "plant-detector.twin-model.yaml", FIXTURES / "plant-detector.onnx"
+    )
+    band = {"resolution": "0.03m"}
+    rgb = [tw.input(name, "1", **band) for name in ("red", "green", "blue")]
+    found = detector(*rgb, name="plants")
+    assert found.spec["units"] == "{count}"
+    per_parcel = found.per_zone(tw.input("parcel", "1"))
+
+    bound = {
+        "red": (w, h, flat),
+        "green": (w, h, green),
+        "blue": (w, h, flat),
+        "parcel": (w, h, parcel),
+    }
+    _, _, counts = found.load(bound)
+    assert sum(counts) == len(plants)
+    out = per_parcel.load(bound)
+    assert sorted(out[2]) == [sum(x < 20 for x, _ in plants), sum(x >= 20 for x, _ in plants)]

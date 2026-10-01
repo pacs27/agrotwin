@@ -81,6 +81,13 @@ pub trait Operator: Send + Sync {
         window: Window,
     ) -> Result<Vec<f64>, PluginError>;
 
+    /// Pixels of neighborhood on each side that `compute` reads beyond the pixels it returns.
+    /// The executor widens the window by this much and keeps only the pixels asked for, so the
+    /// result does not depend on where the tiles are cut. Zero for a pointwise op.
+    fn halo(&self, _params: &Params) -> usize {
+        0
+    }
+
     /// For an op whose spec has kind `temporal`: the output over every time at once. Each input
     /// holds one `window.width * window.height` raster per time, one after the other, and so
     /// must the result; `times` are seconds since the epoch, ascending, the same for every

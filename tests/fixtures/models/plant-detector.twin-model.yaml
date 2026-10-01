@@ -1,0 +1,26 @@
+# A toy detector (see make_detector.py): every pixel with green above 0.5 is a plant.
+id: test/plant-detector
+properties:
+  mlm:name: plant-detector
+  mlm:architecture: threshold
+  mlm:tasks: [object-detection]
+  mlm:framework: onnxruntime
+  mlm:input:
+    - name: image
+      bands: [red, green, blue]
+      input: { shape: [-1, 3, 16, 16], dim_order: [batch, bands, height, width], data_type: float32 }
+      value_scaling:
+        - { type: min-max, minimum: 0, maximum: 255 }
+        - { type: min-max, minimum: 0, maximum: 255 }
+        - { type: min-max, minimum: 0, maximum: 255 }
+  mlm:output:
+    - name: plants
+      tasks: [object-detection]
+      result: { shape: [-1, 6], dim_order: [batch, box], data_type: float32 }
+      variables: [plants]
+  agrotwin:res: 0.03 m
+  agrotwin:tiling: { patch: 16, overlap: 4, merge: nms }
+  agrotwin:valid_for:
+    crop: [OLVEU]
+    res_range: [0.01 m, 0.10 m]
+  license: CC0-1.0

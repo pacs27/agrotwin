@@ -64,6 +64,7 @@ const DIMS: &[&str] = &[
     "class",
     "score",
     "confidence",
+    "box",
 ];
 
 /// One input or output tensor of the model.
