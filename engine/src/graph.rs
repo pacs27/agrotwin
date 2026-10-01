@@ -1,0 +1,774 @@
+//! `graph.add`: the engine's answer to a node, before any data is read (invariant 4).
+//!
+//! A [`Session`] receives nodes one at a time. Each either comes back as [`Added`] with the
+//! inferred [`Spec`], or as an [`Error`] that says where and how to fix it. Nodes may only
+//! reference nodes already added, so a cycle cannot be built here. The client never writes a spec.
+//!
+//! Only the `core` ops are inferred so far: `const`, `add`, `mul` and `convert`. Every `where` is
+//! a JSON pointer into the node (`/params/to`, `/inputs/1`); [`Session::add_graph`] prefixes it
+//! with `/nodes/{i}` so it points into the whole graph.
+
+use std::collections::HashMap;
+use std::fmt;
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::catalog::Catalog;
+use crate::ir::{Graph, Node};
+use crate::units::{self, Unit};
+
+/// What an op does to its inputs, which decides how it can be planned (README section 8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Source,
+    Pointwise,
+}
+
+/// Inferred description of a node's output. `variable` is a catalog alias and is only set when
+/// the result is that quantity; a product of two layers is not one. `freq` and `crs` are set by
+/// sources and must agree between the inputs of an op.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Spec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variable: Option<String>,
+    pub units: String,
+    pub kind: Kind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub freq: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crs: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Added {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub spec: Spec,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Code {
+    DuplicateNodeId,
+    UnknownInput,
+    UnknownOp,
+    WrongArity,
+    InvalidParam,
+    UnknownVariable,
+    InvalidUnit,
+    UnitMismatch,
+    Misaligned,
+}
+
+impl Code {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Code::DuplicateNodeId => "DuplicateNodeId",
+            Code::UnknownInput => "UnknownInput",
+            Code::UnknownOp => "UnknownOp",
+            Code::WrongArity => "WrongArity",
+            Code::InvalidParam => "InvalidParam",
+            Code::UnknownVariable => "UnknownVariable",
+            Code::InvalidUnit => "InvalidUnit",
+            Code::UnitMismatch => "UnitMismatch",
+            Code::Misaligned => "Misaligned",
+        }
+    }
+}
+
+/// Every error carries at least one actionable fix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error {
+    pub code: Code,
+    pub r#where: String,
+    pub detail: String,
+    pub fix: Vec<String>,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} at {}: {} (fix: {})",
+            self.code.as_str(),
+            self.r#where,
+            self.detail,
+            self.fix.join("; ")
+        )
+    }
+}
+
+impl std::error::Error for Error {}
+
+fn error(code: Code, at: &str, detail: impl Into<String>, fix: impl Into<String>) -> Error {
+    Error {
+        code,
+        r#where: at.to_string(),
+        detail: detail.into(),
+        fix: vec![fix.into()],
+    }
+}
+
+fn unit_error(at: &str, e: units::UnitError) -> Error {
+    let code = match e.code {
+        units::Code::IncompatibleUnits => Code::UnitMismatch,
+        _ => Code::InvalidUnit,
+    };
+    Error {
+        code,
+        r#where: at.to_string(),
+        detail: e.detail,
+        fix: vec![e.fix],
+    }
+}
+
+/// (op id, number of inputs). The manifest of the ops this build infers.
+const OPS: &[(&str, usize)] = &[
+    ("core/const@1", 0),
+    ("core/add@1", 2),
+    ("core/mul@1", 2),
+    ("core/convert@1", 1),
+];
+
+/// An open graph being built node by node.
+#[derive(Debug, Clone)]
+pub struct Session {
+    catalog: Catalog,
+    specs: HashMap<String, Spec>,
+}
+
+impl Session {
+    pub fn new(catalog: Catalog) -> Self {
+        Self {
+            catalog,
+            specs: HashMap::new(),
+        }
+    }
+
+    /// A session over the catalog shipped with this build.
+    pub fn builtin() -> Self {
+        Self::new(Catalog::builtin())
+    }
+
+    /// The spec of a node already added.
+    pub fn spec(&self, id: &str) -> Option<&Spec> {
+        self.specs.get(id)
+    }
+
+    /// Adds a node, inferring its spec, or says what is wrong with it. A failed add leaves the
+    /// session unchanged.
+    pub fn add(&mut self, node: &Node) -> Result<Added, Error> {
+        if self.specs.contains_key(&node.id) {
+            return Err(error(
+                Code::DuplicateNodeId,
+                "/id",
+                format!("node id `{}` is already in the graph", node.id),
+                "give each node a unique id",
+            ));
+        }
+        let Some(&(_, arity)) = OPS.iter().find(|(op, _)| *op == node.op) else {
+            let known: Vec<&str> = OPS.iter().map(|(op, _)| *op).collect();
+            return Err(error(
+                Code::UnknownOp,
+                "/op",
+                format!("unknown op `{}`", node.op),
+                format!("use one of: {}", known.join(", ")),
+            ));
+        };
+        if node.inputs.len() != arity {
+            return Err(error(
+                Code::WrongArity,
+                "/inputs",
+                format!(
+                    "`{}` takes {arity} input(s), got {}",
+                    node.op,
+                    node.inputs.len()
+                ),
+                format!("pass exactly {arity} input(s)"),
+            ));
+        }
+        let mut inputs = Vec::with_capacity(arity);
+        for (j, name) in node.inputs.iter().enumerate() {
+            let Some(spec) = self.specs.get(name) else {
+                return Err(error(
+                    Code::UnknownInput,
+                    &format!("/inputs/{j}"),
+                    format!("input `{name}` has not been added"),
+                    "add the input node first",
+                ));
+            };
+            inputs.push(spec);
+        }
+        let spec = match node.op.as_str() {
+            "core/const@1" => self.infer_const(node)?,
+            "core/add@1" => infer_add(node, &inputs)?,
+            "core/mul@1" => infer_mul(node, &inputs)?,
+            _ => infer_convert(node, inputs[0])?,
+        };
+        self.specs.insert(node.id.clone(), spec.clone());
+        Ok(Added {
+            reference: node.id.clone(),
+            spec,
+        })
+    }
+
+    /// Adds every node of a graph in dependency order and returns the specs by node id. Errors
+    /// point into the graph (`/nodes/{i}/...`). The graph must already pass `ir::load`.
+    pub fn add_graph(&mut self, graph: &Graph) -> Result<HashMap<String, Spec>, Error> {
+        let index: HashMap<&str, usize> = graph
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.id.as_str(), i))
+            .collect();
+        let mut order = Vec::with_capacity(graph.nodes.len());
+        let mut done = vec![false; graph.nodes.len()];
+        for start in 0..graph.nodes.len() {
+            visit(graph, &index, start, &mut done, &mut order);
+        }
+        for i in order {
+            self.add(&graph.nodes[i]).map_err(|mut e| {
+                e.r#where = format!("/nodes/{i}{}", e.r#where);
+                e
+            })?;
+        }
+        Ok(self.specs.clone())
+    }
+
+    fn infer_const(&self, node: &Node) -> Result<Spec, Error> {
+        check_params(node, &["value", "units", "variable", "freq", "crs"])?;
+        if !node.params.get("value").is_some_and(Value::is_number) {
+            return Err(error(
+                Code::InvalidParam,
+                "/params/value",
+                "`value` must be a number",
+                "set `value: <number>`",
+            ));
+        }
+        let units = optional_str(node, "units")?.unwrap_or("1");
+        let parsed = Unit::parse(units).map_err(|e| unit_error("/params/units", e))?;
+        let variable = optional_str(node, "variable")?;
+        if let Some(alias) = variable {
+            let Some(var) = self.catalog.get(alias) else {
+                return Err(error(
+                    Code::UnknownVariable,
+                    "/params/variable",
+                    format!("`{alias}` is not in the catalog"),
+                    "use a catalog alias (see catalog/variables.yaml) or drop `variable`",
+                ));
+            };
+            let expected = Unit::parse(&var.units).map_err(|e| unit_error("/params/units", e))?;
+            if !parsed.compatible(&expected) {
+                return Err(error(
+                    Code::UnitMismatch,
+                    "/params/units",
+                    format!(
+                        "`{alias}` is measured in {} [{}], not `{units}` [{}]",
+                        var.units,
+                        expected.dimension(),
+                        parsed.dimension()
+                    ),
+                    format!(
+                        "use units compatible with `{}`, e.g. `units: {}`",
+                        var.units, var.units
+                    ),
+                ));
+            }
+        }
+        Ok(Spec {
+            variable: variable.map(str::to_string),
+            units: units.to_string(),
+            kind: Kind::Source,
+            freq: optional_str(node, "freq")?.map(str::to_string),
+            crs: optional_str(node, "crs")?.map(str::to_string),
+        })
+    }
+}
+
+fn visit(
+    graph: &Graph,
+    index: &HashMap<&str, usize>,
+    i: usize,
+    done: &mut [bool],
+    order: &mut Vec<usize>,
+) {
+    if done[i] {
+        return;
+    }
+    done[i] = true;
+    for input in &graph.nodes[i].inputs {
+        if let Some(&j) = index.get(input.as_str()) {
+            visit(graph, index, j, done, order);
+        }
+    }
+    order.push(i);
+}
+
+/// Rejects params outside `allowed`, so a typo does not pass silently.
+fn check_params(node: &Node, allowed: &[&str]) -> Result<(), Error> {
+    match node.params.keys().find(|k| !allowed.contains(&k.as_str())) {
+        Some(key) => Err(error(
+            Code::InvalidParam,
+            &format!("/params/{key}"),
+            format!("`{}` has no param `{key}`", node.op),
+            format!("allowed params: {}", allowed.join(", ")),
+        )),
+        None => Ok(()),
+    }
+}
+
+fn optional_str<'a>(node: &'a Node, key: &str) -> Result<Option<&'a str>, Error> {
+    match node.params.get(key) {
+        None => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s)),
+        Some(_) => Err(error(
+            Code::InvalidParam,
+            &format!("/params/{key}"),
+            format!("`{key}` must be a string"),
+            format!("set `{key}: <text>`"),
+        )),
+    }
+}
+
+/// `freq`/`crs` of an op's result: the common value, or `Misaligned` if the inputs disagree.
+fn unify(what: &str, a: &Option<String>, b: &Option<String>) -> Result<Option<String>, Error> {
+    match (a, b) {
+        (Some(x), Some(y)) if x != y => Err(error(
+            Code::Misaligned,
+            "/inputs/1",
+            format!("the inputs have different {what}: `{x}` and `{y}`"),
+            format!("bring both inputs to the same {what} first"),
+        )),
+        (Some(x), _) | (_, Some(x)) => Ok(Some(x.clone())),
+        _ => Ok(None),
+    }
+}
+
+fn parse_input(spec: &Spec, j: usize) -> Result<Unit, Error> {
+    Unit::parse(&spec.units).map_err(|e| unit_error(&format!("/inputs/{j}"), e))
+}
+
+fn infer_add(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
+    check_params(node, &[])?;
+    let (a, b) = (parse_input(inputs[0], 0)?, parse_input(inputs[1], 1)?);
+    if !a.compatible(&b) {
+        return Err(error(
+            Code::UnitMismatch,
+            "/inputs/1",
+            format!(
+                "cannot add `{}` [{}] and `{}` [{}]",
+                inputs[0].units,
+                a.dimension(),
+                inputs[1].units,
+                b.dimension()
+            ),
+            "add only layers that measure the same quantity",
+        ));
+    }
+    if a != b {
+        return Err(error(
+            Code::UnitMismatch,
+            "/inputs/1",
+            format!(
+                "`{}` and `{}` have the same dimension but different units",
+                inputs[0].units, inputs[1].units
+            ),
+            format!(
+                "insert a core/convert@1 node with `to: {}` on input `{}`",
+                inputs[0].units, node.inputs[1]
+            ),
+        ));
+    }
+    Ok(Spec {
+        variable: None,
+        units: inputs[0].units.clone(),
+        kind: Kind::Pointwise,
+        freq: unify("frequency", &inputs[0].freq, &inputs[1].freq)?,
+        crs: unify("crs", &inputs[0].crs, &inputs[1].crs)?,
+    })
+}
+
+fn infer_mul(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
+    check_params(node, &[])?;
+    let (a, b) = (&inputs[0].units, &inputs[1].units);
+    // UCUM is read left to right, so `a.b` is a times b even when `b` is `m/s`.
+    let units = match (a.as_str(), b.as_str()) {
+        ("1", _) => b.clone(),
+        (_, "1") => a.clone(),
+        _ => format!("{a}.{b}"),
+    };
+    Unit::parse(&units).map_err(|e| unit_error("/inputs/1", e))?;
+    Ok(Spec {
+        variable: None,
+        units,
+        kind: Kind::Pointwise,
+        freq: unify("frequency", &inputs[0].freq, &inputs[1].freq)?,
+        crs: unify("crs", &inputs[0].crs, &inputs[1].crs)?,
+    })
+}
+
+fn infer_convert(node: &Node, input: &Spec) -> Result<Spec, Error> {
+    check_params(node, &["to"])?;
+    let Some(to) = optional_str(node, "to")? else {
+        return Err(error(
+            Code::InvalidParam,
+            "/params/to",
+            "`to` is required",
+            "set `to: <UCUM units>`, e.g. `to: m3/ha`",
+        ));
+    };
+    let target = Unit::parse(to).map_err(|e| unit_error("/params/to", e))?;
+    parse_input(input, 0)?
+        .convert(0.0, &target)
+        .map_err(|e| unit_error("/params/to", e))?;
+    Ok(Spec {
+        // The same quantity in other units is still that variable.
+        variable: input.variable.clone(),
+        units: to.to_string(),
+        kind: Kind::Pointwise,
+        freq: input.freq.clone(),
+        crs: input.crs.clone(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir;
+
+    fn node(id: &str, op: &str, inputs: &[&str], params: Value) -> Node {
+        Node {
+            id: id.to_string(),
+            op: op.to_string(),
+            inputs: inputs.iter().map(|s| (*s).to_string()).collect(),
+            params: params.as_object().cloned().unwrap_or_default(),
+        }
+    }
+
+    fn constant(id: &str, units: &str) -> Node {
+        node(
+            id,
+            "core/const@1",
+            &[],
+            serde_json::json!({"value": 2, "units": units}),
+        )
+    }
+
+    fn session_with(consts: &[(&str, &str)]) -> Session {
+        let mut s = Session::builtin();
+        for (id, units) in consts {
+            s.add(&constant(id, units)).unwrap();
+        }
+        s
+    }
+
+    #[test]
+    fn const_defaults_to_dimensionless_and_is_a_source() {
+        let mut s = Session::builtin();
+        let added = s
+            .add(&node(
+                "a",
+                "core/const@1",
+                &[],
+                serde_json::json!({"value": 3}),
+            ))
+            .unwrap();
+        assert_eq!(added.reference, "a");
+        assert_eq!(
+            (added.spec.units.as_str(), added.spec.kind),
+            ("1", Kind::Source)
+        );
+        assert_eq!(s.spec("a"), Some(&added.spec));
+    }
+
+    #[test]
+    fn const_with_a_catalog_variable_keeps_it() {
+        let mut s = Session::builtin();
+        let n = node(
+            "t",
+            "core/const@1",
+            &[],
+            serde_json::json!({"value": 20, "units": "Cel", "variable": "air_temperature"}),
+        );
+        assert_eq!(
+            s.add(&n).unwrap().spec.variable.as_deref(),
+            Some("air_temperature")
+        );
+    }
+
+    #[test]
+    fn mul_combines_units() {
+        let mut s = session_with(&[
+            ("rate", "mm/d"),
+            ("one", "1"),
+            ("area", "m2"),
+            ("f", "W/m2"),
+        ]);
+        let table = [
+            ("rate", "one", "mm/d"),
+            ("one", "rate", "mm/d"),
+            ("rate", "area", "mm/d.m2"),
+            ("f", "area", "W/m2.m2"),
+        ];
+        for (i, (a, b, want)) in table.iter().enumerate() {
+            let added = s
+                .add(&node(&format!("p{i}"), "core/mul@1", &[a, b], Value::Null))
+                .unwrap();
+            assert_eq!(added.spec.units, *want);
+            assert_eq!(added.spec.kind, Kind::Pointwise);
+            assert_eq!(added.spec.variable, None);
+        }
+    }
+
+    #[test]
+    fn mul_result_units_are_parseable_and_correct() {
+        let mut s = session_with(&[("w", "W/m2"), ("area", "m2")]);
+        let units = s
+            .add(&node("p", "core/mul@1", &["w", "area"], Value::Null))
+            .unwrap()
+            .spec
+            .units;
+        assert!(Unit::parse(&units)
+            .unwrap()
+            .compatible(&Unit::parse("W").unwrap()));
+    }
+
+    #[test]
+    fn add_keeps_the_common_units() {
+        let mut s = session_with(&[("a", "mm"), ("b", "mm")]);
+        assert_eq!(
+            s.add(&node("c", "core/add@1", &["a", "b"], Value::Null))
+                .unwrap()
+                .spec
+                .units,
+            "mm"
+        );
+    }
+
+    #[test]
+    fn add_rejects_different_quantities_and_different_scales() {
+        let mut s = session_with(&[("len", "mm"), ("temp", "K"), ("metres", "m")]);
+        let e = s
+            .add(&node("x", "core/add@1", &["len", "temp"], Value::Null))
+            .unwrap_err();
+        assert_eq!(
+            (e.code, e.r#where.as_str()),
+            (Code::UnitMismatch, "/inputs/1")
+        );
+        let e = s
+            .add(&node("y", "core/add@1", &["len", "metres"], Value::Null))
+            .unwrap_err();
+        assert_eq!(e.code, Code::UnitMismatch);
+        assert!(
+            e.fix[0].contains("core/convert@1") && e.fix[0].contains("to: mm"),
+            "{e}"
+        );
+        assert!(
+            s.spec("x").is_none() && s.spec("y").is_none(),
+            "failed add must not register"
+        );
+    }
+
+    #[test]
+    fn convert_infers_units_and_keeps_the_variable() {
+        let mut s = Session::builtin();
+        let temp = node(
+            "t",
+            "core/const@1",
+            &[],
+            serde_json::json!({"value": 20, "units": "Cel", "variable": "air_temperature"}),
+        );
+        s.add(&temp).unwrap();
+        let conv = node(
+            "tk",
+            "core/convert@1",
+            &["t"],
+            serde_json::json!({"to": "K"}),
+        );
+        let spec = s.add(&conv).unwrap().spec;
+        assert_eq!(
+            (spec.units.as_str(), spec.variable.as_deref()),
+            ("K", Some("air_temperature"))
+        );
+    }
+
+    #[test]
+    fn convert_rejects_incompatible_or_malformed_targets() {
+        let mut s = session_with(&[("rain", "mm")]);
+        let table = [
+            (
+                serde_json::json!({"to": "K"}),
+                Code::UnitMismatch,
+                "/params/to",
+            ),
+            (
+                serde_json::json!({"to": "furlong"}),
+                Code::InvalidUnit,
+                "/params/to",
+            ),
+            (serde_json::json!({}), Code::InvalidParam, "/params/to"),
+            (
+                serde_json::json!({"to": 3}),
+                Code::InvalidParam,
+                "/params/to",
+            ),
+            (
+                serde_json::json!({"to": "m", "extra": 1}),
+                Code::InvalidParam,
+                "/params/extra",
+            ),
+        ];
+        for (params, code, at) in table {
+            let e = s
+                .add(&node("c", "core/convert@1", &["rain"], params.clone()))
+                .unwrap_err();
+            assert_eq!((e.code, e.r#where.as_str()), (code, at), "{params}");
+            assert!(!e.fix.is_empty());
+        }
+    }
+
+    #[test]
+    fn structural_errors_at_add() {
+        let mut s = session_with(&[("a", "mm")]);
+        let table = [
+            (
+                node("a", "core/const@1", &[], Value::Null),
+                Code::DuplicateNodeId,
+                "/id",
+            ),
+            (
+                node("n", "core/nope@1", &[], Value::Null),
+                Code::UnknownOp,
+                "/op",
+            ),
+            (
+                node("n", "core/add@1", &["a"], Value::Null),
+                Code::WrongArity,
+                "/inputs",
+            ),
+            (
+                node("n", "core/add@1", &["a", "ghost"], Value::Null),
+                Code::UnknownInput,
+                "/inputs/1",
+            ),
+            (
+                node("n", "core/const@1", &[], serde_json::json!({})),
+                Code::InvalidParam,
+                "/params/value",
+            ),
+            (
+                node(
+                    "n",
+                    "core/const@1",
+                    &[],
+                    serde_json::json!({"value": 1, "variable": "nope"}),
+                ),
+                Code::UnknownVariable,
+                "/params/variable",
+            ),
+            (
+                node(
+                    "n",
+                    "core/const@1",
+                    &[],
+                    serde_json::json!({"value": 1, "units": "K", "variable": "ndvi"}),
+                ),
+                Code::UnitMismatch,
+                "/params/units",
+            ),
+        ];
+        for (n, code, at) in table {
+            let e = s.add(&n).unwrap_err();
+            assert_eq!((e.code, e.r#where.as_str()), (code, at), "{}", n.op);
+            assert!(!e.fix.is_empty() && !e.detail.is_empty());
+        }
+    }
+
+    #[test]
+    fn unknown_op_lists_the_known_ones() {
+        let e = Session::builtin()
+            .add(&node("n", "core/nope@1", &[], Value::Null))
+            .unwrap_err();
+        assert!(e.fix[0].contains("core/mul@1"), "{e}");
+    }
+
+    #[test]
+    fn freq_must_agree() {
+        let mut s = Session::builtin();
+        for (id, freq) in [("d", "1D"), ("w", "7D"), ("d2", "1D")] {
+            let p = serde_json::json!({"value": 1, "units": "mm", "freq": freq});
+            s.add(&node(id, "core/const@1", &[], p)).unwrap();
+        }
+        s.add(&constant("static", "mm")).unwrap();
+        let ok = s
+            .add(&node("ok", "core/add@1", &["d", "d2"], Value::Null))
+            .unwrap();
+        assert_eq!(ok.spec.freq.as_deref(), Some("1D"));
+        let broadcast = s
+            .add(&node("b", "core/add@1", &["d", "static"], Value::Null))
+            .unwrap();
+        assert_eq!(broadcast.spec.freq.as_deref(), Some("1D"));
+        let e = s
+            .add(&node("bad", "core/add@1", &["d", "w"], Value::Null))
+            .unwrap_err();
+        assert_eq!(
+            (e.code, e.r#where.as_str()),
+            (Code::Misaligned, "/inputs/1")
+        );
+    }
+
+    #[test]
+    fn add_graph_orders_by_dependency_and_locates_errors() {
+        let yaml = "ir: agrotwin/1\nnodes:\n  - {id: c, op: core/add@1, inputs: [a, b]}\n  \
+                    - {id: a, op: core/const@1, params: {value: 1, units: mm}}\n  \
+                    - {id: b, op: core/const@1, params: {value: 1, units: mm}}\n";
+        let specs = Session::builtin()
+            .add_graph(&ir::load(yaml).unwrap())
+            .unwrap();
+        assert_eq!(specs["c"].units, "mm");
+
+        let bad = yaml.replace(
+            "params: {value: 1, units: mm}}\n  - {id: b",
+            "params: {value: 1, units: K}}\n  - {id: b",
+        );
+        let e = Session::builtin()
+            .add_graph(&ir::load(&bad).unwrap())
+            .unwrap_err();
+        assert_eq!(
+            (e.code, e.r#where.as_str()),
+            (Code::UnitMismatch, "/nodes/0/inputs/1")
+        );
+    }
+
+    #[test]
+    fn spec_serializes_without_empty_fields() {
+        let mut s = session_with(&[("a", "mm")]);
+        let json = serde_json::to_value(
+            s.add(&node(
+                "b",
+                "core/convert@1",
+                &["a"],
+                serde_json::json!({"to": "m3/ha"}),
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"ref": "b", "spec": {"units": "m3/ha", "kind": "pointwise"}})
+        );
+    }
+
+    #[test]
+    fn display_has_code_where_and_fix() {
+        let e = Session::builtin()
+            .add(&node("n", "core/nope@1", &[], Value::Null))
+            .unwrap_err();
+        let text = e.to_string();
+        assert!(
+            text.starts_with("UnknownOp at /op:") && text.contains("fix:"),
+            "{text}"
+        );
+    }
+}

@@ -1,0 +1,6 @@
+add: true
+specs:
+  rain: {variable: rain, units: mm, kind: source}
+  volume: {units: mm.m2, kind: pointwise, variable: null}
+  per_ha: {units: m3/ha, variable: rain, kind: pointwise}
+  both: {units: mm}

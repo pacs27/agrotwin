@@ -1,0 +1,4 @@
+ir: agrotwin/1
+nodes:
+  - { id: t, op: core/const@1, params: { value: 20, units: Cel, variable: air_temperature } }
+  - { id: tk, op: core/convert@1, inputs: [t], params: { to: K } }

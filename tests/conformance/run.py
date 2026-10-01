@@ -11,6 +11,13 @@ Every case is a directory under `cases/` with a `graph.yaml` and an `expect.yaml
     error: {code: Cycle, where: /nodes/0}
     graph: ../../path/to/graph.yaml  # optional: use a graph that lives elsewhere
 
+`add` cases (engine only, skipped by the Python reference) add every node through `graph.add`:
+
+    add: true
+    specs: {total: {units: mm, kind: pointwise}}   # inferred fields, subset match
+    # or
+    error: {code: UnitMismatch, where: /nodes/2/inputs/1}   # the error must also carry a fix
+
 Error codes and JSON-pointer locations are part of the contract: every binding must report the
 same ones. `--impl python` (default) runs the reference, `ir/validate.py`; `--impl rust` runs the
 engine through its `twin-check` binary. Later phases add execution cases (inputs and expected
@@ -51,9 +58,9 @@ def python_outcome(graph_file: Path) -> dict:
     return {"valid": True}
 
 
-def rust_outcome(graph_file: Path) -> dict:
-    """What the engine says about a graph, via the `twin-check` binary."""
-    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-engine", "--bin", "twin-check"]
+def rust_outcome(graph_file: Path, binary: str = "twin-check") -> dict:
+    """What the engine says about a graph, via its `twin-check` (or `twin-add`) binary."""
+    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-engine", "--bin", binary]
     done = subprocess.run(
         [*cmd, "--", str(graph_file)], capture_output=True, text=True, cwd=ROOT, check=False
     )
@@ -62,7 +69,32 @@ def rust_outcome(graph_file: Path) -> dict:
     return json.loads(done.stdout)
 
 
+def rust_add_outcome(graph_file: Path) -> dict:
+    """What `graph.add` says about every node: the inferred specs, or the first error."""
+    return rust_outcome(graph_file, "twin-add")
+
+
+def add_mismatch(want: dict, got: dict) -> str | None:
+    """Compare an `add` case: specs match on the fields listed, errors on code and where."""
+    if "error" in want:
+        err = got.get("error", {})
+        if got.get("valid") or any(err.get(k) != want["error"][k] for k in ("code", "where")):
+            return f"expected error {want['error']}, got {got}"
+        return None if err.get("fix") else f"error without a fix: {err}"
+    if not got.get("valid"):
+        return f"expected specs, got {got}"
+    for node, fields in want["specs"].items():
+        spec = got["specs"].get(node, {})
+        for field, value in fields.items():
+            if spec.get(field) != value:
+                return f"{node}.{field}: expected {value!r}, got {spec.get(field)!r}"
+    return None
+
+
 IMPLS = {"python": python_outcome, "rust": rust_outcome}
+# The reference validator only validates; `graph.add` inference lives in the engine.
+ADD_IMPLS = {"rust": rust_add_outcome}
+SKIPPED = "skipped"
 
 
 def run_case(case: Path, impl: str = "python") -> str | None:
@@ -74,6 +106,10 @@ def run_case(case: Path, impl: str = "python") -> str | None:
     graph_file = (case / expect.get("graph", "graph.yaml")).resolve()
     if not graph_file.is_file():
         return f"missing graph: {graph_file}"
+    if expect.get("add"):
+        if impl not in ADD_IMPLS:
+            return SKIPPED
+        return add_mismatch(expect, ADD_IMPLS[impl](graph_file))
     want = {k: expect[k] for k in ("valid", "error") if k in expect}
     got = IMPLS[impl](graph_file)
     return None if got == want else f"expected {want}, got {got}"
@@ -87,13 +123,18 @@ def main(argv: list[str] | None = None) -> int:
     if not cases:
         print("no conformance cases found")
         return 1
-    failed = 0
+    failed = skipped = 0
     for case in cases:
         reason = run_case(case, impl)
+        if reason == SKIPPED:
+            skipped += 1
+            print(f"skip {case.name}")
+            continue
         if reason:
             failed += 1
         print(f"{'FAIL' if reason else 'ok  '} {case.name}" + (f": {reason}" if reason else ""))
-    print(f"{len(cases) - failed}/{len(cases)} cases passed ({impl})")
+    ran = len(cases) - skipped
+    print(f"{ran - failed}/{ran} cases passed ({impl}), {skipped} skipped")
     return 1 if failed else 0
 
 

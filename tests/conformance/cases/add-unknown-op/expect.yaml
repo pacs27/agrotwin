@@ -1,0 +1,2 @@
+add: true
+error: {code: UnknownOp, where: /nodes/1/op}

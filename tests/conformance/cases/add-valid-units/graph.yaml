@@ -1,0 +1,18 @@
+ir: agrotwin/1
+nodes:
+  - id: rain
+    op: core/const@1
+    params: { value: 4, units: mm, variable: rain }
+  - id: area
+    op: core/const@1
+    params: { value: 100, units: m2 }
+  - id: volume
+    op: core/mul@1
+    inputs: [rain, area]
+  - id: per_ha
+    op: core/convert@1
+    inputs: [rain]
+    params: { to: m3/ha }
+  - id: both
+    op: core/add@1
+    inputs: [rain, rain]

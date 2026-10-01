@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: a, op: core/const@1, params: { value: 4, units: mm } }
+  - { id: b, op: core/const@1, params: { value: 1, units: m } }
+  - { id: bad, op: core/add@1, inputs: [a, b] }

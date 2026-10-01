@@ -1,0 +1,3 @@
+add: true
+specs:
+  tk: {units: K, variable: air_temperature}

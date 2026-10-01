@@ -1,0 +1,3 @@
+ir: agrotwin/1
+nodes:
+  - { id: x, op: core/const@1, params: { value: 1, units: mm, variable: rainfall_fake } }

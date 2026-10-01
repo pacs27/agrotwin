@@ -97,8 +97,8 @@ Ground rules for the whole block:
 - **Check:** unit tests for every catalog unit; a table-driven test of valid and rejected conversions (`mm` ↔ `m3/ha`, `kg/ha` ↔ `t/ha`, `K` ↔ `Cel`; `mm` → `K` rejected).
 
 ### D4 · `graph.add` and spec inference
-- [ ] `Graph.add(node)` returns `Added{ref, spec}` or an `Error` with `fix`, before any data is read. Inference for `core` ops first (const, add, mul, convert).
-- [ ] Conformance gains `add` cases: expected spec for good graphs, expected error (code, where, fix present) for bad ones (unit mismatch, unknown variable, unknown op).
+- [x] `Graph.add(node)` returns `Added{ref, spec}` or an `Error` with `fix`, before any data is read. Inference for `core` ops first (const, add, mul, convert).
+- [x] Conformance gains `add` cases: expected spec for good graphs, expected error (code, where, fix present) for bad ones (unit mismatch, unknown variable, unknown op).
 - **Check:** new cases pass in Rust; the client still cannot write a `spec` (existing case stays green).
 
 ### D5 · `explain` and `plan`
