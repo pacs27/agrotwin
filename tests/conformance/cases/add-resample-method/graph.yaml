@@ -1,0 +1,4 @@
+ir: agrotwin/1
+nodes:
+  - { id: x, op: core/input@1, params: { units: mm, freq: 1D } }
+  - { id: x6, op: core/resample@1, inputs: [x], params: { to: 6H } }

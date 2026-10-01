@@ -1,0 +1,9 @@
+ir: agrotwin/1
+nodes:
+  - { id: ndvi, op: core/input@1, params: { units: "1", variable: ndvi, freq: 1D } }
+  - { id: rain, op: core/input@1, params: { units: mm, variable: rain, freq: 1D } }
+  - { id: ndvi_6h, op: core/resample@1, inputs: [ndvi], params: { to: 6H } }
+  - { id: ndvi_held, op: core/resample@1, inputs: [ndvi], params: { to: 12H, method: ffill } }
+  - { id: rain_6h, op: core/resample@1, inputs: [rain], params: { to: 6H } }
+  - { id: rain_split, op: core/resample@1, inputs: [rain], params: { to: 6H } }
+  - { id: rain_back, op: core/aggregate@1, inputs: [rain_split], params: { dim: time, to: day } }

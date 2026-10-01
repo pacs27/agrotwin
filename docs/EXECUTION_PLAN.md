@@ -115,7 +115,8 @@ Ground rules for the whole block:
 - [x] D7a · `core/expr` (formula parser with unit checking), `where`, `clip`.
 - [x] D7b-1 · `core/aggregate@1` over space (`per_zone`): inputs `[values, zones]`, stats mean/sum/min/max/count, `stat` defaults from the catalog `cell_methods`; result is one value per zone (ascending labels, also returned as `<id>:zones`).
 - [x] D7b-2a · `core/aggregate@1` over time (`per_time`): `dim: time`, `to` a frequency (`<n>H`, `<n>D`, `day`, `week`, `month`, `year`), `stat` defaulting from the catalog `cell_methods.time`. Inputs are series (a raster per time, `execute_series`); the result is a layer on the coarser axis and can feed other ops. `graph.add` rejects an input without `freq` or a target that is not coarser (`Misaligned`).
-- [ ] D7b-2b · alignment (resample, point → grid broadcast, temporal interpolation using the catalog `upsample`).
+- [x] D7b-2b · temporal alignment: `core/resample@1` (`to` a finer frequency, `method` linear|ffill|uniform|constant defaulting from the catalog `upsample.time`). Rejects a `to` that is not finer or an input without `freq` (`Misaligned`), and a missing `method` the catalog cannot supply.
+- [ ] D7b-2c · spatial alignment (resample to a grid, point → grid), once the spec carries a domain and resolution.
 - **Check:** one conformance `run` case per operation, including a rejected-formula case with a `fix`.
 
 ### D8 · In-process Python plugins and connectors

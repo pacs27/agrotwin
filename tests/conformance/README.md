@@ -44,4 +44,8 @@ cases/run-focal-mean/
 A `run` input with `times` (ISO 8601, ascending) is a series: `data` holds one raster per time,
 one after the other. Outputs use the same shape and carry `times` when they have a time axis;
 an expectation may list `times` to check them. `core/aggregate@1` with `dim: time` outputs one
-raster per period, labelled with the period's start.
+raster per period, labelled with the period's start. `core/resample@1` goes the other way: `to` is a
+finer frequency and each source step becomes the steps of `to` inside its own period, filled by
+`method` (`linear`, `ffill`, `uniform`, `constant`; default from the catalog's `upsample.time`).
+Times in expectations use the canonical form: `2026-03-02` at midnight, otherwise
+`2026-03-02T06:00:00Z`.

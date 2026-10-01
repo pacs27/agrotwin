@@ -30,8 +30,8 @@ pub enum Kind {
     Focal,
     /// Collapses a dimension (space → zones). Needs every tile, so it can only be a final output.
     Reduce,
-    /// Collapses time (`core/aggregate@1` with `dim: time`): one result per output period, so
-    /// every step of the period is needed.
+    /// Changes the time axis (`core/aggregate@1` with `dim: time`, `core/resample@1`): reads
+    /// steps of a different period than it writes, so it runs over whole series.
     Temporal,
 }
 
@@ -155,6 +155,7 @@ const OPS: &[(&str, Arity)] = &[
     ("core/where@1", Arity::Exactly(3)),
     ("core/clip@1", Arity::Exactly(1)),
     ("core/aggregate@1", Arity::OneOrTwo),
+    ("core/resample@1", Arity::Exactly(1)),
 ];
 
 /// An open graph being built node by node.
@@ -238,6 +239,7 @@ impl Session {
             "core/where@1" => infer_where(node, &inputs)?,
             "core/clip@1" => infer_clip(node, inputs[0])?,
             "core/aggregate@1" => self.infer_aggregate(node, &inputs)?,
+            "core/resample@1" => self.infer_resample(node, inputs[0])?,
             "core/add@1" => infer_add(node, &inputs)?,
             "core/mul@1" => infer_mul(node, &inputs)?,
             _ => infer_convert(node, inputs[0])?,
@@ -565,7 +567,7 @@ impl Session {
             ));
         }
         for (j, spec) in inputs.iter().enumerate() {
-            if matches!(spec.kind, Kind::Reduce | Kind::Temporal) && dim == "space" {
+            if spec.kind == Kind::Reduce && dim == "space" {
                 return Err(error(
                     Code::InvalidParam,
                     &format!("/inputs/{j}"),
@@ -654,6 +656,100 @@ impl Session {
             crs,
         })
     }
+}
+
+/// Methods of `core/resample@1`, and the words the catalog's `upsample.time` uses for them.
+pub(crate) const RESAMPLE_METHODS: &[&str] = &["linear", "ffill", "uniform", "constant"];
+
+impl Session {
+    /// `core/resample@1`: the same layer on a finer time axis. `method` says how the new steps are
+    /// filled and defaults to the catalog's `upsample.time` for the variable.
+    fn infer_resample(&self, node: &Node, input: &Spec) -> Result<Spec, Error> {
+        check_params(node, &["to", "method"])?;
+        if input.kind == Kind::Reduce {
+            return Err(error(
+                Code::InvalidParam,
+                "/inputs/0",
+                "an aggregate result cannot be resampled",
+                "resample before aggregating",
+            ));
+        }
+        let to = refine_target(node, input)?;
+        match optional_str(node, "method")? {
+            Some(m) if RESAMPLE_METHODS.contains(&m) => {}
+            Some(m) => {
+                return Err(error(
+                    Code::InvalidParam,
+                    "/params/method",
+                    format!("unknown method `{m}`"),
+                    format!("use one of: {}", RESAMPLE_METHODS.join(", ")),
+                ))
+            }
+            None => {
+                let known = input
+                    .variable
+                    .as_deref()
+                    .and_then(|a| self.catalog.get(a))
+                    .and_then(|v| v.upsample.time.as_deref());
+                if known.is_none() {
+                    return Err(error(
+                        Code::InvalidParam,
+                        "/params/method",
+                        "no `method` given and the catalog does not say how to fill this layer",
+                        format!("set `method: <{}>`", RESAMPLE_METHODS.join("|")),
+                    ));
+                }
+            }
+        }
+        Ok(Spec {
+            variable: input.variable.clone(),
+            units: input.units.clone(),
+            kind: Kind::Temporal,
+            freq: Some(to),
+            crs: input.crs.clone(),
+        })
+    }
+}
+
+/// The `to` of a resample: a frequency strictly finer than the input's. Returns it.
+fn refine_target(node: &Node, values: &Spec) -> Result<String, Error> {
+    let Some(to) = optional_str(node, "to")? else {
+        return Err(error(
+            Code::InvalidParam,
+            "/params/to",
+            "`core/resample@1` needs `to`, the period of the new time axis",
+            format!("set `to` to {}", FREQ_HELP),
+        ));
+    };
+    let Some(target) = Freq::parse(to) else {
+        return Err(error(
+            Code::InvalidParam,
+            "/params/to",
+            format!("`{to}` is not a frequency"),
+            format!("use {}", FREQ_HELP),
+        ));
+    };
+    let from = values
+        .freq
+        .as_deref()
+        .and_then(|f| Some((f, Freq::parse(f)?)));
+    let Some((from, from_freq)) = from else {
+        return Err(error(
+            Code::Misaligned,
+            "/inputs/0",
+            "the input has no frequency the engine understands, so it cannot be resampled",
+            "give the source a `freq` (e.g. `freq: 1D`)",
+        ));
+    };
+    if target.nominal_hours() >= from_freq.nominal_hours() {
+        return Err(error(
+            Code::Misaligned,
+            "/params/to",
+            format!("`{to}` is not finer than the input's frequency `{from}`"),
+            format!("resample to a shorter period than `{from}`; going the other way is `core/aggregate@1` with `dim: time`"),
+        ));
+    }
+    Ok(to.to_string())
 }
 
 /// The `to` of a time aggregate: a frequency strictly coarser than the input's. Returns it.

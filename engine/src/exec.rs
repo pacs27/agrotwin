@@ -183,11 +183,11 @@ pub fn execute(
     options: Options,
 ) -> Result<HashMap<String, Raster>, Error> {
     let specs = Session::builtin().add_graph(graph)?;
-    if let Some(n) = graph.nodes.iter().find(|n| is_time_aggregate(n)) {
+    if let Some(n) = graph.nodes.iter().find(|n| is_temporal(n)) {
         return Err(error(
             Code::BadInput,
             format!(
-                "`{}` aggregates over time, which a single raster does not have",
+                "`{}` changes the time axis, which a single raster does not have",
                 n.id
             ),
             "run the graph with `execute_series` and bind each input as a series",
@@ -333,8 +333,11 @@ pub fn execute(
     Ok(out)
 }
 
-fn is_time_aggregate(node: &Node) -> bool {
-    node.op == "core/aggregate@1" && node.params.get("dim").and_then(|v| v.as_str()) == Some("time")
+/// Time aggregates and resamples: the nodes that read one time axis and write another.
+fn is_temporal(node: &Node) -> bool {
+    node.op == "core/resample@1"
+        || node.op == "core/aggregate@1"
+            && node.params.get("dim").and_then(|v| v.as_str()) == Some("time")
 }
 
 /// Rasters over time: `steps[k]` is the grid at `times[k]` (seconds since the epoch, ascending).
@@ -405,8 +408,8 @@ pub fn execute_series(
     // Each time aggregate in dependency order becomes an input holding its result.
     let mut g = graph.clone();
     let mut series = inputs.clone();
-    while let Some(i) = (0..g.nodes.len())
-        .find(|&i| is_time_aggregate(&g.nodes[i]) && !has_time_aggregate_above(&g, i))
+    while let Some(i) =
+        (0..g.nodes.len()).find(|&i| is_temporal(&g.nodes[i]) && !has_temporal_above(&g, i))
     {
         let node = g.nodes[i].clone();
         let source = node.inputs[0].clone();
@@ -421,10 +424,7 @@ pub fn execute_series(
         if times.is_empty() {
             return Err(error(
                 Code::BadInput,
-                format!(
-                    "`{}` aggregates over time but its inputs have no times",
-                    node.id
-                ),
+                format!("`{}` works over time but its inputs have no times", node.id),
                 "bind the inputs as series with one raster per time",
             ));
         }
@@ -439,15 +439,22 @@ pub fn execute_series(
             .and_then(|v| v.as_str())
             .unwrap_or_default();
         let spec = &specs[&node.id];
-        let stat = node
-            .params
-            .get("stat")
-            .and_then(|v| v.as_str())
-            .or_else(|| {
-                let alias = specs.get(&source)?.variable.as_deref()?;
-                graph::catalog_stat(&crate::catalog::Catalog::builtin(), alias, "time")
-            });
-        let reduced = reduce_time(&times, &rasters, to, stat.unwrap_or("mean"))?;
+        let alias = specs.get(&source).and_then(|s| s.variable.as_deref());
+        let catalog = crate::catalog::Catalog::builtin();
+        let param = |name: &str| node.params.get(name).and_then(|v| v.as_str());
+        let reduced = if node.op == "core/resample@1" {
+            let method = param("method")
+                .or_else(|| {
+                    let v = catalog.get(alias?)?;
+                    v.upsample.time.as_deref()
+                })
+                .unwrap_or("ffill");
+            let from = specs[&source].freq.as_deref().unwrap_or_default();
+            resample_time(&times, &rasters, from, to, method)?
+        } else {
+            let stat = param("stat").or_else(|| graph::catalog_stat(&catalog, alias?, "time"));
+            reduce_time(&times, &rasters, to, stat.unwrap_or("mean"))?
+        };
         series.insert(node.id.clone(), reduced);
         let mut params = serde_json::Map::new();
         params.insert("units".into(), spec.units.clone().into());
@@ -492,7 +499,7 @@ pub fn execute_series(
 }
 
 /// Whether `g.nodes[i]` depends on another time aggregate.
-fn has_time_aggregate_above(g: &Graph, i: usize) -> bool {
+fn has_temporal_above(g: &Graph, i: usize) -> bool {
     let index: HashMap<&str, usize> = g
         .nodes
         .iter()
@@ -505,7 +512,7 @@ fn has_time_aggregate_above(g: &Graph, i: usize) -> bool {
         .map(|id| index[id.as_str()])
         .collect();
     while let Some(j) = stack.pop() {
-        if is_time_aggregate(&g.nodes[j]) {
+        if is_temporal(&g.nodes[j]) {
             return true;
         }
         stack.extend(g.nodes[j].inputs.iter().map(|id| index[id.as_str()]));
@@ -591,6 +598,58 @@ fn bind_steps(
         })
         .collect();
     Ok((times, steps))
+}
+
+/// Refines a time axis: each source step, which covers the period of `from` that starts at its
+/// time, becomes the steps of `to` inside that period. `linear` interpolates towards the next
+/// source step (the last one is held), `uniform` splits the value evenly, and `ffill`/`constant`
+/// repeat it. A NaN source step gives NaN.
+fn resample_time(
+    times: &[i64],
+    steps: &[Raster],
+    from: &str,
+    to: &str,
+    method: &str,
+) -> Result<Series, Error> {
+    let parse = |text: &str| {
+        Freq::parse(text).ok_or_else(|| {
+            error(
+                Code::BadInput,
+                format!("`{text}` is not a frequency"),
+                format!("use {FREQ_HELP}"),
+            )
+        })
+    };
+    let (from, to) = (parse(from)?, parse(to)?);
+    let (w, h) = (steps[0].width, steps[0].height);
+    let mut out_times = Vec::new();
+    let mut rasters = Vec::new();
+    for (k, &start) in times.iter().enumerate() {
+        let end = from.next(start);
+        let mut at = Vec::new();
+        let mut t = start;
+        while t < end {
+            at.push(t);
+            t = to.next(t);
+        }
+        let n = at.len() as f64;
+        for t in at {
+            let a = &steps[k].data;
+            let data = match (method, steps.get(k + 1)) {
+                ("linear", Some(next)) => {
+                    let wt = (t - start) as f64 / (times[k + 1] - start) as f64;
+                    (0..w * h)
+                        .map(|p| a[p] + (next.data[p] - a[p]) * wt)
+                        .collect()
+                }
+                ("uniform", _) => a.iter().map(|v| v / n).collect(),
+                _ => a.clone(),
+            };
+            out_times.push(t);
+            rasters.push(Raster::new(w, h, data)?);
+        }
+    }
+    Series::new(out_times, rasters)
 }
 
 /// Collapses a time axis into the periods of `to`, pixel by pixel. NaN steps are skipped; a pixel

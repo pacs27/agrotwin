@@ -117,6 +117,22 @@ impl Freq {
         }
     }
 
+    /// Start of the period after the one that starts at `t`.
+    pub fn next(self, t: i64) -> i64 {
+        let days = t.div_euclid(DAY);
+        match self {
+            Freq::Hours(n) => t + 3600 * n,
+            Freq::Days(n) => t + DAY * n,
+            Freq::Week => t + 7 * DAY,
+            Freq::Month => {
+                let (y, m, _) = civil_from_days(days);
+                let (y, m) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+                days_from_civil(y, m, 1) * DAY
+            }
+            Freq::Year => days_from_civil(civil_from_days(days).0 + 1, 1, 1) * DAY,
+        }
+    }
+
     /// Start of the period that contains `t`.
     pub fn floor(self, t: i64) -> i64 {
         let days = t.div_euclid(DAY);
@@ -170,6 +186,16 @@ mod tests {
             Freq::Hours(6).floor(t("2026-03-04T08:30")),
             t("2026-03-04T06:00")
         );
+    }
+
+    #[test]
+    fn next_period_starts() {
+        let t = |s| parse_time(s).unwrap();
+        assert_eq!(Freq::Hours(6).next(t("2026-03-01T18:00")), t("2026-03-02"));
+        assert_eq!(Freq::Week.next(t("2026-03-02")), t("2026-03-09"));
+        assert_eq!(Freq::Month.next(t("2026-12-01")), t("2027-01-01"));
+        assert_eq!(Freq::Month.next(t("2026-02-01")), t("2026-03-01"));
+        assert_eq!(Freq::Year.next(t("2026-01-01")), t("2027-01-01"));
     }
 
     #[test]

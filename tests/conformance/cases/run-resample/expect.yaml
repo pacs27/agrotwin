@@ -1,0 +1,30 @@
+run: true
+inputs:
+  ndvi:
+    width: 2
+    height: 1
+    times: ["2026-03-01", "2026-03-02"]
+    data: [0.2, 0.4, 0.6, 0.8]
+  rain:
+    width: 2
+    height: 1
+    times: ["2026-03-01", "2026-03-02"]
+    data: [8, 4, null, 12]
+tiles: [1, 256]
+tolerance: 1.0e-9
+outputs:
+  # linear (catalog default for ndvi): towards the next day, the last day is held
+  ndvi_6h:
+    times: ["2026-03-01", "2026-03-01T06:00:00Z", "2026-03-01T12:00:00Z", "2026-03-01T18:00:00Z", "2026-03-02", "2026-03-02T06:00:00Z", "2026-03-02T12:00:00Z", "2026-03-02T18:00:00Z"]
+    data: [0.2, 0.4, 0.3, 0.5, 0.4, 0.6, 0.5, 0.7, 0.6, 0.8, 0.6, 0.8, 0.6, 0.8, 0.6, 0.8]
+  ndvi_held:
+    times: ["2026-03-01", "2026-03-01T12:00:00Z", "2026-03-02", "2026-03-02T12:00:00Z"]
+    data: [0.2, 0.4, 0.2, 0.4, 0.6, 0.8, 0.6, 0.8]
+  # uniform (catalog default for rain): a daily total split over four steps
+  rain_6h:
+    times: ["2026-03-01", "2026-03-01T06:00:00Z", "2026-03-01T12:00:00Z", "2026-03-01T18:00:00Z", "2026-03-02", "2026-03-02T06:00:00Z", "2026-03-02T12:00:00Z", "2026-03-02T18:00:00Z"]
+    data: [2, 1, 2, 1, 2, 1, 2, 1, null, 3, null, 3, null, 3, null, 3]
+  # splitting and summing back gives the original totals
+  rain_back:
+    times: ["2026-03-01", "2026-03-02"]
+    data: [8, 4, null, 12]
