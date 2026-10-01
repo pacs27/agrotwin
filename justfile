@@ -19,10 +19,13 @@ lint:
     uvx --from actionlint-py actionlint
     if [ -f Cargo.toml ]; then cargo clippy --workspace --all-targets -- -D warnings; fi
 
+deny:
+    if [ -f Cargo.toml ]; then cargo deny check; fi
+
 test:
     if [ -f Cargo.toml ]; then cargo test --workspace; fi
 
 conformance:
     if [ -f tests/conformance/run.py ]; then uv run tests/conformance/run.py; fi
 
-check: fmt lint test conformance
+check: fmt lint deny test conformance

@@ -43,8 +43,8 @@ Status: `[ ]` pending · `[x]` done and checked.
 - **Check:** `just check` passes from clean (done locally; fails on a deliberately broken YAML); same in CI (verified on push).
 
 ### B2 · Rust workspace
-- [ ] Workspace `Cargo.toml` with `engine/` (empty lib with one test), strict `clippy` and `rustfmt`, `cargo-deny`.
-- **Check:** `cargo test`, `cargo clippy -- -D warnings`, `cargo deny check`.
+- [x] Workspace `Cargo.toml` with `engine/` (empty lib with one test), strict `clippy` and `rustfmt`, `cargo-deny`.
+- **Check:** `cargo test`, `cargo clippy -- -D warnings`, `cargo deny check` (all inside `just check`; clippy confirmed to fail on a deliberate lint).
 
 ### B3 · Empty Python binding
 - [ ] `bindings/python` with PyO3 + maturin: `import agrotwin; agrotwin.version()` calls the Rust engine. `uv` for the environment, `ruff` and `pytest`.

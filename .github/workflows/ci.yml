@@ -20,5 +20,6 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - name: Install just
         run: uv tool install rust-just
+      - uses: taiki-e/install-action@cargo-deny
       - name: Check
         run: just check

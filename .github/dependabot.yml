@@ -1,7 +1,11 @@
-# cargo and pip ecosystems are added when their manifests exist (plan steps B2 and B3).
+# The pip ecosystem is added when its manifest exists (plan step B3).
 version: 2
 updates:
   - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: cargo
     directory: /
     schedule:
       interval: weekly
