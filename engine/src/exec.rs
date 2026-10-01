@@ -17,7 +17,7 @@ use std::sync::Arc;
 use crate::expr::Expr;
 use crate::graph::{self, Session};
 use crate::ir::{Graph, Node};
-use crate::plugin::Registry;
+use crate::plugin::{Registry, Window};
 use crate::time::{Freq, FREQ_HELP};
 use crate::units::Unit;
 
@@ -873,13 +873,24 @@ impl Run<'_> {
                 let op = self.plugins.get(other).expect("checked");
                 let cols = self.inputs_of(node, region, cache)?;
                 let slices: Vec<&[f64]> = cols.iter().map(|c| c.as_slice()).collect();
-                let out = op.compute(&slices, &node.params, w, h).map_err(|e| {
-                    error(
-                        Code::PluginFailed,
-                        format!("`{}` (node `{}`) failed: {}", other, node.id, e.detail),
-                        e.fix,
+                let out = op
+                    .compute(
+                        &slices,
+                        &node.params,
+                        Window {
+                            x: region.x0,
+                            y: region.y0,
+                            width: w,
+                            height: h,
+                        },
                     )
-                })?;
+                    .map_err(|e| {
+                        error(
+                            Code::PluginFailed,
+                            format!("`{}` (node `{}`) failed: {}", other, node.id, e.detail),
+                            e.fix,
+                        )
+                    })?;
                 if out.len() != w * h {
                     return Err(error(
                         Code::PluginFailed,

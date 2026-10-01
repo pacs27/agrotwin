@@ -6,7 +6,7 @@ use std::sync::Arc;
 use agrotwin_engine::exec::{execute, Code as ExecCode, Options, Raster};
 use agrotwin_engine::graph::{Code, Error, Kind, Session, Spec};
 use agrotwin_engine::ir::{Graph, Node};
-use agrotwin_engine::plugin::{Manifest, Operator, Params, PluginError, Registry};
+use agrotwin_engine::plugin::{Manifest, Operator, Params, PluginError, Registry, Window};
 use serde_json::{json, Value};
 
 /// `acme/scale@1`: multiplies its one input by `factor` and says the result is in `units`.
@@ -60,8 +60,7 @@ impl Operator for Scale {
         &self,
         inputs: &[&[f64]],
         params: &Params,
-        _w: usize,
-        _h: usize,
+        _: Window,
     ) -> Result<Vec<f64>, PluginError> {
         if self.fail {
             return Err(PluginError::new(
@@ -226,14 +225,8 @@ impl Operator for BadSpec {
     fn infer(&self, _: &[&Spec], _: &Params) -> Result<Spec, Error> {
         Ok(self.1.clone())
     }
-    fn compute(
-        &self,
-        _: &[&[f64]],
-        _: &Params,
-        w: usize,
-        h: usize,
-    ) -> Result<Vec<f64>, PluginError> {
-        Ok(vec![0.0; w * h])
+    fn compute(&self, _: &[&[f64]], _: &Params, w: Window) -> Result<Vec<f64>, PluginError> {
+        Ok(vec![0.0; w.width * w.height])
     }
 }
 
@@ -270,4 +263,65 @@ fn plugin_specs_are_canonicalized_and_checked() {
         let e = add(bad).unwrap_err();
         assert!(e.detail.contains("acme/src@1") && !e.fix.is_empty(), "{e}");
     }
+}
+
+/// A source reads its own part of the data, so it must be told where the tile sits.
+struct Columns(Manifest);
+
+impl Operator for Columns {
+    fn manifest(&self) -> &Manifest {
+        &self.0
+    }
+    fn infer(&self, _: &[&Spec], _: &Params) -> Result<Spec, Error> {
+        Ok(Spec {
+            variable: None,
+            units: "mm".to_string(),
+            kind: Kind::Source,
+            freq: None,
+            crs: None,
+        })
+    }
+    fn compute(&self, _: &[&[f64]], _: &Params, w: Window) -> Result<Vec<f64>, PluginError> {
+        Ok((0..w.width * w.height)
+            .map(|i| (w.x + i % w.width + 10 * (w.y + i / w.width)) as f64)
+            .collect())
+    }
+}
+
+#[test]
+fn a_source_is_told_which_window_to_fill() {
+    let mut r = Registry::new();
+    let manifest = Manifest {
+        op: "acme/cells@1".to_string(),
+        inputs: (0, 0),
+        params: vec![],
+        requires: vec![],
+    };
+    r.register(Arc::new(Columns(manifest))).unwrap();
+    let graph = Graph {
+        ir: "agrotwin/1".to_string(),
+        catalog: None,
+        area: None,
+        period: None,
+        crop: None,
+        nodes: vec![
+            node("grid", "core/input@1", &[], json!({"units": "mm"})),
+            node("cells", "acme/cells@1", &[], json!({})),
+            node("sum", "core/add@1", &["grid", "cells"], json!({})),
+        ],
+    };
+    let inputs = HashMap::from([("grid".to_string(), Raster::filled(5, 4, 0.0))]);
+    let run = |tile| {
+        let opts = Options {
+            tile,
+            plugins: Arc::new(r.clone()),
+            ..Options::default()
+        };
+        execute(&graph, &inputs, &["sum"], opts).unwrap()["sum"]
+            .data
+            .clone()
+    };
+    let expect: Vec<f64> = (0..20).map(|i| (i % 5 + 10 * (i / 5)) as f64).collect();
+    assert_eq!(run(256), expect);
+    assert_eq!(run(2), expect);
 }

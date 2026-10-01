@@ -4,7 +4,7 @@
 //! the same `graph.add` checks and the same executor as a built-in one.
 //!
 //! This first slice covers pointwise ops and sources (connectors): `compute` maps the values of
-//! the inputs over one region of the grid to the values of the output over that region.
+//! the inputs over one window of the grid to the values of the output over that window.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -53,6 +53,15 @@ impl std::error::Error for PluginError {}
 
 pub type Params = Map<String, Value>;
 
+/// The part of the grid a `compute` call fills: its top-left pixel and its size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
 pub trait Operator: Send + Sync {
     fn manifest(&self) -> &Manifest;
 
@@ -61,14 +70,14 @@ pub trait Operator: Send + Sync {
     /// [`Registry::check_spec`]).
     fn infer(&self, inputs: &[&Spec], params: &Params) -> Result<Spec, Error>;
 
-    /// Values of the output over one region, row-major, `width * height` of them. Each input is
-    /// the same length. Nodata is `NaN`.
+    /// Values of the output over `window`, row-major, `window.width * window.height` of them.
+    /// Each input is the same length. Nodata is `NaN`. A source needs `window.x` and `window.y`
+    /// to know which part of its data to read.
     fn compute(
         &self,
         inputs: &[&[f64]],
         params: &Params,
-        width: usize,
-        height: usize,
+        window: Window,
     ) -> Result<Vec<f64>, PluginError>;
 }
 

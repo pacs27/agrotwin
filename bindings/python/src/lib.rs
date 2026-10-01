@@ -10,7 +10,7 @@ use std::sync::Arc;
 use agrotwin_engine::exec::{self, Raster};
 use agrotwin_engine::graph::{self, Code, Session, Spec};
 use agrotwin_engine::ir::Graph;
-use agrotwin_engine::plugin::{Manifest, Operator, Params, PluginError, Registry};
+use agrotwin_engine::plugin::{Manifest, Operator, Params, PluginError, Registry, Window};
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -162,8 +162,7 @@ impl Operator for PyOperator {
         &self,
         inputs: &[&[f64]],
         params: &Params,
-        width: usize,
-        height: usize,
+        window: Window,
     ) -> Result<Vec<f64>, PluginError> {
         Python::attach(|py| {
             let op = &self.manifest.op;
@@ -173,10 +172,19 @@ impl Operator for PyOperator {
             };
             let rows = PyList::new(py, inputs.iter().map(|i| i.to_vec())).map_err(failed)?;
             let params = from_json(py, &Value::Object(params.clone())).map_err(failed)?;
+            let win = PyDict::new(py);
+            for (key, v) in [
+                ("x", window.x),
+                ("y", window.y),
+                ("width", window.width),
+                ("height", window.height),
+            ] {
+                win.set_item(key, v).map_err(failed)?;
+            }
             let out = self
                 .compute
                 .bind(py)
-                .call1((rows, params, width, height))
+                .call1((rows, params, win))
                 .map_err(failed)?;
             out.extract::<Vec<f64>>().map_err(|e| {
                 PluginError::new(
@@ -203,7 +211,7 @@ impl Plugins {
     }
 
     /// Registers `op` (`namespace/name@version`). `infer(input_specs, params)` returns the output
-    /// spec as a dict; `compute(inputs, params, width, height)` returns the output values.
+    /// spec as a dict; `compute(inputs, params, window)` returns the output values over `window`, a dict with `x`, `y`, `width` and `height`.
     #[pyo3(signature = (op, infer, compute, inputs=(1, 1), params=Vec::new(), requires=Vec::new()))]
     fn register(
         &mut self,

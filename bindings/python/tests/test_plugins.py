@@ -33,7 +33,7 @@ def infer(inputs, params):
     }
 
 
-def compute(inputs, params, width, height):
+def compute(inputs, params, window):
     return [x * params["factor"] for x in inputs[0]]
 
 
@@ -90,7 +90,7 @@ def test_unknown_op_without_the_plugin():
 
 
 def test_compute_exception_becomes_plugin_failed_with_a_fix():
-    def boom(inputs, params, width, height):
+    def boom(inputs, params, window):
         raise agrotwin.PluginFailure("model file missing", "reinstall the plugin")
 
     with pytest.raises(agrotwin.AgrotwinError) as e:
@@ -101,7 +101,7 @@ def test_compute_exception_becomes_plugin_failed_with_a_fix():
 
 
 def test_any_other_exception_is_reported_with_its_type_and_a_fix():
-    def boom(inputs, params, width, height):
+    def boom(inputs, params, window):
         return 1 / 0
 
     with pytest.raises(agrotwin.AgrotwinError) as e:
@@ -111,7 +111,7 @@ def test_any_other_exception_is_reported_with_its_type_and_a_fix():
 
 
 def test_wrong_output_length_or_type_is_a_plugin_failure():
-    for bad in (lambda i, p, w, h: [1.0], lambda i, p, w, h: "nope"):
+    for bad in (lambda i, p, w: [1.0], lambda i, p, w: "nope"):
         with pytest.raises(agrotwin.AgrotwinError) as e:
             agrotwin.run(graph(), {"rain": (2, 1, [1.0, 2.0])}, plugins=plugins(compute=bad))
         assert e.value.code == "PluginFailed" and e.value.fix
@@ -141,3 +141,32 @@ def test_registering_checks_the_op_id():
     assert p.ids() == ["acme/scale@1"]
     with pytest.raises(agrotwin.AgrotwinError):
         p.register("acme/scale@1", infer, compute)
+
+
+def test_a_source_is_told_which_window_to_fill():
+    seen = []
+
+    def source(inputs, params, window):
+        seen.append((window["x"], window["y"], window["width"], window["height"]))
+        # Pixel value = its column in the whole grid, so tiles must agree.
+        return [
+            float(window["x"] + i % window["width"])
+            for i in range(window["width"] * window["height"])
+        ]
+
+    def infer_source(inputs, params):
+        return {"units": "mm", "kind": "source"}
+
+    p = agrotwin.Plugins()
+    p.register("acme/cols@1", infer_source, source, inputs=(0, 0))
+    g = {
+        "ir": "agrotwin/1",
+        "nodes": [
+            {"id": "grid", "op": "core/input@1", "params": {"units": "mm"}},
+            {"id": "cols", "op": "acme/cols@1"},
+            {"id": "sum", "op": "core/add@1", "inputs": ["grid", "cols"]},
+        ],
+    }
+    out = agrotwin.run(g, {"grid": (4, 3, [0.0] * 12)}, want=["sum"], plugins=p, tile=2)
+    assert out["sum"][2] == [0.0, 1.0, 2.0, 3.0] * 3
+    assert (2, 0, 2, 2) in seen
