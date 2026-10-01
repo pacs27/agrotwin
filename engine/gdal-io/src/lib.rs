@@ -218,6 +218,140 @@ pub fn write_geotiff(path: impl AsRef<Path>, image: &Image) -> Result<(), Error>
     Ok(())
 }
 
+/// Writes a Cloud Optimized GeoTIFF (tiled, with overviews, DEFLATE) through GDAL's `COG`
+/// driver, which can only copy: the image goes to a GeoTIFF in memory first.
+pub fn write_cog(path: impl AsRef<Path>, image: &Image) -> Result<(), Error> {
+    let path = path.as_ref();
+    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp = format!("/vsimem/agrotwin-cog-{}-{n}.tif", std::process::id());
+    write_geotiff(&temp, image)?;
+    let result = copy_as_cog(Path::new(&temp), path);
+    if let Ok(t) = CString::new(temp) {
+        // SAFETY: `t` is a valid NUL-terminated path; unlinking a missing file is harmless.
+        unsafe { sys::VSIUnlink(t.as_ptr()) };
+    }
+    result
+}
+
+fn copy_as_cog(from: &Path, to: &Path) -> Result<(), Error> {
+    init();
+    let (src_path, dst_path) = (c_path(from)?, c_path(to)?);
+    // SAFETY: strings are valid for the calls; the option list is built and destroyed here, and
+    // the source dataset is closed by its guard. `GDALCreateCopy` returns a new handle.
+    unsafe {
+        sys::CPLErrorReset();
+        let driver = sys::GDALGetDriverByName(c"COG".as_ptr());
+        if driver.is_null() {
+            return Err(Error {
+                detail: "GDAL has no COG driver".to_string(),
+                fix: "use GDAL 3.1 or newer".to_string(),
+            });
+        }
+        let src = sys::GDALOpen(src_path.as_ptr(), sys::GDALAccess::GA_ReadOnly);
+        if src.is_null() {
+            return Err(fail("cannot reopen", from));
+        }
+        let src = Dataset(src);
+        let mut options = ptr::null_mut();
+        for option in [c"COMPRESS=DEFLATE", c"OVERVIEWS=AUTO"] {
+            options = sys::CSLAddString(options, option.as_ptr());
+        }
+        let out = sys::GDALCreateCopy(
+            driver,
+            dst_path.as_ptr(),
+            src.0,
+            0,
+            options,
+            None,
+            ptr::null_mut(),
+        );
+        sys::CSLDestroy(options);
+        if out.is_null() {
+            return Err(fail("cannot write COG", to));
+        }
+        drop(Dataset(out));
+    }
+    Ok(())
+}
+
+/// Whether GDAL reads the file as a Cloud Optimized GeoTIFF (`LAYOUT=COG`).
+pub fn is_cog(path: impl AsRef<Path>) -> Result<bool, Error> {
+    let path = path.as_ref();
+    init();
+    let c = c_path(path)?;
+    // SAFETY: `c` is valid for the call; the metadata string is owned by the dataset and read
+    // before the guard closes it.
+    unsafe {
+        sys::CPLErrorReset();
+        let handle = sys::GDALOpen(c.as_ptr(), sys::GDALAccess::GA_ReadOnly);
+        if handle.is_null() {
+            return Err(fail("cannot read", path));
+        }
+        let ds = Dataset(handle);
+        let item = sys::GDALGetMetadataItem(ds.0, c"LAYOUT".as_ptr(), c"IMAGE_STRUCTURE".as_ptr());
+        Ok(!item.is_null() && CStr::from_ptr(item).to_bytes() == b"COG")
+    }
+}
+
+/// Reprojects `points` (x, y in the CRS `from`, WKT or `EPSG:n`) to WGS 84 as `[lon, lat]`, in
+/// place. The maths is PROJ's, through GDAL.
+pub fn to_wgs84(from: &str, points: &mut [[f64; 2]]) -> Result<(), Error> {
+    init();
+    let bad = |detail: String| Error {
+        detail,
+        fix: "give the raster a CRS GDAL understands, e.g. `EPSG:32630`".to_string(),
+    };
+    let from_c = CString::new(from).map_err(|_| bad("the CRS contains a NUL byte".to_string()))?;
+    // SAFETY: handles are created, used and destroyed in this block; coordinate arrays have
+    // `points.len()` entries each.
+    unsafe {
+        let source = sys::OSRNewSpatialReference(ptr::null());
+        let target = sys::OSRNewSpatialReference(ptr::null());
+        let free = |a, b, t: sys::OGRCoordinateTransformationH| {
+            if !t.is_null() {
+                sys::OCTDestroyCoordinateTransformation(t);
+            }
+            sys::OSRDestroySpatialReference(a);
+            sys::OSRDestroySpatialReference(b);
+        };
+        let ok = sys::OSRSetFromUserInput(source, from_c.as_ptr()) == sys::OGRErr::OGRERR_NONE
+            && sys::OSRSetFromUserInput(target, c"EPSG:4326".as_ptr()) == sys::OGRErr::OGRERR_NONE;
+        if !ok {
+            free(source, target, ptr::null_mut());
+            return Err(bad(format!("GDAL cannot read the CRS `{from}`")));
+        }
+        for srs in [source, target] {
+            sys::OSRSetAxisMappingStrategy(
+                srs,
+                sys::OSRAxisMappingStrategy::OAMS_TRADITIONAL_GIS_ORDER,
+            );
+        }
+        let transform = sys::OCTNewCoordinateTransformation(source, target);
+        if transform.is_null() {
+            free(source, target, transform);
+            return Err(bad(format!("no transformation from `{from}` to WGS 84")));
+        }
+        let mut xs: Vec<f64> = points.iter().map(|p| p[0]).collect();
+        let mut ys: Vec<f64> = points.iter().map(|p| p[1]).collect();
+        let done = sys::OCTTransform(
+            transform,
+            points.len() as c_int,
+            xs.as_mut_ptr(),
+            ys.as_mut_ptr(),
+            ptr::null_mut(),
+        );
+        free(source, target, transform);
+        if done == 0 {
+            return Err(bad(format!("could not reproject from `{from}` to WGS 84")));
+        }
+        for (p, (x, y)) in points.iter_mut().zip(xs.into_iter().zip(ys)) {
+            *p = [x, y];
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,6 +378,32 @@ mod tests {
         assert_eq!(back.data[3..], image().data[3..]);
         assert_eq!(back.geo_transform, image().geo_transform);
         assert!(back.projection_wkt.contains("32630"));
+    }
+
+    #[test]
+    fn a_cog_is_a_geotiff_with_the_cog_layout() {
+        let path = "/vsimem/round-trip-cog.tif";
+        write_cog(path, &image()).unwrap();
+        assert!(is_cog(path).unwrap());
+        let back = read(path).unwrap();
+        assert_eq!((back.width, back.height), (3, 2));
+        assert_eq!(back.data[3..], image().data[3..]);
+        assert!(back.data[2].is_nan());
+        assert_eq!(back.geo_transform, image().geo_transform);
+        write_geotiff("/vsimem/plain.tif", &image()).unwrap();
+        assert!(!is_cog("/vsimem/plain.tif").unwrap());
+    }
+
+    #[test]
+    fn points_are_reprojected_to_lon_lat() {
+        // The central meridian of UTM 30N is 3 degrees west.
+        let mut p = [[500_000.0, 0.0]];
+        to_wgs84("EPSG:32630", &mut p).unwrap();
+        assert!(
+            (p[0][0] + 3.0).abs() < 1e-9 && p[0][1].abs() < 1e-9,
+            "{p:?}"
+        );
+        assert!(to_wgs84("not a crs", &mut p).is_err());
     }
 
     #[test]

@@ -134,7 +134,7 @@ Ground rules for the whole block:
 - **Check:** every conformance case passes through the binding; a test asserts the binding contains no validation or unit logic of its own (it only forwards).
 
 ### D10 · Sinks
-- [ ] `geojson` and `cog` sinks.
+- [x] `engine/src/sink.rs`: `cog` (GDAL's COG driver through `agrotwin-gdal`, DEFLATE + overviews) and `geojson` (one `Point` per cell with data at its centre, reprojected to WGS 84 through GDAL/PROJ as RFC 7946 needs; per-zone results as features with a `zone` label and no geometry). The extension of the path picks the sink; a missing georef or an unknown extension is a `BadInput` with a `fix`. Python: `agrotwin.write`, `Layer.save(path, inputs, georef)`; the binding builds with GDAL by default (`--no-default-features` for a wheel without it).
 - **Check:** round-trip tests (write, read back with GDAL/geojson parsers, compare to the input layer).
 
 ### D11 · Case 11.1 end to end

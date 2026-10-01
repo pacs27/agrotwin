@@ -453,11 +453,59 @@ fn read_file<'py>(py: Python<'py>, path: &str, units: &str) -> PyResult<Bound<'p
     out.set_item("width", layer.raster.width)?;
     out.set_item("height", layer.raster.height)?;
     out.set_item("data", layer.raster.data)?;
+    if let Some(g) = &layer.georef {
+        out.set_item("geo_transform", g.geo_transform.to_vec())?;
+        out.set_item("projection", &g.projection_wkt)?;
+    }
     out.set_item(
         "spec",
         from_json(py, &serde_json::to_value(layer.spec).unwrap_or(Value::Null))?,
     )?;
     Ok(out)
+}
+
+/// Writes a raster where the extension says (`.tif` COG, `.geojson` points). `georef` is
+/// `{"geo_transform": [6 floats], "projection": "EPSG:32630"}`, as `read_file` returns it.
+#[pyfunction]
+#[pyo3(signature = (path, raster, georef=None, property="value"))]
+fn write(
+    py: Python<'_>,
+    path: &str,
+    raster: (usize, usize, Vec<f64>),
+    georef: Option<&Bound<'_, PyDict>>,
+    property: &str,
+) -> PyResult<()> {
+    let raster = Raster::new(raster.0, raster.1, raster.2).map_err(|e| exec_error(py, &e))?;
+    let georef = match georef {
+        None => None,
+        Some(g) => {
+            let missing = |key: &str| {
+                exec_error(
+                    py,
+                    &exec::Error {
+                        code: exec::Code::BadInput,
+                        detail: format!("georef has no `{key}`"),
+                        fix: "pass the georef as `read_file` returns it".into(),
+                    },
+                )
+            };
+            let gt: Vec<f64> = g
+                .get_item("geo_transform")?
+                .ok_or_else(|| missing("geo_transform"))?
+                .extract()?;
+            let projection: String = g
+                .get_item("projection")?
+                .ok_or_else(|| missing("projection"))?
+                .extract()?;
+            let geo_transform: [f64; 6] = gt.try_into().map_err(|_| missing("geo_transform"))?;
+            Some(connector::Georef {
+                geo_transform,
+                projection_wkt: projection,
+            })
+        }
+    };
+    agrotwin_engine::sink::write(path, &raster, georef.as_ref(), property)
+        .map_err(|e| exec_error(py, &e))
 }
 
 #[pymodule]
@@ -467,6 +515,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(read_file, m)?)?;
     m.add_function(wrap_pyfunction!(validate, m)?)?;
+    m.add_function(wrap_pyfunction!(write, m)?)?;
     m.add_function(wrap_pyfunction!(normalized, m)?)?;
     m.add_function(wrap_pyfunction!(plan, m)?)?;
     m.add_function(wrap_pyfunction!(explain, m)?)?;

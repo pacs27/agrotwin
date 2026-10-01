@@ -10,6 +10,7 @@ pub mod plan;
 pub mod plugin;
 #[cfg(feature = "gdal")]
 pub mod raster_io;
+pub mod sink;
 pub mod time;
 pub mod units;
 

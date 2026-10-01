@@ -12,6 +12,12 @@ publish = false
 name = "_native"
 crate-type = ["cdylib"]
 
+[features]
+# GeoTIFF and COG files, and reprojection, through GDAL. A wheel without GDAL builds with
+# `--no-default-features`: those calls then fail with a `fix`.
+default = ["gdal"]
+gdal = ["agrotwin-engine/gdal"]
+
 [dependencies]
 agrotwin-engine = { path = "../../engine", version = "0.0.0" }
 pyo3 = "0.29"

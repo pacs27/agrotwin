@@ -16,6 +16,7 @@ from ._native import (
     run,
     validate,
     version,
+    write,
 )
 from .twin import Layer, Twin
 
@@ -33,4 +34,5 @@ __all__ = [
     "run",
     "validate",
     "version",
+    "write",
 ]

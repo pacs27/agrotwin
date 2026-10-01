@@ -133,3 +133,24 @@ def test_no_rule_lives_in_the_binding():
     assert not re.search(forbidden, code, flags=re.IGNORECASE), re.findall(
         forbidden, code, flags=re.IGNORECASE
     )
+
+
+def test_a_layer_is_saved_where_the_extension_says(tmp_path):
+    tw = Twin()
+    ndvi = tw.input("ndvi", "1")
+    kc = (1.44 * ndvi - 0.1).named("kc")
+    georef = {"geo_transform": [-4.0, 0.5, 0.0, 38.0, 0.0, -0.5], "projection": "EPSG:4326"}
+    out = tmp_path / "kc.geojson"
+    kc.save(str(out), {"ndvi": [[0.5, 1.0]]}, georef)
+    import json
+
+    features = json.loads(out.read_text())["features"]
+    assert [f["properties"]["kc"] for f in features] == pytest.approx([0.62, 1.34])
+    cog = tmp_path / "kc.tif"
+    kc.save(str(cog), {"ndvi": [[0.5, 1.0]]}, georef)
+    back = agrotwin.read_file(str(cog), "1")
+    assert back["data"] == pytest.approx([0.62, 1.34])
+    assert back["geo_transform"] == georef["geo_transform"]
+    with pytest.raises(agrotwin.AgrotwinError) as e:
+        kc.save(str(tmp_path / "kc.shp"), {"ndvi": [[0.5, 1.0]]}, georef)
+    assert ".geojson" in e.value.fix[0]

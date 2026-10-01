@@ -16,6 +16,8 @@ dev = ["pytest>=8", "ruff>=0.8"]
 features = ["pyo3/extension-module"]
 python-source = "python"
 module-name = "agrotwin._native"
+# The extension links the system GDAL; bundling it into a wheel is a packaging step for later.
+auditwheel = "skip"
 
 [tool.ruff]
 line-length = 100

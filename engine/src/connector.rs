@@ -35,7 +35,7 @@ fn bad(detail: String, fix: &str) -> Error {
 
 /// `EPSG:n` out of a projection string: either it already is one, or the last `AUTHORITY` of a
 /// WKT1 string (the one of the whole CRS). `None` when the file says nothing usable.
-fn epsg(projection: &str) -> Option<String> {
+pub(crate) fn epsg(projection: &str) -> Option<String> {
     let p = projection.trim();
     if let Ok(crs) = crate::graph::crs_canonical(p) {
         return Some(crs);

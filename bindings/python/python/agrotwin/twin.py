@@ -170,6 +170,14 @@ class Layer:
         """Runs the graph up to this layer: `(width, height, values)`."""
         return self.twin.run(self, inputs=inputs, tile=tile)[self.id]
 
+    def save(self, path: str, inputs=None, georef: dict | None = None, property: str | None = None):
+        """Runs the graph and writes this layer; the format comes from the extension of `path`.
+
+        `georef` is the `geo_transform`/`projection` of a raster read with `agrotwin.read_file`.
+        """
+        raster = self.load(inputs)
+        _native.write(path, raster, georef, property or self.id)
+
     def named(self, name: str) -> Layer:
         """The same layer under a name you choose (a rename: no node is added)."""
         node = self.twin._nodes.pop(self.id)
