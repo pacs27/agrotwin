@@ -74,6 +74,65 @@ Builds on what the README already covers (JSON-LD catalog, CF/SDM/UCUM/EPPO mapp
 
 ---
 
+## Block D · Roadmap phase 1 (minimal engine + Python SDK)
+
+Goal and "done when" come from [ROADMAP.md](ROADMAP.md) phase 1: **case 11.1 works from Python and its IR passes the conformance suite.** Every step is small, ends with `just check` green, and adds its own tests (and conformance cases when it changes observable behavior). Heavy kernels start as Python plugins; nothing is moved to Rust before it is needed (invariant 8).
+
+Ground rules for the whole block:
+- No network, API keys or real farm data in any test. `sentinel2` and `aemet` are exercised against small recorded fixtures under `tests/`.
+- Semantics live in the engine only. If a binding needs a rule, the rule goes to the engine and gets a conformance case.
+- Error codes and `where` pointers stay identical to the Python reference validator (`ir/validate.py`) until the Rust engine replaces it; then the reference is retired.
+
+### D1 · Catalog in the engine
+- [ ] `engine/` loads `catalog/variables.yaml` (embedded at build time) and exposes lookup by id and alias.
+- **Check:** Rust tests; the alias → id table equals `catalog/context.jsonld` (so Rust and `build.py` cannot drift).
+
+### D2 · IR in Rust
+- [ ] Rust types for the IR generated from `ir/twin.proto`, plus YAML/JSON loading and the structural checks of `ir/validate.py` (schema, unique ids, dangling inputs, cycles) with the same codes and `where`.
+- [ ] The conformance runner can target an implementation (`--impl python|rust`).
+- **Check:** all 10 conformance cases pass with `--impl rust`, identical to the Python reference; `just check` runs both.
+
+### D3 · Units
+- [ ] UCUM subset in the engine (the units used by the catalog): parse, compatibility, conversion. Incompatible conversions return an error with a `fix`.
+- **Check:** unit tests for every catalog unit; a table-driven test of valid and rejected conversions (`mm` ↔ `m3/ha`, `kg/ha` ↔ `t/ha`, `K` ↔ `Cel`; `mm` → `K` rejected).
+
+### D4 · `graph.add` and spec inference
+- [ ] `Graph.add(node)` returns `Added{ref, spec}` or an `Error` with `fix`, before any data is read. Inference for `core` ops first (const, add, mul, convert).
+- [ ] Conformance gains `add` cases: expected spec for good graphs, expected error (code, where, fix present) for bad ones (unit mismatch, unknown variable, unknown op).
+- **Check:** new cases pass in Rust; the client still cannot write a `spec` (existing case stays green).
+
+### D5 · `explain` and `plan`
+- [ ] `explain(node)` renders the dependency tree with specs; `plan(graph)` returns steps and an estimate (no execution).
+- **Check:** golden-file tests on the case 11.1 graph; `plan` of a graph with a cycle or dangling input is rejected with the same errors.
+
+### D6 · Local executor and tiles
+- [ ] Execute `core` arithmetic over small rasters in tiles, on the local executor. Rasters are read with GDAL bindings (we do not rewrite GDAL).
+- [ ] Conformance gains `run` cases: synthetic inputs and expected output within a tolerance.
+- **Check:** a graph of 3 ops over a 4×4 and a 1000×1000 synthetic raster gives the expected values; tile size does not change the result (property test).
+
+### D7 · Core operations
+- [ ] `core/expr` (formula parser), `where`, `clip`, `by`, and alignment (resample, point → grid broadcast, temporal interpolation) following the catalog rules (`upsample`, `cell_methods`).
+- **Check:** one conformance `run` case per operation, including a rejected-formula case with a `fix`.
+
+### D8 · In-process Python plugins and connectors
+- [ ] Python plugin runtime (in-process) honoring the common plugin contract; `file` connector (GeoTIFF/GeoJSON/CSV); `sentinel2` and `aemet` against recorded fixtures.
+- **Check:** each connector returns a layer with the right spec from fixtures; a plugin that fails produces an error with a `fix`.
+
+### D9 · Python binding
+- [ ] `bindings/python`: `GemeloDigital`, lazy `Layer` with operators, `@layerfn`. It builds IR and calls the engine; it does not reimplement any rule.
+- [ ] The conformance runner gets `--impl python-binding`.
+- **Check:** every conformance case passes through the binding; a test asserts the binding contains no validation or unit logic of its own (it only forwards).
+
+### D10 · Sinks
+- [ ] `geojson` and `cog` sinks.
+- **Check:** round-trip tests (write, read back with GDAL/geojson parsers, compare to the input layer).
+
+### D11 · Case 11.1 end to end
+- [ ] Case 11.1 (water balance) runs from Python on fixtures, and its IR (`ir/examples/water_balance.twin.yaml`) passes the whole conformance suite in Rust and through the binding. Plugin op names that were provisional are fixed here.
+- **Check:** this is the phase 1 "done when" in the ROADMAP; CI green on Linux and macOS. Update README §9.4 / ROADMAP only for names that changed.
+
+---
+
 ## Decisions after phase 0
 
 - **License: Apache-2.0**, confirmed by the owner (patent grant; compatible with CF/STAC/HF). `LICENSE` is the official unedited text.
