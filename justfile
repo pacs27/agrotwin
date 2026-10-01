@@ -37,6 +37,7 @@ deny:
 test:
     if [ -f Cargo.toml ]; then cargo test --workspace; fi
     uv run --project bindings/python pytest -q bindings/python
+    uv run --with pytest --with pyyaml --with jsonschema pytest -q catalog
 
 conformance:
     if [ -f tests/conformance/run.py ]; then uv run tests/conformance/run.py; fi

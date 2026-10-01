@@ -25,9 +25,9 @@ PREFIXES = {
 }
 
 
-def load() -> dict:
-    catalog = yaml.safe_load((HERE / "variables.yaml").read_text())
-    schema = json.loads((HERE / "variables.schema.json").read_text())
+def load(here: Path = HERE) -> dict:
+    catalog = yaml.safe_load((here / "variables.yaml").read_text())
+    schema = json.loads((here / "variables.schema.json").read_text())
     jsonschema.validate(catalog, schema)
     return catalog
 
@@ -53,17 +53,17 @@ def verify_cf(catalog: dict) -> list[str]:
     return errors
 
 
-def main() -> int:
-    catalog = load()
-    out = HERE / "context.jsonld"
+def main(argv: list[str], here: Path = HERE) -> int:
+    catalog = load(here)
+    out = here / "context.jsonld"
     text = context(catalog)
-    if "--check" in sys.argv:
+    if "--check" in argv:
         if not out.exists() or out.read_text() != text:
             print("catalog/context.jsonld is stale: run `just catalog`", file=sys.stderr)
             return 1
     else:
         out.write_text(text)
-    if "--verify" in sys.argv:
+    if "--verify" in argv:
         errors = verify_cf(catalog)
         for e in errors:
             print(e, file=sys.stderr)
@@ -74,4 +74,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
