@@ -7,8 +7,8 @@ crop: olive
 
 nodes:
   - { id: ndvi, op: agrotwin/sentinel2@1, params: { variable: ndvi, scene: S2_20260915, cloud_max: 20 } }
-  - { id: et0, op: agrotwin/aemet@1, params: { variable: et0, station: "5402", date: 2026-09-15 } }
-  - { id: rain, op: agrotwin/aemet@1, params: { variable: rain, station: "5402", date: 2026-09-15 } }
+  - { id: et0, op: agrotwin/aemet@1, params: { variable: et0, station: "5402", date: "2026-09-15" } }
+  - { id: rain, op: agrotwin/aemet@1, params: { variable: rain, station: "5402", date: "2026-09-15" } }
   - { id: soil_taw, op: file/read@1, params: { uri: "file://mapa_suelo.tif", variable: taw } }
   - id: irrigation
     op: file/table@1
