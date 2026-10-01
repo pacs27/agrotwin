@@ -7,6 +7,8 @@ pub mod expr;
 pub mod graph;
 pub mod ir;
 pub mod model;
+#[cfg(feature = "onnx")]
+pub mod onnx;
 pub mod plan;
 pub mod plugin;
 #[cfg(feature = "gdal")]

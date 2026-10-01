@@ -1,0 +1,19 @@
+# A tiny linear model (om = 2 ndvi + 0.5 et0 + soil_moisture + 0.1) to test the ONNX operator.
+id: test/om-linear
+properties:
+  mlm:name: om-linear
+  mlm:architecture: linear
+  mlm:tasks: [regression]
+  mlm:framework: onnxruntime
+  mlm:input:
+    - name: x
+      variables: [ndvi, et0, soil_moisture]
+      input: { shape: [-1, 3], dim_order: [batch, channel], data_type: float32 }
+  mlm:output:
+    - name: y
+      variables: [om]
+      result: { shape: [-1, 1], dim_order: [batch, channel], data_type: float32 }
+  agrotwin:res: 10 m
+  agrotwin:valid_for:
+    res_range: [5 m, 30 m]
+  license: CC0-1.0

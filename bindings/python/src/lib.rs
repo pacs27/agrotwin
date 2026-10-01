@@ -298,6 +298,35 @@ impl Plugins {
             .map_err(|e| Python::attach(|py| engine_error(py, &e)))
     }
 
+    /// Registers an ONNX model from its card (`twin-model.yaml` text) and its weights file.
+    /// Returns the op id, e.g. `model/om_grove@1`; its inputs are the card's variables in order.
+    fn register_model(&mut self, py: Python<'_>, card: &str, weights: &str) -> PyResult<String> {
+        #[cfg(feature = "onnx")]
+        {
+            let catalog = catalog::Catalog::builtin();
+            let card = model::ModelCard::parse(card, &catalog).map_err(|e| engine_error(py, &e))?;
+            let op = agrotwin_engine::onnx::OnnxModel::load(
+                card,
+                std::path::Path::new(weights),
+                &catalog,
+            )
+            .map_err(|e| engine_error(py, &e))?;
+            let id = op.manifest().op.clone();
+            self.registry
+                .register(op)
+                .map_err(|e| engine_error(py, &e))?;
+            Ok(id)
+        }
+        #[cfg(not(feature = "onnx"))]
+        {
+            let _ = (card, weights);
+            let _ = py;
+            Err(AgrotwinError::new_err(
+                "this build has no ONNX support; reinstall agrotwin with the `onnx` feature",
+            ))
+        }
+    }
+
     /// Registered op ids, sorted.
     fn ids(&self) -> Vec<String> {
         self.registry.ids().into_iter().map(String::from).collect()

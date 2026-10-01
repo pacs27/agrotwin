@@ -29,3 +29,25 @@ def test_case(case):
         assert e.value.code == expect["error"]["code"]
         assert e.value.where == expect["error"]["where"]
         assert e.value.fix
+
+
+FIXTURES = ROOT.parents[1] / "fixtures" / "models"
+
+
+def test_an_onnx_model_is_a_function_of_layers():
+    tw = agrotwin.Twin()
+    model = tw.model(FIXTURES / "om-linear.twin-model.yaml", FIXTURES / "om-linear.onnx")
+    kw = {"resolution": "10m"}
+    ndvi = tw.input("ndvi", "1", variable="ndvi", **kw)
+    et0 = tw.input("et0", "mm/d", variable="et0", **kw)
+    sm = tw.input("sm", "m3/m3", variable="soil_moisture", **kw)
+    om = model(ndvi, et0, sm, name="om")
+    assert om.spec["units"] == "%" and om.spec["variable"] == "om"
+    width, height, values = om.load(
+        {"ndvi": (2, 1, [0.5, float("nan")]), "et0": (2, 1, [4.0, 2.0]), "sm": (2, 1, [0.25, 0.3])}
+    )
+    assert (width, height) == (2, 1)
+    assert values[0] == pytest.approx(3.35, abs=1e-5) and values[1] != values[1]
+    with pytest.raises(agrotwin.AgrotwinError) as e:
+        model(et0, ndvi, sm)
+    assert e.value.code == "UnknownVariable" and e.value.fix

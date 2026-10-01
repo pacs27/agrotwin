@@ -550,7 +550,7 @@ fn focal_radius(node: &Node) -> Option<usize> {
 /// `freq`/`crs`/`resolution` shared by all inputs, or `Misaligned` at the first input that disagrees.
 type Shared = (Option<String>, Option<String>, Option<String>);
 
-fn unify_inputs(inputs: &[&Spec]) -> Result<Shared, Error> {
+pub(crate) fn unify_inputs(inputs: &[&Spec]) -> Result<Shared, Error> {
     let (mut freq, mut crs, mut resolution): Shared = (None, None, None);
     for (j, spec) in inputs.iter().enumerate() {
         for (what, have, want) in [

@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 from . import _native
@@ -68,6 +69,18 @@ class Twin:
     def op(self, op: str, *inputs: Layer, name: str | None = None, **params) -> Layer:
         """Any op by its id, core or plugin: `tw.op("agrotwin/aemet@1", station="5402", ...)`."""
         return self._new(op, inputs, name, **params)
+
+    def model(self, card: str | Path, weights: str | Path):
+        """An ONNX model as a function of layers: `om = tw.model("card.yaml", "w.onnx")(ndvi, et0, sm)`.
+
+        `card` is a `twin-model.yaml` path or its text. The engine checks the layers against the
+        card (variables, order, units, resolution) when the call builds the graph.
+        """
+        text = card.read_text() if isinstance(card, Path) else str(card)
+        if "\n" not in text and Path(text).is_file():
+            text = Path(text).read_text()
+        op = self.plugins.register_model(text, str(weights))
+        return lambda *layers, name=None: self.op(op, *layers, name=name)
 
     def layerfn(
         self,

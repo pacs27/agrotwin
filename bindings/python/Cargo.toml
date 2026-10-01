@@ -15,8 +15,10 @@ crate-type = ["cdylib"]
 [features]
 # GeoTIFF and COG files, and reprojection, through GDAL. A wheel without GDAL builds with
 # `--no-default-features`: those calls then fail with a `fix`.
-default = ["gdal"]
+default = ["gdal", "onnx"]
 gdal = ["agrotwin-engine/gdal"]
+# ONNX models as ops (`Plugins.register_model`), through ONNX Runtime.
+onnx = ["agrotwin-engine/onnx"]
 
 [dependencies]
 agrotwin-engine = { path = "../../engine", version = "0.0.0" }

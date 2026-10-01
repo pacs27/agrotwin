@@ -1,0 +1,167 @@
+#![cfg(feature = "onnx")]
+//! An ONNX model as a graph op: checked at `graph.add` against its card, run by the executor.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use agrotwin_engine::catalog::Catalog;
+use agrotwin_engine::exec::{execute, Options, Raster};
+use agrotwin_engine::graph::{Code, Error, Session};
+use agrotwin_engine::ir::{Graph, Node};
+use agrotwin_engine::model::ModelCard;
+use agrotwin_engine::onnx::OnnxModel;
+use agrotwin_engine::plugin::Registry;
+use serde_json::{json, Value};
+
+const OP: &str = "model/om_linear@1";
+
+fn registry() -> Arc<Registry> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/models");
+    let catalog = Catalog::builtin();
+    let card = std::fs::read_to_string(dir.join("om-linear.twin-model.yaml")).unwrap();
+    let card = ModelCard::parse(&card, &catalog).unwrap();
+    let model = OnnxModel::load(card, &dir.join("om-linear.onnx"), &catalog).unwrap();
+    let mut r = Registry::new();
+    r.register(model).unwrap();
+    Arc::new(r)
+}
+
+fn node(id: &str, op: &str, inputs: &[&str], params: Value) -> Node {
+    Node {
+        id: id.to_string(),
+        op: op.to_string(),
+        inputs: inputs.iter().map(|s| s.to_string()).collect(),
+        params: params.as_object().cloned().unwrap_or_default(),
+    }
+}
+
+fn layer(id: &str, variable: &str, units: &str, resolution: &str) -> Node {
+    node(
+        id,
+        "core/input@1",
+        &[],
+        json!({"variable": variable, "units": units, "resolution": resolution}),
+    )
+}
+
+fn graph(nodes: Vec<Node>) -> Graph {
+    Graph {
+        ir: "agrotwin/1".to_string(),
+        catalog: None,
+        area: None,
+        period: None,
+        crop: None,
+        nodes,
+    }
+}
+
+fn add(nodes: &[Node]) -> Result<agrotwin_engine::graph::Added, Error> {
+    let mut s = Session::builtin().with_plugins(registry());
+    let mut last = None;
+    for n in nodes {
+        last = Some(s.add(n)?);
+    }
+    Ok(last.unwrap())
+}
+
+fn standard() -> Vec<Node> {
+    vec![
+        layer("ndvi", "ndvi", "1", "10m"),
+        layer("et0", "et0", "mm/d", "10m"),
+        layer("sm", "soil_moisture", "m3/m3", "10m"),
+        node("om", OP, &["ndvi", "et0", "sm"], json!({})),
+    ]
+}
+
+#[test]
+fn the_model_output_is_typed_from_its_card() {
+    let added = add(&standard()).unwrap();
+    assert_eq!(added.spec.variable.as_deref(), Some("om"));
+    assert_eq!(added.spec.units, "%");
+    assert_eq!(added.spec.resolution.as_deref(), Some("10m"));
+}
+
+#[test]
+fn it_runs_pixel_by_pixel_and_nodata_stays_nodata() {
+    let r = |v: Vec<f64>| Raster::new(3, 1, v).unwrap();
+    let inputs = HashMap::from([
+        ("ndvi".to_string(), r(vec![0.5, 0.8, f64::NAN])),
+        ("et0".to_string(), r(vec![4.0, 2.0, 1.0])),
+        ("sm".to_string(), r(vec![0.25, 0.30, 0.2])),
+    ]);
+    let opts = Options {
+        plugins: registry(),
+        ..Options::default()
+    };
+    let out = execute(&graph(standard()), &inputs, &["om"], opts).unwrap();
+    let got = &out["om"].data;
+    assert!((got[0] - (1.0 + 2.0 + 0.25 + 0.1)).abs() < 1e-5, "{got:?}");
+    assert!((got[1] - (1.6 + 1.0 + 0.30 + 0.1)).abs() < 1e-5, "{got:?}");
+    assert!(got[2].is_nan());
+}
+
+#[test]
+fn inputs_in_the_wrong_order_or_units_are_rejected_with_a_fix() {
+    let mut swapped = standard();
+    swapped[3] = node("om", OP, &["et0", "ndvi", "sm"], json!({}));
+    let e = add(&swapped).unwrap_err();
+    assert_eq!(
+        (e.code, e.r#where.as_str()),
+        (Code::UnknownVariable, "/inputs/0")
+    );
+    assert!(e.fix[0].contains("ndvi"), "{e:?}");
+
+    let mut hourly = standard();
+    hourly[1] = layer("et0", "et0", "mm/h", "10m");
+    let e = add(&hourly).unwrap_err();
+    assert_eq!(
+        (e.code, e.r#where.as_str()),
+        (Code::UnitMismatch, "/inputs/1")
+    );
+    assert!(e.fix[0].contains("mm/d"), "{e:?}");
+
+    let mut wrong = standard();
+    wrong[1] = layer("et0", "et0", "K", "10m");
+    assert_eq!(add(&wrong).unwrap_err().code, Code::UnitMismatch);
+
+    let e = add(&standard()[..2])
+        .and_then(|_| add(&[standard()[0].clone(), node("om", OP, &["ndvi"], json!({}))]));
+    assert_eq!(e.unwrap_err().code, Code::WrongArity);
+}
+
+#[test]
+fn a_resolution_outside_the_training_range_is_refused() {
+    let mut coarse = standard();
+    for n in &mut coarse[..3] {
+        n.params.insert("resolution".into(), json!("100m"));
+    }
+    let e = add(&coarse).unwrap_err();
+    assert_eq!(e.code, Code::Misaligned);
+    assert!(e.fix[0].contains("5m..30m"), "{e:?}");
+}
+
+#[test]
+fn a_card_that_does_not_fit_or_weights_that_do_not_exist_fail_with_a_fix() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/models");
+    let catalog = Catalog::builtin();
+    let yaml = std::fs::read_to_string(dir.join("om-linear.twin-model.yaml")).unwrap();
+    let card = ModelCard::parse(&yaml, &catalog).unwrap();
+    let e = OnnxModel::load(card.clone(), &dir.join("missing.onnx"), &catalog)
+        .err()
+        .unwrap();
+    assert!(
+        e.detail.contains("missing.onnx") && !e.fix.is_empty(),
+        "{e:?}"
+    );
+
+    let tiled = yaml.replace("[-1, 3]", "[-1, 3, 8, 8]").replace(
+        "[batch, channel], data_type: float32 }\n  mlm:output",
+        "[batch, channel, height, width], data_type: float32 }\n  mlm:output",
+    );
+    let card = ModelCard::parse(&tiled, &catalog).unwrap();
+    let e = OnnxModel::load(card, &dir.join("om-linear.onnx"), &catalog)
+        .err()
+        .unwrap();
+    assert!(e.detail.contains("pixel"), "{e:?}");
+}
