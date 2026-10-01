@@ -24,7 +24,7 @@ This document explains **how it would be done**, top to bottom:
 6. [Rules and functions](#6-rules-and-functions)
 7. [HuggingFace-style models](#7-huggingface-style-models)
 8. [Outputs and triggers](#8-outputs-and-triggers)
-9. [The GemeloDigital](#9-the-gemelodigital)
+9. [The Twin](#9-the-gemelodigital)
 10. [Agents](#10-agents)
 11. [Complete examples](#11-complete-examples)
 12. [Internal architecture](#12-internal-architecture)
@@ -40,25 +40,25 @@ This document explains **how it would be done**, top to bottom:
 This is all a user needs to know to get started:
 
 ```python
-from agrotwin import GemeloDigital, model
+from agrotwin import Twin, model
 
-gd = GemeloDigital("Olivar Norte", area="finca.geojson", period="2026", crop="olive")
+tw = Twin("North Grove", area="farm.geojson", period="2026", crop="olive")
 
-gd.connect("aemet", api_key=AEMET_KEY)
-gd.connect("sentinel2", api_key=CDSE_KEY)
-gd.connect("finquet", api_key=FINQUET_KEY)
+tw.connect("aemet")
+tw.connect("sentinel2")
+tw.connect("finquet")
 
 # Formulas with layers, as if they were numbers
-gd.kc      = 1.44 * gd.sentinel2.ndvi - 0.1
-gd.etc     = gd.kc * gd.aemet.et0
-gd.balance = gd.finquet.soil_moisture.to("mm", depth="60cm") - gd.etc + gd.aemet.rain
+tw.kc      = 1.44 * tw.sentinel2.ndvi - 0.1
+tw.etc     = tw.kc * tw.aemet.et0
+tw.balance = tw.finquet.soil_moisture.to("mm", depth="60cm") - tw.etc + tw.aemet.rain
 
 # AI models, as if they were functions
-gd.pred = model("hf://paco/water-net")(gd.finquet.soil_moisture, gd.aemet.et0, gd.sentinel2.ndvi)
+tw.pred = model("hf://paco/water-net")(tw.finquet.soil_moisture, tw.aemet.et0, tw.sentinel2.ndvi)
 
 # Outputs
-gd.balance.per_zone("parcel").output("geojson", "file://balance.geojson")
-gd.balance.today().per_zone("sector").output("modbus", "192.168.1.50:4001")
+tw.balance.per_zone("parcel").save("balance.geojson")
+tw.balance.today().per_zone("sector").output("modbus", "192.168.1.50:4001")
 ```
 
 What you did **not** have to do:
@@ -81,16 +81,16 @@ There are only five, and in day-to-day use two matter (the twin and the layers):
 | Concept | What it is | Example |
 |---|---|---|
 | **Variable** | The *what*: canonical name, units and how it behaves when the scale changes | `ndvi`, `et0`, `rain`, `plants`, `om` |
-| **Layer** | A variable over a **domain** (grid, points, polygons, network…), with frequency, value range and recipe. **It is the only thing that flows through the system.** | `gd.sentinel2.ndvi` |
+| **Layer** | A variable over a **domain** (grid, points, polygons, network…), with frequency, value range and recipe. **It is the only thing that flows through the system.** | `tw.sentinel2.ndvi` |
 | **Recipe** | Where a layer comes from: **connector**, **rule** or **model** | `aemet`, `kc * et0`, `water-net` |
 | **Output** | Where it goes: file, protocol, API | `geojson`, `modbus`, `isoxml` |
-| **GemeloDigital** | The container: where, when, sources, named layers, outputs and state | `GemeloDigital("Olivar Norte", …)` |
+| **Twin** | The container: where, when, sources, named layers, outputs and state | `Twin("North Grove", …)` |
 
 ```
-GemeloDigital          where + when + sources + named layers + outputs + state
- ├── connect(...)      connectors → make layers          (gd.aemet.et0)
- ├── gd.x = formula    rules      → derived layers       (gd.etc)
- ├── gd.x = model(…)   AI         → derived layers       (gd.plants)
+Twin          where + when + sources + named layers + outputs + state
+ ├── connect(...)      connectors → make layers          (tw.aemet.et0)
+ ├── tw.x = formula    rules      → derived layers       (tw.etc)
+ ├── tw.x = model(…)   AI         → derived layers       (tw.plants)
  └── .output / .on     outputs    → geojson, csv, modbus, isoxml, api
 
 Layer                  variable + domain + time + units + values + resampling + recipe
@@ -186,7 +186,7 @@ plants:
 
 Catalog rules:
 
-1. **The canonical id is the standard's.** The alias is just a convenience: `gd.sentinel2.ndvi` and `normalized_difference_vegetation_index` are the same variable.
+1. **The canonical id is the standard's.** The alias is just a convenience: `tw.sentinel2.ndvi` and `normalized_difference_vegetation_index` are the same variable.
 2. **The equivalence type is declared** (`match`, as in SKOS): `exact` if it is the same quantity, `close` or `broad` if it is similar. A model that asks for `exact` does not accept a `broad` one without warning.
 3. **Units are stored in UCUM**, even if CF uses its canonical units (K, kg m-2, m). Conversion is automatic: `rain` in mm ↔ `lwe_thickness_of_precipitation_amount` in m.
 4. **Aliases are never renamed.** If an alias changes meaning, it is marked `deprecated` and another one is created. The catalog follows semver and models declare which version they were trained against.
@@ -234,24 +234,26 @@ class Layer:
     def over_depth(self, range, stat=None) -> "Layer"  # integrate a profile
     def select(self, **dim) -> "Layer"                 # pick a member / quantile (no aggregation)
     def on(self, domain) -> "Layer"                    # domain change (raster → network, network → raster…)
-    def output(self, fmt, uri, **kw)                   # output
+    def save(self, path, **kw)                         # write a file; the format comes from the extension
+    def output(self, fmt, uri, **kw)                   # any other destination (modbus, http, isoxml…)
+    def plan(self) -> Plan                             # what would be downloaded and computed, and the cost
     def explain(self) -> Tree                          # how it is computed
     def describe(self) -> dict                         # metadata as JSON
 ```
 
 ```python
->>> gd.sentinel2.ndvi
+>>> tw.sentinel2.ndvi
 Layer(ndvi · 1 · [-1, 1] · 10m · ~5D · EPSG:32630 · resample=bilinear/interpolate · src=sentinel2)
 ```
 
 ### 4.2 Layers are lazy and have operators
 
-`gd.kc * gd.aemet.et0` **computes nothing**: it creates a new layer that remembers the operation and its inputs. It only runs on `.load()`, `.output()` or `.plot()`.
+`tw.kc * tw.aemet.et0` **computes nothing**: it creates a new layer that remembers the operation and its inputs. It only runs on `.load()`, `.save()`, `.output()` or `.plot()`.
 
 ```python
-etc = gd.kc * gd.aemet.et0            # Layer(etc · mm/d · 10m · 1D · src=rule)
-deficit = (etc - gd.aemet.rain).clip(min=0)
-estres = (gd.balance < 0.5 * gd.soil.taw).where(1, 0)
+etc = tw.kc * tw.aemet.et0            # Layer(etc · mm/d · 10m · 1D · src=rule)
+deficit = (etc - tw.aemet.rain).clip(min=0)
+stress = (tw.balance < 0.5 * tw.soil.taw).where(1, 0)
 ```
 
 When two different layers are combined, the alignment rules apply:
@@ -263,7 +265,7 @@ When two different layers are combined, the alignment rules apply:
 ### 4.3 Configuring a layer
 
 ```python
-ndvi    = gd.sentinel2.ndvi(cloud_max=20)                    # connector options
+ndvi    = tw.sentinel2.ndvi(cloud_max=20)                    # connector options
 ndvi_20 = ndvi.configure(res="20m", resample="average")      # same layer, another scale
 ndvi_w  = ndvi.per_time("week")                               # aggregated to weeks
 ndvi_p  = ndvi.per_zone("parcel")                            # mean per parcel (intensive)
@@ -274,7 +276,7 @@ Each verb names the dimension it aggregates, so a line says what is lost: `per_z
 ### 4.4 Seeing how it is computed
 
 ```python
->>> gd.etc.explain()
+>>> tw.etc.explain()
 etc  [10m · 1D · mm/d]
  └─ multiply
      ├─ kc  ← rule "1.44 * ndvi - 0.1"
@@ -316,11 +318,11 @@ Some variables need another dimension besides space and time. They are not domai
 | `member` / `quantile` | uncertainty | weather forecast by ensemble members, p10/p50/p90 of a model |
 
 ```python
-gd.finquet.soil_moisture
+tw.finquet.soil_moisture
 # Layer(soil_moisture · m3/m3 · Points(4 probes) · dims={depth: [10, 30, 60] cm} · 15min)
 
-gd.finquet.soil_moisture.over_depth("0-60cm")      # integrates the profile (per the variable's rules)
-gd.aemet.rain_forecast.select(member="p90")          # pessimistic forecast scenario
+tw.finquet.soil_moisture.over_depth("0-60cm")      # integrates the profile (per the variable's rules)
+tw.aemet.rain_forecast.select(member="p90")          # pessimistic forecast scenario
 ```
 
 #### The network as a domain
@@ -330,34 +332,34 @@ A network is geospatial (each node has coordinates and each edge is a line), but
 ```python
 from agrotwin import Network
 
-red = gd.generate("drip_network", hydrant=(345120, 4189300),
+network = tw.generate("drip_network", hydrant=(345120, 4189300),
                   lateral_spacing="7m", emitter_spacing="1m", emitter_q="4l/h")
-# or: red = Network.from_inp("finca.inp")
+# or: network = Network.from_inp("farm.inp")
 
-red
+network
 # Network(1,240 nodes · 1,236 edges · 12 sectors · EPSG:25830)
 
-red.nodes      # id, type (hydrant|valve|emitter|junction), geometry (point), area (m² it irrigates)
-red.edges      # id, from, to, type (pipe|valve|pump), geometry (line)
-red.sectors    # Polygons: area irrigated by each sector
+network.nodes      # id, type (hydrant|valve|emitter|junction), geometry (point), area (m² it irrigates)
+network.edges      # id, from, to, type (pipe|valve|pump), geometry (line)
+network.sectors    # Polygons: area irrigated by each sector
 ```
 
 The network's attributes are layers over nodes or over edges:
 
 ```python
-red.elevation      # Layer(elevation · m   · Network.nodes · static)
-red.diameter       # Layer(diameter  · mm  · Network.edges · static)
-red.roughness      # Layer(roughness · 1   · Network.edges · static)
-red.emitter_q      # Layer(emitter_q · l/h · Network.nodes[emitter] · static)
+network.elevation      # Layer(elevation · m   · Network.nodes · static)
+network.diameter       # Layer(diameter  · mm  · Network.edges · static)
+network.roughness      # Layer(roughness · 1   · Network.edges · static)
+network.emitter_q      # Layer(emitter_q · l/h · Network.nodes[emitter] · static)
 ```
 
 And operations that only exist on a graph:
 
 ```python
-red.upstream("V-03")              # everything that feeds valve V-03
-red.downstream("H-01")            # everything hanging from the hydrant
-red.path("H-01", "E-0841")        # path from the hydrant to an emitter
-gd.presion.along(red.path("H-01", "E-0841")).plot()   # pressure profile
+network.upstream("V-03")              # everything that feeds valve V-03
+network.downstream("H-01")            # everything hanging from the hydrant
+network.path("H-01", "E-0841")        # path from the hydrant to an emitter
+tw.pressure.along(network.path("H-01", "E-0841")).plot()   # pressure profile
 ```
 
 #### Changing domain: `.on()`
@@ -377,10 +379,10 @@ Going from one domain to another is **just another adapter**, like resampling fr
 | Scalar → any | broadcast | same electricity tariff across the whole farm |
 
 ```python
-gd.red.elevation = gd.dem.elevation.on(gd.red.nodes)      # sampling
-gd.demanda = gd.etc.on(gd.red.nodes)                      # sum over irrigated area (mm → l)
-gd.riego_real = sim.emitter_flow.on(gd.grid)              # spread over each emitter's area
-gd.dosis_real = gd.tractor.rate.on(gd.grid, width="24m")  # as-applied
+tw.network.elevation = tw.dem.elevation.on(tw.network.nodes)      # sampling
+tw.demand = tw.etc.on(tw.network.nodes)                      # sum over irrigated area (mm → l)
+tw.actual_irrigation = sim.emitter_flow.on(tw.grid)              # spread over each emitter's area
+tw.actual_dose = tw.tractor.rate.on(tw.grid, width="24m")  # as-applied
 ```
 
 The **area associated with each element** (the m² an emitter irrigates, a sector's polygon or a machine's working width) is what makes it possible to move between domains without glue code.
@@ -389,12 +391,12 @@ The **area associated with each element** (the m² an emitter irrigates, a secto
 
 ## 5. Connectors: how layers are born
 
-A **connector** is configured once (with its API key) and **makes layers**.
+A **connector** is configured once and **makes layers**. Each one declares the environment variable it reads its key from (`AEMET_KEY`, `CDSE_KEY`…), so `tw.connect("aemet")` is enough; pass `api_key=` only to override it.
 
 ### 5.1 Using a connector
 
 ```python
-s1 = gd.connect("sentinel1", api_key=os.environ["CDSE_KEY"])
+s1 = tw.connect("sentinel1")
 
 s1.layers()
 # ['vv', 'vh', 'vv_vh_ratio', 'incidence_angle']
@@ -458,8 +460,8 @@ What matters in the contract:
 A connector from a file is created with no code:
 
 ```python
-gd.connect("file", "vuelo_2026-09.tif", as_="drone", variable="rgb")
-gd.connect("file", "analiticas.csv", as_="lab", x="lon", y="lat", crs=4326,
+tw.read("flight_2026-09.tif", name="drone", variable="rgb")
+tw.read("lab.csv", x="lon", y="lat", crs=4326,
            columns={"MO": "om", "P": "p_olsen", "K": "k"})      # mapping to canonical variables
 ```
 
@@ -472,20 +474,20 @@ There are three ways to create a derived layer, from least to most freedom.
 ### 6.1 Operators (the simplest)
 
 ```python
-gd.kc  = 1.44 * gd.sentinel2.ndvi - 0.1
-gd.etc = gd.kc * gd.aemet.et0
+tw.kc  = 1.44 * tw.sentinel2.ndvi - 0.1
+tw.etc = tw.kc * tw.aemet.et0
 ```
 
 ### 6.2 Rules as text (for the web and agents)
 
 ```python
-gd.define("kc",  "1.44 * ndvi - 0.1")
-gd.define("etc", "kc * et0")
-gd.define("estres", "where(balance < 0.5 * taw, 1, 0)")
+tw.define("kc",  "1.44 * ndvi - 0.1")
+tw.define("etc", "kc * et0")
+tw.define("stress", "where(balance < 0.5 * taw, 1, 0)")
 
 # Lookup tables
-gd.define_lookup("kc_fenologico", key="phenology",
-                 table={"brotacion": 0.50, "floracion": 0.65, "envero": 0.55, "reposo": 0.40})
+tw.define_lookup("kc_fenologico", key="phenology",
+                 table={"budbreak": 0.50, "flowering": 0.65, "veraison": 0.55, "dormancy": 0.40})
 ```
 
 The text is parsed into a tree (no `eval`), validated against the twin's variables and stored the same way as a formula written in Python.
@@ -580,7 +582,7 @@ properties:
     crop: [OLVEU]                         # EPPO
     region: [ES, PT, IT]                  # ISO 3166-1
     res_range: [0.01 m, 0.10 m]
-  agrotwin:metrics: { f1: 0.94, dataset: olivar-andalucia-2025 }
+  agrotwin:metrics: { f1: 0.94, dataset: grove-andalucia-2025 }
 
   license: CC-BY-4.0                      # SPDX
 ```
@@ -593,10 +595,10 @@ For inputs that are not bands (sensor series, ET0…), `variables:` is used with
 from agrotwin import model
 
 detector = model("hf://paco/olive-tree-detector")
-gd.plants = detector(gd.drone.rgb)
+tw.plants = detector(tw.drone.rgb)
 
 water = model("hf://paco/water-net")
-gd.pred = water(soil=gd.finquet.soil_moisture, et0=gd.aemet.et0, ndvi=gd.sentinel2.ndvi)
+tw.pred = water(soil=tw.finquet.soil_moisture, et0=tw.aemet.et0, ndvi=tw.sentinel2.ndvi)
 ```
 
 With the card, the system does it all by itself: resampling to the training resolution, band selection and ordering, scaling and normalization, tiling with overlap, batching (also on GPU), merging of results (NMS, mosaic…) and conversion to the output variable.
@@ -639,27 +641,27 @@ from agrotwin import models, train
 
 # Search
 models.search(output="plants", crop="olive")
-models.search(output="om", inputs_available=gd.layers())   # what can I use with what I already have
+models.search(output="om", inputs_available=tw.layers())   # what can I use with what I already have
 
 # Wrap an existing model that has no card (Prithvi, TerraTorch, sklearn...)
 prithvi = model.wrap(
     "hf://ibm-nasa-geospatial/Prithvi-EO-2.0-300M",
     task="segmentation",
-    inputs={"hls": gd.sentinel2.bands(["B02", "B03", "B04", "B8A", "B11", "B12"])},
+    inputs={"hls": tw.sentinel2.bands(["B02", "B03", "B04", "B8A", "B11", "B12"])},
     output="crop_type",
 )
 
 # Train: the card is generated automatically from the layers used
 m = train(
-    target=gd.lab.om,                                   # points with lab analyses
-    inputs=[gd.sentinel1.vv, gd.sentinel2.ndvi.per_time("season"), gd.dem.slope],
+    target=tw.lab.om,                                   # points with lab analyses
+    inputs=[tw.sentinel1.vv, tw.sentinel2.ndvi.per_time("season"), tw.dem.slope],
     algo="lightgbm",
     cv="spatial",                                       # spatial cross-validation (blocks)
 )
 m.report()            # R², RMSE, variable importance, residual map
-gd.om = m(gd.sentinel1.vv, gd.sentinel2.ndvi.per_time("season"), gd.dem.slope)
+tw.om = m(tw.sentinel1.vv, tw.sentinel2.ndvi.per_time("season"), tw.dem.slope)
 
-m.push("hf://paco/om-olivar-andalucia")                 # publish with its card
+m.push("hf://paco/om-grove-andalucia")                 # publish with its card
 ```
 
 ---
@@ -668,16 +670,16 @@ m.push("hf://paco/om-olivar-andalucia")                 # publish with its card
 
 ### 8.1 Outputs
 
-All outputs follow the same form: `layer.output(format, uri, **options)`.
+Files are written with `layer.save("path.ext")` (GeoJSON, CSV, COG, Shapefile…; the format comes from the extension, and the path can be `s3://…`). Every other destination follows one form: `layer.output(format, uri, **options)`.
 
 ```python
-gd.balance.per_zone("parcel").output("geojson", "file://balance.geojson")
-gd.om.output("cog", "s3://finquet/om_2026.tif")
-gd.n_dose.output("isoxml", "file://rx_n.zip", product="UAN-32", machine="abonadora_01")
-gd.plants.per_zone("parcel").output("csv", "file://plantas.csv")
-gd.balance.today().per_zone("sector").output("modbus", "192.168.1.50:4001", scale=10)
-gd.etc.per_zone("parcel").per_time("day").output("http", "https://api.finquet.es/etc", method="POST")
-gd.balance.output("ngsi-ld", "http://orion:1026", entity_type="AgriParcel")
+tw.balance.per_zone("parcel").save("balance.geojson")
+tw.om.save("s3://finquet/om_2026.tif")
+tw.n_dose.output("isoxml", "file://rx_n.zip", product="UAN-32", machine="spreader_01")
+tw.plants.per_zone("parcel").save("plants.csv")
+tw.balance.today().per_zone("sector").output("modbus", "192.168.1.50:4001", scale=10)
+tw.etc.per_zone("parcel").per_time("day").output("http", "https://api.finquet.es/etc", method="POST")
+tw.balance.output("ngsi-ld", "http://orion:1026", entity_type="AgriParcel")
 ```
 
 Each output writes the variable's standard metadata (§3.2): CF `standard_name` and `cell_methods` in NetCDF/Zarr/COG, UN/CEFACT `unitCode` and generated `@context` in NGSI-LD, ISOBUS DDI in ISOXML.
@@ -687,25 +689,25 @@ To create a new output format, implement `Sink.write(data, uri, **opts)`.
 ### 8.2 Triggers
 
 ```python
-gd.on(gd.balance.per_zone("sector") < 20).output("modbus", "192.168.1.50:4001", value=1)
-gd.every("monday 07:00").output(gd.etc.per_zone("parcel").per_time("week"), "geojson", "s3://informes/")
-gd.on_new("sentinel2").output(gd.ndvi.per_zone("parcel"), "http", "https://api.finquet.es/ndvi")
+tw.on(tw.balance.per_zone("sector") < 20).output("modbus", "192.168.1.50:4001", value=1)
+tw.every("monday 07:00").output(tw.etc.per_zone("parcel").per_time("week"), "geojson", "s3://reports/")
+tw.on_new("sentinel2").output(tw.ndvi.per_zone("parcel"), "http", "https://api.finquet.es/ndvi")
 ```
 
 ---
 
-## 9. The GemeloDigital
+## 9. The Twin
 
 ### 9.1 What it stores
 
 ```python
-class GemeloDigital:
+class Twin:
     name: str
     area: Area                 # outline, parcels, sectors, zones
     period: Period
     crop: str | dict           # per parcel if needed
     connectors: dict           # connected sources (credentials in a keystore, not in the YAML)
-    layers: dict[str, Layer]   # named layers (gd.kc, gd.etc...)
+    layers: dict[str, Layer]   # named layers (tw.kc, tw.etc...)
     outputs: list              # outputs and triggers
     state: Store               # cache and computed values (live state)
 ```
@@ -713,20 +715,20 @@ class GemeloDigital:
 ### 9.2 Live state
 
 ```python
-gd.run(every="1h")                   # refreshes sources and recomputes only what is affected
-gd.balance.now()
-gd.balance.at("2026-07-15")
-gd.balance.per_zone("parcel").history().plot()
+tw.run(every="1h")                   # refreshes sources and recomputes only what is affected
+tw.balance.now()
+tw.balance.at("2026-07-15")
+tw.balance.per_zone("parcel").history().plot()
 ```
 
 ### 9.3 Scenarios
 
 ```python
-sin_riego = gd.scenario(irrigation=0)
-mas_n     = gd.scenario(n_dose=gd.n_dose * 1.2)
-otro_kc   = gd.scenario(kc=gd.define_lookup("kc_fenologico", ...))
+no_irrigation = tw.scenario(irrigation=0)
+more_n     = tw.scenario(n_dose=tw.n_dose * 1.2)
+otro_kc   = tw.scenario(kc=tw.define_lookup("kc_fenologico", ...))
 
-sin_riego.balance.per_zone("parcel").compare(gd.balance)
+no_irrigation.balance.per_zone("parcel").compare(tw.balance)
 ```
 
 A scenario is a lightweight copy of the twin with some layers replaced. It shares the cache of everything that does not change.
@@ -734,15 +736,15 @@ A scenario is a lightweight copy of the twin with some layers replaced. It share
 ### 9.4 Save and reuse
 
 ```python
-gd.save("olivar.twin.yaml")
-gd2 = GemeloDigital.load("olivar.twin.yaml", area="olivar_sur.geojson")   # template on another farm
+tw.save("grove.twin.yaml")
+tw2 = Twin.load("grove.twin.yaml", area="grove_south.geojson")   # template on another farm
 ```
 
 ```yaml
-# olivar.twin.yaml  (Twin IR: list of nodes, see ir/twin.schema.json)
+# grove.twin.yaml  (Twin IR: list of nodes, see ir/twin.schema.json)
 ir: agrotwin/1
 catalog: 0.1.0
-area: file://finca.geojson
+area: file://farm.geojson
 period: "2026"
 crop: olive
 
@@ -763,7 +765,7 @@ nodes:
     params: { when: "balance.per_zone('sector') < 20", uri: "192.168.1.50:4001", value: 1 }
 ```
 
-Each node is `{id, op@version, inputs, params}`; the `spec` (units, resolution, frequency…) is returned by the engine and is not written. Text formulas (`core/expr`) are the same ones written in Python (`gd.etc = gd.kc * gd.aemet.et0`): the SDKs and the editor build these nodes with `graph.add`, and that is why they produce the same file. Another complete example, case 11.1, is in [`ir/examples/water_balance.twin.yaml`](ir/examples/water_balance.twin.yaml).
+Each node is `{id, op@version, inputs, params}`; the `spec` (units, resolution, frequency…) is returned by the engine and is not written. Text formulas (`core/expr`) are the same ones written in Python (`tw.etc = tw.kc * tw.aemet.et0`): the SDKs and the editor build these nodes with `graph.add`, and that is why they produce the same file. Another complete example, case 11.1, is in [`ir/examples/water_balance.twin.yaml`](ir/examples/water_balance.twin.yaml).
 
 ### 9.5 Visual editor (Node-RED style for GIS)
 
@@ -781,9 +783,9 @@ For an agent to use it well, everything has to be **describable, validatable and
 ### 10.1 Everything describes itself
 
 ```python
-gd.describe()
-gd.sentinel2.describe()
-gd.balance.describe()
+tw.describe()
+tw.sentinel2.describe()
+tw.balance.describe()
 model("hf://paco/water-net").describe()
 ```
 
@@ -802,7 +804,7 @@ model("hf://paco/water-net").describe()
 ### 10.2 Plan before running
 
 ```python
-gd.plan(gd.balance.per_zone("parcel").per_time("week"))
+tw.balance.per_zone("parcel").per_time("week").plan()
 ```
 
 ```
@@ -829,7 +831,7 @@ Plan: balance · 2026-01-01 → 2026-09-30 · 42 ha · 10 m
 ### 10.4 Tools (MCP)
 
 ```python
-gd.serve_mcp()
+tw.serve_mcp()
 ```
 
 | Tool | What it does |
@@ -855,26 +857,26 @@ Example conversation:
 ### 11.1 Water balance with AEMET + Sentinel-2 on one farm
 
 ```python
-from agrotwin import GemeloDigital
+from agrotwin import Twin
 
-gd = GemeloDigital("Olivar Norte", area="finca.geojson", period="2026", crop="olive")
-gd.connect("aemet", api_key=AEMET_KEY)
-gd.connect("sentinel2", api_key=CDSE_KEY)
-gd.connect("file", "mapa_suelo.tif", as_="soil", variable="taw")     # 30 m, mm/m
-gd.connect("file", "riegos.csv", as_="riego", variable="irrigation", time="fecha")
+tw = Twin("North Grove", area="farm.geojson", period="2026", crop="olive")
+tw.connect("aemet")
+tw.connect("sentinel2")
+tw.read("soil_map.tif", name="soil", variable="taw")     # 30 m, mm/m
+tw.read("irrigation.csv", name="irrigation", variable="irrigation", time="date")
 
-gd.kc  = 1.44 * gd.sentinel2.ndvi(cloud_max=20) - 0.1
-gd.etc = gd.kc * gd.aemet.et0
+tw.kc  = 1.44 * tw.sentinel2.ndvi(cloud_max=20) - 0.1
+tw.etc = tw.kc * tw.aemet.et0
 
-gd.depletion = water_balance(                      # @layerfn(kind="temporal") from §6.3
-    etc=gd.etc,
-    rain=gd.aemet.rain,
-    irrigation=gd.riego.irrigation,
-    taw=gd.soil.taw * 0.6,                         # root depth 0.6 m
+tw.depletion = water_balance(                      # @layerfn(kind="temporal") from §6.3
+    etc=tw.etc,
+    rain=tw.aemet.rain,
+    irrigation=tw.irrigation.irrigation,
+    taw=tw.soil.taw * 0.6,                         # root depth 0.6 m
 )
 
-gd.depletion.per_zone("parcel").plot()
-gd.depletion.per_zone("parcel").per_time("week").output("geojson", "file://agotamiento.geojson")
+tw.depletion.per_zone("parcel").plot()
+tw.depletion.per_zone("parcel").per_time("week").save("depletion.geojson")
 ```
 
 What the system does under the hood:
@@ -888,13 +890,13 @@ What the system does under the hood:
 ### 11.2 Drone: counting plants
 
 ```python
-gd.connect("file", "vuelo_2026-09-12.tif", as_="drone", variable="rgb")    # 3 cm
+tw.read("flight_2026-09-12.tif", name="drone", variable="rgb")    # 3 cm
 
-gd.plants = model("hf://paco/olive-tree-detector")(gd.drone.rgb)
+tw.plants = model("hf://paco/olive-tree-detector")(tw.drone.rgb)
 
-gd.plants.per_zone("parcel").output("csv", "file://plantas.csv")     # sum (extensive)
-gd.plant_density = gd.plants.per_cell("10m")                   # plants per 10 m pixel
-gd.plants.output("geojson", "file://plantas.geojson")
+tw.plants.per_zone("parcel").save("plants.csv")     # sum (extensive)
+tw.plant_density = tw.plants.per_cell("10m")                   # plants per 10 m pixel
+tw.plants.save("plants.geojson")
 ```
 
 ### 11.3 Fertilization map with NDVI + harvest
@@ -902,23 +904,23 @@ gd.plants.output("geojson", "file://plantas.geojson")
 ```python
 from agrotwin.ops import management_zones
 
-gd.connect("yield_monitor", "cosecha_2025.shp", as_="cosecha")
-gd.connect("file", "analiticas.csv", as_="lab", x="lon", y="lat", crs=4326)
+tw.connect("yield_monitor", "harvest_2025.shp", name="harvest")
+tw.read("lab.csv", x="lon", y="lat", crs=4326)
 
-gd.yield_map = gd.cosecha.yield_.clean(outliers="iqr", headland="15m").interpolate("kriging")
-gd.ndvi_max  = gd.sentinel2.ndvi.per_time("season", stat="max")
+tw.yield_map = tw.harvest.yield_.clean(outliers="iqr", headland="15m").interpolate("kriging")
+tw.ndvi_max  = tw.sentinel2.ndvi.per_time("season", stat="max")
 
-gd.zones = management_zones(gd.ndvi_max, gd.yield_map, n=3)          # kind="global"
+tw.zones = management_zones(tw.ndvi_max, tw.yield_map, n=3)          # kind="global"
 
-gd.n_dose = model("agrotwin/n-balance")(
-    zones=gd.zones,
-    target_yield=gd.yield_map.per_zone(gd.zones, stat="p75"),
-    soil_n=gd.lab.n_min,
+tw.n_dose = model("agrotwin/n-balance")(
+    zones=tw.zones,
+    target_yield=tw.yield_map.per_zone(tw.zones, stat="p75"),
+    soil_n=tw.lab.n_min,
     crop="olive",
 )
 
-gd.n_dose.output("isoxml", "file://rx_n_2026.zip", product="UAN-32", machine="abonadora_01")
-gd.n_dose.output("shapefile", "file://rx_n_2026.shp")
+tw.n_dose.output("isoxml", "file://rx_n_2026.zip", product="UAN-32", machine="spreader_01")
+tw.n_dose.save("rx_n_2026.shp")
 ```
 
 ### 11.4 AI: predicting soil analyses from satellite
@@ -926,27 +928,27 @@ gd.n_dose.output("shapefile", "file://rx_n_2026.shp")
 ```python
 from agrotwin import train
 
-gd.connect("sentinel1", api_key=CDSE_KEY)
-gd.connect("dem")
+tw.connect("sentinel1")
+tw.connect("dem")
 
 features = [
-    gd.sentinel1.vv.per_time("season", stat="median"),
-    gd.sentinel1.vh.per_time("season", stat="median"),
-    gd.sentinel2.bands("all").per_time("season", stat="median"),
-    gd.sentinel2.ndvi.per_time("season", stat=["mean", "std"]),
-    gd.dem.slope,
-    gd.dem.twi,
+    tw.sentinel1.vv.per_time("season", stat="median"),
+    tw.sentinel1.vh.per_time("season", stat="median"),
+    tw.sentinel2.bands("all").per_time("season", stat="median"),
+    tw.sentinel2.ndvi.per_time("season", stat=["mean", "std"]),
+    tw.dem.slope,
+    tw.dem.twi,
 ]
 
-m = train(target=gd.lab.om, inputs=features, algo="lightgbm", cv="spatial")
+m = train(target=tw.lab.om, inputs=features, algo="lightgbm", cv="spatial")
 m.report()
 # R² = 0.61 · RMSE = 0.32 % · top: ndvi_mean, twi, B11, vv
 
-gd.om = m(*features)                       # continuous organic matter map
-gd.om_unc = m.uncertainty(*features)       # uncertainty map
+tw.om = m(*features)                       # continuous organic matter map
+tw.om_unc = m.uncertainty(*features)       # uncertainty map
 
-gd.om.output("cog", "file://om_2026.tif")
-m.push("hf://paco/om-olivar-andalucia")
+tw.om.save("om_2026.tif")
+m.push("hf://paco/om-grove-andalucia")
 ```
 
 ### 11.5 NDVI + irrigation network (EPANET): from the crop to the network and back
@@ -997,45 +999,45 @@ EPANET simulates "I open sector 3 for 9 h (at the same time as 4 and 5)" and ret
 By spreading the actual flow over its 7 m² and taking it to the raster, the water balance shows that this zone falls short. It can be checked against the NDVI of the following weeks.
 
 ```python
-from agrotwin import GemeloDigital, model
+from agrotwin import Twin, model
 
-gd = GemeloDigital("Olivar Norte", area="finca.geojson", period="2026", crop="olive")
-gd.connect("siar", station="auto")
-gd.connect("sentinel2", api_key=CDSE_KEY)
-gd.connect("dem")
+tw = Twin("North Grove", area="farm.geojson", period="2026", crop="olive")
+tw.connect("siar", station="auto")
+tw.connect("sentinel2")
+tw.connect("dem")
 
 # The network as a domain (generated or imported)
-gd.red = gd.generate("drip_network", hydrant=(345120, 4189300),
+tw.network = tw.generate("drip_network", hydrant=(345120, 4189300),
                      lateral_spacing="7m", emitter_spacing="1m", emitter_q="4l/h")
-gd.red.elevation = gd.dem.elevation.on(gd.red.nodes)              # Grid → nodes (sampling)
+tw.network.elevation = tw.dem.elevation.on(tw.network.nodes)              # Grid → nodes (sampling)
 
 # 1. Agronomy: need per pixel
-gd.etc = (1.44 * gd.sentinel2.ndvi - 0.1) * gd.siar.et0           # mm/day
+tw.etc = (1.44 * tw.sentinel2.ndvi - 0.1) * tw.siar.et0           # mm/day
 
 # Bridge 1: from pixels to sectors (sum over their area: mm·m² → liters)
-gd.necesidad = (gd.etc / 0.9).per_zone(gd.red.sectors)                  # liters/day per sector
+tw.demand = (tw.etc / 0.9).per_zone(tw.network.sectors)                  # liters/day per sector
 
 # Bridge 2: from liters to hours of open valve
-gd.programa = gd.necesidad / gd.red.sectors.caudal_nominal        # hours per sector
+tw.schedule = tw.demand / tw.network.sectors.nominal_flow        # hours per sector
 
 # 2. Hydraulics: EPANET is just another model (task: network_simulation)
-gd.presion = sim.pressure                                         # Layer over Network.nodes
-gd.caudal_emisor = sim.emitter_flow                               # actual l/h per emitter
+tw.pressure = sim.pressure                                         # Layer over Network.nodes
+tw.caudal_emisor = sim.emitter_flow                               # actual l/h per emitter
 
 # 3. Back again: actual flow per emitter → mm over its area
-gd.riego_real = (gd.caudal_emisor * gd.programa).on(gd.grid)      # mm/day per pixel
+tw.actual_irrigation = (tw.caudal_emisor * tw.schedule).on(tw.grid)      # mm/day per pixel
 
 # 4. Close the balance with the actual irrigation, not the theoretical one
-gd.depletion = water_balance(etc=gd.etc, rain=gd.siar.rain,
-                             irrigation=gd.riego_real, taw=gd.soil.taw * 0.6)
+tw.depletion = water_balance(etc=tw.etc, rain=tw.siar.rain,
+                             irrigation=tw.actual_irrigation, taw=tw.soil.taw * 0.6)
 
 # Analysis and outputs
-gd.presion.per_zone("sector", stat="min")                                     # Network → Polygons
-gd.presion.along(gd.red.path("H-01", "E-0841")).plot()            # pressure profile
-gd.scenario(emitter_clogging=0.15).riego_real.per_zone("sector") \
-    .compare(gd.riego_real.per_zone("sector"))                          # what happens if 15 % clogs?
-gd.on(gd.presion.per_zone("sector", stat="min") < 1.0).output("modbus", "192.168.1.50:4002", value=0)
-gd.presion.output("geojson", "file://presiones.geojson")
+tw.pressure.per_zone("sector", stat="min")                                     # Network → Polygons
+tw.pressure.along(tw.network.path("H-01", "E-0841")).plot()            # pressure profile
+tw.scenario(emitter_clogging=0.15).actual_irrigation.per_zone("sector") \
+    .compare(tw.actual_irrigation.per_zone("sector"))                          # what happens if 15 % clogs?
+tw.on(tw.pressure.per_zone("sector", stat="min") < 1.0).output("modbus", "192.168.1.50:4002", value=0)
+tw.pressure.save("pressures.geojson")
 ```
 
 The two directions of the relationship:
@@ -1047,20 +1049,20 @@ The two directions of the relationship:
 
 ```python
 # Dose actually applied by the fertilizer spreader (Tracks → Grid) versus the prescribed one
-gd.connect("isobus", "tareas_2026-03.zip", as_="abonadora")
-gd.dosis_real = gd.abonadora.rate.on(gd.grid, width="24m")
-(gd.dosis_real - gd.n_dose).per_zone("zone").plot()
+tw.connect("isobus", "tasks_2026-03.zip", name="spreader")
+tw.actual_dose = tw.spreader.rate.on(tw.grid, width="24m")
+(tw.actual_dose - tw.n_dose).per_zone("zone").plot()
 
 # Canopy volume from drone LiDAR (PointCloud → Points per tree)
-gd.connect("file", "vuelo_lidar.laz", as_="lidar")
-gd.volumen_copa = gd.lidar.canopy_volume.on(gd.plants)          # one value per tree
+tw.read("lidar_flight.laz", name="lidar")
+tw.volumen_copa = tw.lidar.canopy_volume.on(tw.plants)          # one value per tree
 
 # Moisture by depth (depth dimension)
-gd.finquet.soil_moisture.over_depth("0-60cm").to("mm")
+tw.finquet.soil_moisture.over_depth("0-60cm").to("mm")
 
 # Schedule irrigation during cheap hours (Scalar over time)
-gd.connect("ree", as_="luz")                                    # hourly electricity tariff
-gd.programa_optimo = optimize_schedule(gd.programa, cost=gd.luz.price, network=gd.red)
+tw.connect("ree", name="power_price")                                    # hourly electricity tariff
+tw.optimal_schedule = optimize_schedule(tw.schedule, cost=tw.power_price.price, network=tw.network)
 ```
 
 ---
@@ -1159,12 +1161,12 @@ Rewrite rules over the DAG:
 ### 12.7 Executors
 
 ```python
-gd.compute(gd.balance, executor="local")                 # threads (GDAL/numpy release the GIL)
-gd.compute(gd.balance, executor="processes:8")
-gd.compute(gd.balance, executor="dask://scheduler:8786")
-gd.compute(gd.plants,  executor="gpu", batch=16)         # automatic model batching
+tw.compute(tw.balance, executor="local")                 # threads (GDAL/numpy release the GIL)
+tw.compute(tw.balance, executor="processes:8")
+tw.compute(tw.balance, executor="dask://scheduler:8786")
+tw.compute(tw.plants,  executor="gpu", batch=16)         # automatic model batching
 
-GemeloDigital.batch(["finca1.geojson", "finca2.geojson"], template="olivar.twin.yaml") \
+Twin.batch(["farm1.geojson", "farm2.geojson"], template="grove.twin.yaml") \
     .compute("balance", executor="ray://cluster")        # parallelism across twins
 ```
 
@@ -1297,8 +1299,8 @@ agrotwin/
 │   ├── python/                   # `agrotwin` package (PyO3 + maturin)
 │   │   ├── pyproject.toml
 │   │   └── agrotwin/
-│   │       ├── __init__.py       # GemeloDigital, Layer, model, train, layerfn, v
-│   │       ├── twin.py           # GemeloDigital: sugar over Session
+│   │       ├── __init__.py       # Twin, Layer, model, train, layerfn, v
+│   │       ├── twin.py           # Twin: sugar over Session
 │   │       ├── layer.py          # Layer: operators → graph.add
 │   │       ├── layerfn.py        # @layerfn → in-process plugin
 │   │       ├── connector.py      # Connector, connector(), spec(), Option, ApiKey
@@ -1314,10 +1316,10 @@ agrotwin/
 ├── tests/
 │   └── conformance/              # IR + inputs + expected output, common to all bindings
 └── examples/
-    ├── 01_balance_agua.py
-    ├── 02_conteo_plantas.py
-    ├── 03_fertilizacion.py
-    ├── 04_analiticas_ia.py
+    ├── 01_water_balance.py
+    ├── 02_plant_count.py
+    ├── 03_fertilization.py
+    ├── 04_lab_ai.py
     └── 05_ndvi_epanet.py
 ```
 
@@ -1368,10 +1370,10 @@ What agrotwin brings is the combination:
 | `Weather_Conexion` (SIAR, EAA, Open-Meteo, per-country factory) | **Connectors** `siar`, `eaa`, `open_meteo` |
 | `Sensors_devices` | Sensor **connector** with canonical variables |
 | `Soils/Soil_model` (texture) | Texture **layer** + pedotransfer **rule** → `taw` |
-| `Irrigation_systems` (drip and pivot generators) | Generated **`Network` domain** (`gd.generate("drip_network", …)`) |
+| `Irrigation_systems` (drip and pivot generators) | Generated **`Network` domain** (`tw.generate("drip_network", …)`) |
 | `Epanet_lib` | **Model** with `task: network_simulation` |
 | Irrigation scheduling | `hydraulics/scheduling.py`: need per sector → irrigation hours |
-| Scenarios | `gd.scenario(...)` |
+| Scenarios | `tw.scenario(...)` |
 | `Charts`, `Time_series_analysis` | `.history()`, `.plot()` |
 | `Chat_llm` | agent layer (MCP) |
 | QGIS interface | **one more frontend**, alongside the web editor |

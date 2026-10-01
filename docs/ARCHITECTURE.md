@@ -11,7 +11,7 @@ It is the same pattern as Polars, DataFusion or Substrait: many frontends, one c
 
 ```
  Python (PyO3) · JS (napi-rs / WASM) · Rust (crate) · CLI · MCP · web editor
-        │   sugar only: operators, gd.kc = …, autocompletion, notebooks
+        │   sugar only: operators, tw.kc = …, autocompletion, notebooks
         ▼
  ┌──────────────────────── Twin IR (versioned) ─────────────────────────┐
  │  nodes: source · op · rule · model · transfer (.on) · sink           │
@@ -79,7 +79,7 @@ plugins.register(manifest, runtime)              -> ok | Error
 cache.invalidate(source, when)                   -> affected nodes
 ```
 
-`graph.add` is called **when each node is created**, inside the same process and cheaply. That is why the unit error is raised on the line `gd.finquet.soil_moisture - gd.etc`, in any language, before anything is downloaded.
+`graph.add` is called **when each node is created**, inside the same process and cheaply. That is why the unit error is raised on the line `tw.finquet.soil_moisture - tw.etc`, in any language, before anything is downloaded.
 
 ---
 
@@ -171,7 +171,7 @@ agrotwin/
 │   ├── onnx/              # Rust: ONNX models
 │   └── python/            # initial connectors and kernels (xarray, rasterio) as in-process plugins
 ├── bindings/
-│   ├── python/            # `agrotwin` package (PyO3 + maturin): GemeloDigital, Layer, layerfn, train
+│   ├── python/            # `agrotwin` package (PyO3 + maturin): Twin, Layer, layerfn, train
 │   ├── js/                # napi-rs (Node)
 │   └── wasm/              # wasm-bindgen (browser: explain, plan, validation)
 ├── cli/                   # agrotwin search · run · publish · review · mcp (local)

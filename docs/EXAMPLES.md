@@ -1,6 +1,6 @@
 # Examples with the Python API
 
-A walkthrough from simple to advanced. Everything written here builds a **lazy graph**: nothing is downloaded or computed until `.load()`, `.plot()` or `.output()`. Under the hood, each line is a Twin IR node that the engine validates ([ARCHITECTURE.md](ARCHITECTURE.md)).
+A walkthrough from simple to advanced. Everything written here builds a **lazy graph**: nothing is downloaded or computed until `.load()`, `.plot()`, `.save()` or `.output()`. Under the hood, each line is a Twin IR node that the engine validates ([ARCHITECTURE.md](ARCHITECTURE.md)).
 
 ```bash
 pip install agrotwin            # wheel with the Rust engine included (PyO3)
@@ -12,17 +12,17 @@ pip install agrotwin            # wheel with the Rust engine included (PyO3)
 
 ```python
 import os
-from agrotwin import GemeloDigital
+from agrotwin import Twin
 
-gd = GemeloDigital("Olivar Norte", area="finca.geojson", period="2026", crop="olive")
+tw = Twin("North Grove", area="farm.geojson", period="2026", crop="olive")
 
-gd.connect("aemet", api_key=os.environ["AEMET_KEY"])
-gd.connect("sentinel2", api_key=os.environ["CDSE_KEY"])
+tw.connect("aemet")
+tw.connect("sentinel2")                # keys are read from AEMET_KEY / CDSE_KEY
 
-gd.kc  = 1.44 * gd.sentinel2.ndvi - 0.1
-gd.etc = gd.kc * gd.aemet.et0
+tw.kc  = 1.44 * tw.sentinel2.ndvi - 0.1
+tw.etc = tw.kc * tw.aemet.et0
 
-gd.etc.per_zone("parcel").per_time("week").plot()
+tw.etc.per_zone("parcel").per_time("week").plot()
 ```
 
 `crop="olive"` resolves to the EPPO code `OLVEU`.
@@ -32,13 +32,13 @@ gd.etc.per_zone("parcel").per_time("week").plot()
 ## 2. Exploring what is available
 
 ```python
->>> gd.sentinel2.layers()
+>>> tw.sentinel2.layers()
 ['ndvi', 'ndwi', 'ndre', 'bands', 'scl']
 
->>> gd.sentinel2.ndvi
+>>> tw.sentinel2.ndvi
 Layer(ndvi · 1 · [-1, 1] · 10m · ~5D · EPSG:32630 · resample=bilinear/interpolate · src=sentinel2)
 
->>> gd.aemet.et0.describe()
+>>> tw.aemet.et0.describe()
 {"variable": "et0", "id": "cf:water_potential_evapotranspiration_amount", "match": "broad",
  "units": "mm/d", "domain": "Points(1 station)", "freq": "1D", "cell_methods": {"area": "mean", "time": "sum"}}
 ```
@@ -48,7 +48,7 @@ Layer(ndvi · 1 · [-1, 1] · 10m · ~5D · EPSG:32630 · resample=bilinear/inte
 ## 3. Seeing how it is computed
 
 ```python
->>> gd.etc.explain()
+>>> tw.etc.explain()
 etc  [10m · 1D · mm/d]
  └─ multiply
      ├─ kc  ← rule "1.44 * ndvi - 0.1"
@@ -63,12 +63,12 @@ The `⟶` marks are adapters that the engine inserts on its own, following each 
 ## 4. Errors before execution
 
 ```python
->>> gd.connect("finquet", api_key=os.environ["FINQUET_KEY"])
->>> gd.balance = gd.finquet.soil_moisture - gd.etc
+>>> tw.connect("finquet")
+>>> tw.balance = tw.finquet.soil_moisture - tw.etc
 UnitMismatch: finquet.soil_moisture - etc  (m3/m3 vs mm/d)
   fix: finquet.soil_moisture.to('mm', depth='60cm')
 
->>> gd.balance = gd.finquet.soil_moisture.to("mm", depth="60cm") - gd.etc + gd.aemet.rain
+>>> tw.balance = tw.finquet.soil_moisture.to("mm", depth="60cm") - tw.etc + tw.aemet.rain
 ```
 
 The error appears when you **write** the line, not when you run it.
@@ -78,7 +78,7 @@ The error appears when you **write** the line, not when you run it.
 ## 5. Plan and cost
 
 ```python
->>> gd.plan(gd.balance.per_zone("parcel").per_time("week"))
+>>> tw.balance.per_zone("parcel").per_time("week").plan()
 Plan: balance · 2026-01-01 → 2026-09-30 · 42 ha · 10 m
   download   sentinel2.ndvi   38 scenes (12 cached)     ~180 MB
   download   aemet.et0        273 days                  ~40 KB
@@ -93,7 +93,7 @@ Plan: balance · 2026-01-01 → 2026-09-30 · 42 ha · 10 m
 ## 6. Getting data
 
 ```python
-ndvi = gd.sentinel2.ndvi(cloud_max=20)            # connector options
+ndvi = tw.sentinel2.ndvi(cloud_max=20)            # connector options
 
 ndvi.load()                                       # xarray.DataArray (grid × time)
 ndvi.per_zone("parcel").load()                          # GeoDataFrame: one row per parcel
@@ -109,12 +109,12 @@ ndvi.configure(res="20m", resample="average")     # same layer, different scale
 Useful for the web, agents and `.twin.yaml` templates. They are parsed (there is no `eval`) and produce the same graph as the operators.
 
 ```python
-gd.define("kc",     "1.44 * ndvi - 0.1")
-gd.define("etc",    "kc * et0")
-gd.define("estres", "where(balance < 0.5 * taw, 1, 0)")
+tw.define("kc",     "1.44 * ndvi - 0.1")
+tw.define("etc",    "kc * et0")
+tw.define("stress", "where(balance < 0.5 * taw, 1, 0)")
 
-gd.define_lookup("kc_fenologico", key="phenology",
-                 table={"brotacion": 0.50, "floracion": 0.65, "envero": 0.55, "reposo": 0.40})
+tw.define_lookup("kc_fenologico", key="phenology",
+                 table={"budbreak": 0.50, "flowering": 0.65, "veraison": 0.55, "dormancy": 0.40})
 ```
 
 ---
@@ -148,18 +148,18 @@ A `@layerfn` is a Python plugin: it works from Python, but a twin that uses it c
 ```python
 from agrotwin.ops.water import water_balance
 
-gd.connect("file", "mapa_suelo.tif", as_="soil", variable="taw")                       # 30 m
-gd.connect("file", "riegos.csv", as_="riego", variable="irrigation", time="fecha")
+tw.read("soil_map.tif", name="soil", variable="taw")                       # 30 m
+tw.read("irrigation.csv", name="irrigation", variable="irrigation", time="date")
 
-gd.depletion = water_balance(
-    etc=gd.etc,
-    rain=gd.aemet.rain,
-    irrigation=gd.riego.irrigation,
-    taw=gd.soil.taw * 0.6,                         # root depth 0.6 m
+tw.depletion = water_balance(
+    etc=tw.etc,
+    rain=tw.aemet.rain,
+    irrigation=tw.irrigation.irrigation,
+    taw=tw.soil.taw * 0.6,                         # root depth 0.6 m
 )
 
-gd.depletion.per_zone("parcel").plot()
-gd.depletion.per_zone("parcel").per_time("week").output("geojson", "file://agotamiento.geojson")
+tw.depletion.per_zone("parcel").plot()
+tw.depletion.per_zone("parcel").per_time("week").save("depletion.geojson")
 ```
 
 ---
@@ -171,8 +171,8 @@ You only declare which layers it offers and how to download a window. Clipping, 
 ```python
 from agrotwin import Connector, connector, spec, ApiKey, Option
 
-@connector("mi_estacion")
-class MiEstacion(Connector):
+@connector("my_station")
+class MyStation(Connector):
     auth = ApiKey(env="MI_ESTACION_KEY")
 
     provides = {
@@ -188,8 +188,8 @@ class MiEstacion(Connector):
         rows = requests.get(f"{API}/{item.id}/{layer}", params=window.time).json()
         return points_table(rows, x="lon", y="lat", t="ts", value="v")
 
-gd.connect("mi_estacion", station="EST-12")
-gd.lluvia = gd.mi_estacion.rain.per_time("day")               # hours → day with time: sum
+tw.connect("my_station", station="EST-12")
+tw.rain_daily = tw.my_station.rain.per_time("day")               # hours → day with time: sum
 ```
 
 ---
@@ -201,11 +201,11 @@ from agrotwin import model, models
 
 models.search(output="plants", crop="olive")
 
-gd.connect("file", "vuelo_2026-09-12.tif", as_="drone", variable="rgb")     # 3 cm
-gd.plants = model("hf://paco/olive-tree-detector")(gd.drone.rgb)
+tw.read("flight_2026-09-12.tif", name="drone", variable="rgb")     # 3 cm
+tw.plants = model("hf://paco/olive-tree-detector")(tw.drone.rgb)
 
-gd.plants.per_zone("parcel").output("csv", "file://plantas.csv")                  # sum (extensive)
-gd.plants.output("geojson", "file://plantas.geojson")
+tw.plants.per_zone("parcel").save("plants.csv")                  # sum (extensive)
+tw.plants.save("plants.geojson")
 ```
 
 With the card (STAC MLM), the engine rescales, normalizes, tiles with overlap, batches and merges results. Before executing it validates crop, region and resolution:
@@ -221,40 +221,42 @@ With the card (STAC MLM), the engine rescales, normalizes, tiles with overlap, b
 ```python
 from agrotwin import train
 
-gd.connect("file", "analiticas.csv", as_="lab", x="lon", y="lat", crs=4326,
+tw.read("lab.csv", x="lon", y="lat", crs=4326,
            columns={"MO": "om", "P": "p_olsen", "K": "k"})
-gd.connect("sentinel1", api_key=os.environ["CDSE_KEY"])
-gd.connect("dem")
+tw.connect("sentinel1")
+tw.connect("dem")
 
 features = [
-    gd.sentinel1.vv.per_time("season", stat="median"),
-    gd.sentinel2.ndvi.per_time("season", stat=["mean", "std"]),
-    gd.dem.slope,
-    gd.dem.twi,
+    tw.sentinel1.vv.per_time("season", stat="median"),
+    tw.sentinel2.ndvi.per_time("season", stat=["mean", "std"]),
+    tw.dem.slope,
+    tw.dem.twi,
 ]
 
-m = train(target=gd.lab.om, inputs=features, algo="lightgbm", cv="spatial")
+m = train(target=tw.lab.om, inputs=features, algo="lightgbm", cv="spatial")
 m.report()                                   # R², RMSE, importance, residual map
 
-gd.om = m(*features)
-gd.om.output("cog", "file://om_2026.tif")
-m.push("hf://paco/om-olivar-andalucia")      # ONNX + card: usable from any language
+tw.om = m(*features)
+tw.om.save("om_2026.tif")
+m.push("hf://paco/om-grove-andalucia")      # ONNX + card: usable from any language
 ```
 
 ---
 
 ## 13. Outputs and triggers
 
+`.save("file.ext")` writes files and infers the format from the extension; `.output(format, uri)` covers the other destinations.
+
 ```python
-gd.n_dose.output("isoxml", "file://rx_n.zip", product="UAN-32", machine="abonadora_01")
-gd.balance.today().per_zone("sector").output("modbus", "192.168.1.50:4001", scale=10)
-gd.balance.output("ngsi-ld", "http://orion:1026", entity_type="AgriParcel")
+tw.n_dose.output("isoxml", "file://rx_n.zip", product="UAN-32", machine="spreader_01")
+tw.balance.today().per_zone("sector").output("modbus", "192.168.1.50:4001", scale=10)
+tw.balance.output("ngsi-ld", "http://orion:1026", entity_type="AgriParcel")
 
-gd.on(gd.balance.per_zone("sector") < 20).output("modbus", "192.168.1.50:4001", value=1)
-gd.every("monday 07:00").output(gd.etc.per_zone("parcel").per_time("week"), "geojson", "s3://informes/")
-gd.on_new("sentinel2").output(gd.kc.per_zone("parcel"), "http", "https://api.finquet.es/kc")
+tw.on(tw.balance.per_zone("sector") < 20).output("modbus", "192.168.1.50:4001", value=1)
+tw.every("monday 07:00").output(tw.etc.per_zone("parcel").per_time("week"), "geojson", "s3://reports/")
+tw.on_new("sentinel2").output(tw.kc.per_zone("parcel"), "http", "https://api.finquet.es/kc")
 
-gd.run(every="1h")                           # refreshes and recomputes only what is affected
+tw.run(every="1h")                           # refreshes and recomputes only what is affected
 ```
 
 ---
@@ -262,8 +264,8 @@ gd.run(every="1h")                           # refreshes and recomputes only wha
 ## 14. Scenarios
 
 ```python
-sin_riego = gd.scenario(irrigation=0)
-sin_riego.depletion.per_zone("parcel").compare(gd.depletion.per_zone("parcel"))
+no_irrigation = tw.scenario(irrigation=0)
+no_irrigation.depletion.per_zone("parcel").compare(tw.depletion.per_zone("parcel"))
 ```
 
 A scenario only recomputes what depends on the replaced layer; the rest comes from cache.
@@ -273,19 +275,19 @@ A scenario only recomputes what depends on the replaced layer; the rest comes fr
 ## 15. Irrigation network (summary of case 11.5)
 
 ```python
-gd.connect("siar", station="auto")
+tw.connect("siar", station="auto")
 
-gd.red = gd.generate("drip_network", hydrant=(345120, 4189300),
+tw.network = tw.generate("drip_network", hydrant=(345120, 4189300),
                      lateral_spacing="7m", emitter_spacing="1m", emitter_q="4l/h")
-gd.red.elevation = gd.dem.elevation.on(gd.red.nodes)
+tw.network.elevation = tw.dem.elevation.on(tw.network.nodes)
 
-gd.necesidad = (gd.etc / 0.9).per_zone(gd.red.sectors)                  # liters/day per sector
-gd.programa  = gd.necesidad / gd.red.sectors.caudal_nominal       # hours per sector
+tw.demand = (tw.etc / 0.9).per_zone(tw.network.sectors)                  # liters/day per sector
+tw.schedule  = tw.demand / tw.network.sectors.nominal_flow       # hours per sector
 
-gd.riego_real = (sim.emitter_flow * gd.programa).on(gd.grid)      # mm/day per pixel
+tw.actual_irrigation = (sim.emitter_flow * tw.schedule).on(tw.grid)      # mm/day per pixel
 
-gd.presion = sim.pressure
-gd.presion.per_zone("sector", stat="min")
+tw.pressure = sim.pressure
+tw.pressure.per_zone("sector", stat="min")
 ```
 
 ---
@@ -293,13 +295,13 @@ gd.presion.per_zone("sector", stat="min")
 ## 16. Save, reuse and view the IR
 
 ```python
-gd.save("olivar.twin.yaml")
-gd2 = GemeloDigital.load("olivar.twin.yaml", area="olivar_sur.geojson")    # template on another farm
+tw.save("grove.twin.yaml")
+tw2 = Twin.load("grove.twin.yaml", area="grove_south.geojson")    # template on another farm
 
-GemeloDigital.batch(["finca1.geojson", "finca2.geojson"], template="olivar.twin.yaml") \
+Twin.batch(["farm1.geojson", "farm2.geojson"], template="grove.twin.yaml") \
     .compute("depletion", executor="processes:8")
 
-gd.to_ir()          # the neutral graph the engine receives
+tw.to_ir()          # the neutral graph the engine receives
 ```
 
 ```json

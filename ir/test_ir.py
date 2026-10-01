@@ -176,7 +176,7 @@ def test_proto_kind_matches_schema_kind(proto):
 def test_readme_twin_yaml_block_validates():
     readme = (HERE.parent / "README.md").read_text()
     blocks = [
-        b for b in readme.split("```yaml\n")[1:] if b.lstrip().startswith("# olivar.twin.yaml")
+        b for b in readme.split("```yaml\n")[1:] if b.lstrip().startswith("# grove.twin.yaml")
     ]
     assert len(blocks) == 1
     validate.validate_graph(validate.yaml.safe_load(blocks[0].split("```")[0]))

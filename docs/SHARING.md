@@ -38,7 +38,7 @@ Goal: anyone can easily **upload** a flow or a model, others can **comment on an
 ### 2.1 What a published model is
 
 ```
-paco/olivos-satelite/
+paco/olive-trees-satellite/
 ├── model.onnx              # ONNX or safetensors (no pickle)
 ├── twin-model.yaml         # STAC MLM-compatible card (§7.1 of the README)
 ├── model.stac.json         # generated
@@ -56,7 +56,7 @@ Tags that `publish` adds: `agrotwin`, `agrotwin-model`, the task (`object-detect
    ```bash
    yolo export model=best.pt format=onnx
 
-   agrotwin publish best.onnx --name olivos-satelite
+   agrotwin publish best.onnx --name olive-trees-satellite
    #  Detected: 1×3×640×640 input, detection output
    #  ? Task: detection
    #  ? Crop: olive → OLVEU
@@ -64,13 +64,13 @@ Tags that `publish` adds: `agrotwin`, `agrotwin-model`, the task (`object-detect
    #  ? Bands: red, green, blue
    #  ? License: Apache-2.0
    #  ✓ valid card · ✓ test on example/
-   #  ✓ https://huggingface.co/paco/olivos-satelite
+   #  ✓ https://huggingface.co/paco/olive-trees-satellite
    ```
    The card, the README and the tags are generated automatically. It only asks what it cannot deduce from the ONNX.
 
 2. **Python, after training**
    ```python
-   m.push("hf://paco/om-olivar")      # the card comes from the layers used in train()
+   m.push("hf://paco/om-grove")      # the card comes from the layers used in train()
    ```
 
 3. **Web, without a terminal: upload Space.** You sign in with your HF account, drag in the `.onnx`, fill in a form (crop, resolution, bands, license, example image) and the Space validates it and creates the repo **in your account**.
@@ -88,7 +88,7 @@ You can also upload by hand on the regular HF website. In that case the nightly 
 A `.twin.yaml` **with parameters and a signature**, like a function. Inputs and outputs are catalog variables, so flows fit together.
 
 ```yaml
-flow: contar-olivos-satelite
+flow: count-olives-satellite
 version: 1.2.0
 description: Counts olive trees and detects gaps from 0.3–0.5 m satellite imagery.
 license: Apache-2.0
@@ -98,8 +98,8 @@ inputs:
   image: { variable: rgb, res: [0.3 m, 0.5 m] }
 
 outputs:
-  arboles: { variable: plants, domain: Points }
-  marras:  { variable: missing_plants, domain: Points }
+  trees: { variable: plants, domain: Points }
+  missing_trees:  { variable: missing_plants, domain: Points }
 
 requires:
   keys: []                      # e.g. [CDSE_KEY] if it uses Sentinel; never the keys themselves
@@ -109,14 +109,14 @@ uses:
   - hf://olivelab/olive-trees-sat@3f9a2c1      # pinned version
 
 layers:
-  arboles: "model('hf://olivelab/olive-trees-sat@3f9a2c1')(image)"
-  marras:  "gaps(arboles, spacing='auto')"
+  trees: "model('hf://olivelab/olive-trees-sat@3f9a2c1')(image)"
+  missing_trees:  "gaps(trees, spacing='auto')"
 ```
 
 ### 3.2 What a published flow is
 
 ```
-olivelab/contar-olivos-satelite/
+olivelab/count-olives-satellite/
 ├── flow.twin.yaml
 ├── agrotwin.lock         # exact versions (hash) of models and subflows
 ├── README.md             # description + tags (agrotwin, agrotwin-flow, crop, task…)
@@ -133,9 +133,9 @@ olivelab/contar-olivos-satelite/
 
 1. **From a script that already works** (the most common):
    ```python
-   gd.export_flow("contar-olivos-satelite",
-                  inputs={"area": gd.area, "image": gd.sat.rgb},   # what is concrete becomes a parameter
-                  outputs=["arboles", "marras"],
+   tw.export_flow("count-olives-satellite",
+                  inputs={"area": tw.area, "image": tw.sat.rgb},   # what is concrete becomes a parameter
+                  outputs=["trees", "missing_trees"],
                   example=True)                                    # cuts out a small sample
    ```
 2. **In the node editor** (static website, the engine runs in the browser): you draw, it validates live, you download or publish with an HF login.
@@ -144,14 +144,14 @@ olivelab/contar-olivos-satelite/
 ### 3.4 Publish, use, modify
 
 ```bash
-agrotwin publish ./contar-olivos-satelite
+agrotwin publish ./count-olives-satellite
 #  ✓ valid flow (types and units)
 #  ✓ pinned versions: olive-trees-sat@3f9a2c1
 #  ✓ executed with example/ → 214 trees · preview.png generated
-#  ✓ https://huggingface.co/olivelab/contar-olivos-satelite
+#  ✓ https://huggingface.co/olivelab/count-olives-satellite
 
-agrotwin run olivelab/contar-olivos-satelite --area finca.geojson --image orto.tif -o arboles.geojson
-agrotwin fork olivelab/contar-olivos-satelite      # local copy; on publish it stores forked_from
+agrotwin run olivelab/count-olives-satellite --area farm.geojson --image ortho.tif -o trees.geojson
+agrotwin fork olivelab/count-olives-satellite      # local copy; on publish it stores forked_from
 agrotwin update ./mi-flujo                         # updates the lock to new versions
 ```
 
@@ -159,19 +159,19 @@ From Python:
 
 ```python
 from agrotwin import flow
-arboles = flow("hf://olivelab/contar-olivos-satelite")(area="finca.geojson", image="orto.tif")
+trees = flow("hf://olivelab/count-olives-satellite")(area="farm.geojson", image="ortho.tif")
 ```
 
 ### 3.5 Composing flows
 
 ```yaml
-flow: olivar-mensual
+flow: grove-monthly
 uses:
-  - hf://olivelab/contar-olivos-satelite@3f9a2c1
-  - hf://agrolab/vigor-por-arbol@a81d0e4
+  - hf://olivelab/count-olives-satellite@3f9a2c1
+  - hf://agrolab/vigor-per-tree@a81d0e4
 layers:
-  arboles: "flow('contar-olivos-satelite')(area, image)"
-  vigor:   "flow('vigor-por-arbol')(arboles, ndvi=sentinel2.ndvi)"
+  trees: "flow('count-olives-satellite')(area, image)"
+  vigor:   "flow('vigor-per-tree')(trees, ndvi=sentinel2.ndvi)"
 ```
 
 The engine checks that the output of one fits the input of the other (variable, domain, units). The lock pins the whole tree: if someone updates a piece, your flow does not change until `agrotwin update`.
@@ -192,16 +192,16 @@ Only what is published on HF has likes, comments and appears in the catalog.
 ## 4. Search and run
 
 ```bash
-agrotwin search "contar olivos" --crop olive --res 0.4m
-#  ★ 128  4.6  olivelab/contar-olivos-satelite   flow · detection · 0.3–0.5 m · Apache-2.0
+agrotwin search "count olives" --crop olive --res 0.4m
+#  ★ 128  4.6  olivelab/count-olives-satellite   flow · detection · 0.3–0.5 m · Apache-2.0
 #  ★  41  4.2  paco/olive-tree-detector          model · drone 0.01–0.10 m ⚠ does not fit 0.4 m
-#  ★   9  —    uco/olivos-superintensivo         model · 0.3 m · AGPL-3.0
+#  ★   9  —    uco/olive-superintensive         model · 0.3 m · AGPL-3.0
 
-agrotwin search --kind flow --output plants --where finca.geojson
+agrotwin search --kind flow --output plants --where farm.geojson
 agrotwin search --mine                           # your repos, private ones too (with token)
 
-agrotwin info olivelab/contar-olivos-satelite    # inputs, keys it requires, code, reviews
-agrotwin run olivelab/contar-olivos-satelite --example
+agrotwin info olivelab/count-olives-satellite    # inputs, keys it requires, code, reviews
+agrotwin run olivelab/count-olives-satellite --example
 ```
 
 `search` downloads the index (`index.parquet`) and filters locally by text, kind, task, crop, resolution, validity area, input/output variables, license and rating. Anything newly published that is not yet in the index is found by querying HF directly (`--live`).
@@ -211,16 +211,16 @@ agrotwin run olivelab/contar-olivos-satelite --example
 ## 5. Comment and rate
 
 ```bash
-agrotwin like     olivelab/contar-olivos-satelite
-agrotwin review   olivelab/contar-olivos-satelite --stars 4 --text "bien en tradicional, falla en setos"
-agrotwin comments olivelab/contar-olivos-satelite
+agrotwin like     olivelab/count-olives-satellite
+agrotwin review   olivelab/count-olives-satellite --stars 4 --text "good on traditional groves, fails on hedgerows"
+agrotwin comments olivelab/count-olives-satellite
 ```
 
 HF only has likes, so reviews are **comments in Discussions with a template** that the index knows how to read:
 
 ```text
-⭐ 4/5 · olivar tradicional · Jaén · imagen 0,4 m · funcionó
-bien en tradicional, falla en setos
+⭐ 4/5 · traditional grove · Jaén · 0.4 m imagery · worked
+good on traditional groves, fails on hedgerows
 ```
 
 `review` automatically fills in the context (crop, approximate region and resolution) from your last run of that flow or model, if there is one. It never includes the geometry of your farm.

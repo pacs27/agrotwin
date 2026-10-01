@@ -33,7 +33,7 @@ The change from the initial idea ("Python first, Rust at the end") is that the *
 - `engine/` (Rust): catalog loading, UCUM units, `graph.add` with spec inference, `explain`, simple `plan`, local executor with tiles.
 - `plugins/core` (Rust): arithmetic, `expr` (formula parser), `where`, `clip`, `by`, alignment (resample, point → grid broadcast, temporal interpolation).
 - `plugins/python`: `sentinel2`, `aemet`, `file` connectors and raster reading with rasterio/xarray, as in-process plugins.
-- `bindings/python` (PyO3 + maturin): `GemeloDigital`, lazy `Layer` with operators, `@layerfn`.
+- `bindings/python` (PyO3 + maturin): `Twin`, lazy `Layer` with operators, `@layerfn`.
 - `geojson` and `cog` sinks.
 
 **Done when:** **case 11.1** (water balance) works from Python and its IR passes the conformance suite.
@@ -84,7 +84,7 @@ The change from the initial idea ("Python first, Rust at the end") is that the *
 
 **Goal:** let anyone upload, rate and reuse flows and models, **without an own server** and always running locally with their keys. See [SHARING.md](SHARING.md).
 
-- Flow format: `.twin.yaml` with typed `inputs`/`outputs`, `requires` (keys, code), pinned `uses` and `agrotwin.lock`; `gd.export_flow()` and `flow("hf://…")`.
+- Flow format: `.twin.yaml` with typed `inputs`/`outputs`, `requires` (keys, code), pinned `uses` and `agrotwin.lock`; `tw.export_flow()` and `flow("hf://…")`.
 - CLI: `search`, `info`, `run` (`--example`), `fork`, `update`, `publish`, `like`, `review`, `comments`.
 - HuggingFace as registry: `agrotwin`, `agrotwin-model`, `agrotwin-flow` tags; reviews with a template in Discussions.
 - GitHub Action that validates what is published using `example/`, applies `blocklist.yaml` and generates `index.json`/`index.parquet`.

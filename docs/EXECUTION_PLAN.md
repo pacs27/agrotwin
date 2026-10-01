@@ -121,7 +121,7 @@ Ground rules for the whole block:
 - **Check:** each connector returns a layer with the right spec from fixtures; a plugin that fails produces an error with a `fix`.
 
 ### D9 · Python binding
-- [ ] `bindings/python`: `GemeloDigital`, lazy `Layer` with operators, `@layerfn`. It builds IR and calls the engine; it does not reimplement any rule.
+- [ ] `bindings/python`: `Twin`, lazy `Layer` with operators, `@layerfn`. It builds IR and calls the engine; it does not reimplement any rule.
 - [ ] The conformance runner gets `--impl python-binding`.
 - **Check:** every conformance case passes through the binding; a test asserts the binding contains no validation or unit logic of its own (it only forwards).
 
