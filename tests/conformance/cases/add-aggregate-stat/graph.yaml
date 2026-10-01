@@ -1,0 +1,7 @@
+ir: agrotwin/1
+nodes:
+  - { id: temp, op: core/const@1, params: { value: 20, units: Cel, variable: air_temperature } }
+  - { id: parcel, op: core/const@1, params: { value: 1, units: "1" } }
+  - { id: ok, op: core/aggregate@1, inputs: [temp, parcel], params: { dim: space, to: zones } }
+  - { id: plain, op: core/const@1, params: { value: 4, units: mm } }
+  - { id: bad, op: core/aggregate@1, inputs: [plain, parcel], params: { dim: space, to: zones } }

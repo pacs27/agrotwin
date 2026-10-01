@@ -113,7 +113,8 @@ Ground rules for the whole block:
 
 ### D7 · Core operations
 - [x] D7a · `core/expr` (formula parser with unit checking), `where`, `clip`.
-- [ ] D7b · `by` and alignment (resample, point → grid broadcast, temporal interpolation) following the catalog rules (`upsample`, `cell_methods`). Needs a domain/resolution model in `Spec` first.
+- [x] D7b-1 · `core/aggregate@1` over space (`per_zone`): inputs `[values, zones]`, stats mean/sum/min/max/count, `stat` defaults from the catalog `cell_methods`; result is one value per zone (ascending labels, also returned as `<id>:zones`).
+- [ ] D7b-2 · time aggregation (`per_time`) and alignment (resample, point → grid broadcast, temporal interpolation) following the catalog rules (`upsample`, `cell_methods`). Needs a domain/resolution model in `Spec` first.
 - **Check:** one conformance `run` case per operation, including a rejected-formula case with a `fix`.
 
 ### D8 · In-process Python plugins and connectors

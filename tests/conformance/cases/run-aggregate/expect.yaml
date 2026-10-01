@@ -1,0 +1,11 @@
+run: true
+inputs:
+  temp: { width: 4, height: 2, data: [10, 20, 30, 40, 50, 60, null, 80] }
+  parcel: { width: 4, height: 2, data: [1, 1, 2, 2, 1, 5, 5, 5] }
+tiles: [1, 3, 256]
+tolerance: 1.0e-9
+outputs:
+  mean_t: { data: [26.666666666666668, 35, 70] }
+  max_t: { data: [50, 40, 80] }
+  cells: { data: [3, 2, 2] }
+  "mean_t:zones": { data: [1, 2, 5] }

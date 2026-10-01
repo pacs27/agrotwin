@@ -1,0 +1,7 @@
+ir: agrotwin/1
+nodes:
+  - { id: temp, op: core/input@1, params: { units: Cel } }
+  - { id: parcel, op: core/input@1, params: { units: "1" } }
+  - { id: mean_t, op: core/aggregate@1, inputs: [temp, parcel], params: { dim: space, to: zones, stat: mean } }
+  - { id: max_t, op: core/aggregate@1, inputs: [temp, parcel], params: { dim: space, to: zones, stat: max } }
+  - { id: cells, op: core/aggregate@1, inputs: [temp, parcel], params: { dim: space, to: zones, stat: count } }

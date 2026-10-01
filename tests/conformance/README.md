@@ -28,7 +28,7 @@ cases/add-unit-mismatch/
 
 Add error codes: `UnknownOp`, `WrongArity`, `InvalidParam`, `InvalidExpr` (a formula that does not parse or names something that is not an input), `UnknownVariable`, `InvalidUnit`, `UnitMismatch`, `Misaligned` (plus `DuplicateNodeId` and `UnknownInput`).
 
-`run` cases (`run: true`, engine only) execute the graph over small rasters bound to `core/input@1` nodes and compare every output within `tolerance`. `null` is nodata. The case lists `tiles`; the output must be the same for each tile size, which is what `halo` in the op manifest guarantees.
+`run` cases (`run: true`, engine only) execute the graph over small rasters bound to `core/input@1` nodes and compare every output within `tolerance`. `null` is nodata. The case lists `tiles`; the output must be the same for each tile size, which is what `halo` in the op manifest guarantees. An output of `core/aggregate@1` is a 1×N raster with one value per zone in ascending label order; its labels are the extra output `<id>:zones`.
 
 ```
 cases/run-focal-mean/

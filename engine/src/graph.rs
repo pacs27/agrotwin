@@ -27,6 +27,8 @@ pub enum Kind {
     Pointwise,
     /// Reads a neighborhood around each pixel, so tiles must overlap by the op's `halo`.
     Focal,
+    /// Collapses a dimension (space → zones). Needs every tile, so it can only be a final output.
+    Reduce,
 }
 
 /// Inferred description of a node's output. `variable` is a catalog alias and is only set when
@@ -147,6 +149,7 @@ const OPS: &[(&str, Arity)] = &[
     ("core/expr@1", Arity::AtLeastOne),
     ("core/where@1", Arity::Exactly(3)),
     ("core/clip@1", Arity::Exactly(1)),
+    ("core/aggregate@1", Arity::Exactly(2)),
 ];
 
 /// An open graph being built node by node.
@@ -228,6 +231,7 @@ impl Session {
             "core/expr@1" => infer_expr(node, &inputs)?,
             "core/where@1" => infer_where(node, &inputs)?,
             "core/clip@1" => infer_clip(node, inputs[0])?,
+            "core/aggregate@1" => self.infer_aggregate(node, &inputs)?,
             "core/add@1" => infer_add(node, &inputs)?,
             "core/mul@1" => infer_mul(node, &inputs)?,
             _ => infer_convert(node, inputs[0])?,
@@ -489,6 +493,119 @@ fn infer_clip(node: &Node, input: &Spec) -> Result<Spec, Error> {
         freq: input.freq.clone(),
         crs: input.crs.clone(),
     })
+}
+
+/// The statistics `core/aggregate@1` can compute, by their IR name.
+pub(crate) const STATS: &[&str] = &["mean", "sum", "min", "max", "count"];
+
+/// Maps a CF `cell_methods` word to an aggregate statistic.
+fn stat_from_cf(word: &str) -> Option<&'static str> {
+    match word {
+        "mean" => Some("mean"),
+        "sum" => Some("sum"),
+        "minimum" | "min" => Some("min"),
+        "maximum" | "max" => Some("max"),
+        _ => None,
+    }
+}
+
+/// The statistic the catalog gives for aggregating `alias` over space.
+pub(crate) fn catalog_stat(catalog: &Catalog, alias: &str) -> Option<&'static str> {
+    catalog
+        .get(alias)?
+        .cell_methods
+        .area
+        .as_deref()
+        .and_then(stat_from_cf)
+}
+
+impl Session {
+    /// `core/aggregate@1`: inputs are `[values, zones]`; `zones` holds a dimensionless label per
+    /// cell. The result is one value per zone, in ascending label order.
+    fn infer_aggregate(&self, node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
+        check_params(node, &["dim", "to", "stat"])?;
+        let required = |key: &str, want: &str| -> Result<(), Error> {
+            match optional_str(node, key)? {
+                Some(v) if v == want => Ok(()),
+                Some(v) => Err(error(
+                    Code::InvalidParam,
+                    &format!("/params/{key}"),
+                    format!("`{key}: {v}` is not supported yet (only `{want}`)"),
+                    format!("set `{key}: {want}`"),
+                )),
+                None => Err(error(
+                    Code::InvalidParam,
+                    &format!("/params/{key}"),
+                    format!("`core/aggregate@1` needs `{key}`"),
+                    format!("set `{key}: {want}`"),
+                )),
+            }
+        };
+        required("dim", "space")?;
+        required("to", "zones")?;
+        let (values, zones) = (inputs[0], inputs[1]);
+        for (j, spec) in inputs.iter().enumerate() {
+            if spec.kind == Kind::Reduce {
+                return Err(error(
+                    Code::InvalidParam,
+                    &format!("/inputs/{j}"),
+                    "an aggregate result cannot feed another op yet",
+                    "aggregate last, or request the aggregate as a final output",
+                ));
+            }
+        }
+        if !Unit::parse(&zones.units).is_ok_and(|u| u.is_dimensionless()) {
+            return Err(error(
+                Code::UnitMismatch,
+                "/inputs/1",
+                format!(
+                    "the zones layer must be dimensionless labels, got `{}`",
+                    zones.units
+                ),
+                "pass an integer label layer with units `1`",
+            ));
+        }
+        let stat = match optional_str(node, "stat")? {
+            Some(s) if STATS.contains(&s) => s,
+            Some(s) => {
+                return Err(error(
+                    Code::InvalidParam,
+                    "/params/stat",
+                    format!("unknown statistic `{s}`"),
+                    format!("use one of: {}", STATS.join(", ")),
+                ))
+            }
+            None => values
+                .variable
+                .as_deref()
+                .and_then(|a| catalog_stat(&self.catalog, a))
+                .ok_or_else(|| {
+                    error(
+                        Code::InvalidParam,
+                        "/params/stat",
+                        "no `stat` given and the catalog does not say how to aggregate this layer",
+                        format!("set `stat: <{}>`", STATS.join("|")),
+                    )
+                })?,
+        };
+        let (freq, crs) = unify_inputs(inputs)?;
+        let counting = stat == "count";
+        Ok(Spec {
+            variable: if counting {
+                None
+            } else {
+                values.variable.clone()
+            },
+            units: if counting {
+                "1".to_string()
+            } else {
+                values.units.clone()
+            },
+            kind: Kind::Reduce,
+            freq,
+            crs,
+        })
+    }
 }
 
 fn infer_focal_mean(node: &Node, input: &Spec) -> Result<Spec, Error> {

@@ -263,7 +263,10 @@ pub fn execute(
     };
 
     let tile = options.tile.max(1);
-    let mut out: HashMap<String, Raster> = outputs
+    let (reduced, mapped): (Vec<usize>, Vec<usize>) = outputs
+        .iter()
+        .partition(|&&i| graph.nodes[i].op == "core/aggregate@1");
+    let mut out: HashMap<String, Raster> = mapped
         .iter()
         .map(|&i| {
             (
@@ -272,6 +275,7 @@ pub fn execute(
             )
         })
         .collect();
+    let mut zonal: HashMap<usize, Zonal> = reduced.iter().map(|&i| (i, Zonal::default())).collect();
     for y in (0..height).step_by(tile) {
         for x in (0..width).step_by(tile) {
             let region = Region {
@@ -281,7 +285,7 @@ pub fn execute(
                 y1: (y + tile).min(height),
             };
             let mut cache = HashMap::new();
-            for &i in &outputs {
+            for &i in &mapped {
                 let values = run.eval(i, region, &mut cache)?;
                 let target = out.get_mut(&graph.nodes[i].id).expect("allocated above");
                 for row in 0..region.height() {
@@ -290,9 +294,76 @@ pub fn execute(
                         .copy_from_slice(&values[row * region.width()..(row + 1) * region.width()]);
                 }
             }
+            for &i in &reduced {
+                let cols = run.inputs_of(&graph.nodes[i], region, &mut cache)?;
+                zonal
+                    .get_mut(&i)
+                    .expect("allocated above")
+                    .add(&cols[0], &cols[1]);
+            }
         }
     }
+    for (i, z) in zonal {
+        let node = &graph.nodes[i];
+        let stat = node.params.get("stat").and_then(|v| v.as_str());
+        // `add_graph` accepted the node, so a missing `stat` was resolved from the catalog.
+        let catalog_stat = || {
+            let alias = specs.get(&node.inputs[0])?.variable.as_deref()?;
+            graph::catalog_stat(&crate::catalog::Catalog::builtin(), alias)
+        };
+        let stat = stat.or_else(catalog_stat);
+        let (labels, values) = z.finish(stat.unwrap_or("mean"));
+        out.insert(
+            format!("{}:zones", node.id),
+            Raster::new(labels.len(), 1, labels)?,
+        );
+        out.insert(node.id.clone(), Raster::new(values.len(), 1, values)?);
+    }
     Ok(out)
+}
+
+/// Per-zone accumulators filled tile by tile. Cells whose label or value is NaN are skipped.
+#[derive(Default)]
+struct Zonal {
+    /// Label → (sum, count, min, max).
+    zones: std::collections::BTreeMap<i64, (f64, f64, f64, f64)>,
+}
+
+impl Zonal {
+    fn add(&mut self, values: &[f64], labels: &[f64]) {
+        for (&v, &l) in values.iter().zip(labels) {
+            if v.is_nan() || l.is_nan() {
+                continue;
+            }
+            let z = self.zones.entry(l.round() as i64).or_insert((
+                0.0,
+                0.0,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            ));
+            z.0 += v;
+            z.1 += 1.0;
+            z.2 = z.2.min(v);
+            z.3 = z.3.max(v);
+        }
+    }
+
+    /// Ascending labels and one value per label.
+    fn finish(&self, stat: &str) -> (Vec<f64>, Vec<f64>) {
+        let labels = self.zones.keys().map(|&l| l as f64).collect();
+        let values = self
+            .zones
+            .values()
+            .map(|&(sum, n, lo, hi)| match stat {
+                "sum" => sum,
+                "count" => n,
+                "min" => lo,
+                "max" => hi,
+                _ => sum / n,
+            })
+            .collect();
+        (labels, values)
+    }
 }
 
 type Cache = HashMap<(usize, Region), std::rc::Rc<Vec<f64>>>;
