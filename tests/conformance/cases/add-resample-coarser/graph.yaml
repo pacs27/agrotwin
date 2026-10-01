@@ -1,4 +1,4 @@
 ir: agrotwin/1
 nodes:
   - { id: rain, op: core/input@1, params: { units: mm, variable: rain, freq: 1H } }
-  - { id: daily, op: core/resample@1, inputs: [rain], params: { to: day } }
+  - { id: daily, op: core/resample@1, inputs: [rain], params: { to: 1D } }

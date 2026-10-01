@@ -85,24 +85,54 @@ pub enum Freq {
     Year,
 }
 
-pub const FREQ_HELP: &str = "`<n>H`, `<n>D`, `week`, `month` or `year`";
+pub const FREQ_HELP: &str = "`<n>H` (not a multiple of 24), `<n>D`, `1W`, `1M` or `1Y`";
 
 impl Freq {
-    /// `1H`, `6H`, `1D`, `7D`, `hour`, `day`, `week`, `month`, `year`.
+    /// The one spelling of each frequency: `6H`, `1D`, `7D`, `1W`, `1M`, `1Y`. Anything else is
+    /// `None`, including equivalent spellings (`day`, `24H`, `06H`); see [`Freq::suggest`].
     pub fn parse(text: &str) -> Option<Freq> {
-        match text {
+        let freq = Self::parse_loose(text)?;
+        (freq.canonical() == text).then_some(freq)
+    }
+
+    /// The canonical text of a frequency that was written some other way, to put in a `fix`.
+    pub fn suggest(text: &str) -> Option<String> {
+        Self::parse_loose(text).map(Freq::canonical)
+    }
+
+    /// The canonical text: what `graph.add` returns in the spec.
+    pub fn canonical(self) -> String {
+        match self {
+            Freq::Hours(n) if n % 24 == 0 => format!("{}D", n / 24),
+            Freq::Hours(n) => format!("{n}H"),
+            Freq::Days(n) => format!("{n}D"),
+            Freq::Week => "1W".to_string(),
+            Freq::Month => "1M".to_string(),
+            Freq::Year => "1Y".to_string(),
+        }
+    }
+
+    /// Every spelling we can tell the meaning of: the canonical ones plus `hour`, `day`, `week`,
+    /// `month`, `year`, `24H`, `1w`, leading zeros, and so on. Only for suggesting a fix.
+    fn parse_loose(text: &str) -> Option<Freq> {
+        match text.to_ascii_lowercase().as_str() {
             "hour" => return Some(Freq::Hours(1)),
             "day" => return Some(Freq::Days(1)),
-            "week" => return Some(Freq::Week),
-            "month" => return Some(Freq::Month),
-            "year" => return Some(Freq::Year),
+            "week" | "1w" => return Some(Freq::Week),
+            "month" | "1m" => return Some(Freq::Month),
+            "year" | "1y" => return Some(Freq::Year),
             _ => {}
         }
         let count = |digits: &str| digits.parse::<i64>().ok().filter(|&n| n > 0);
-        if let Some(n) = text.strip_suffix('H').and_then(count) {
-            Some(Freq::Hours(n))
+        let lower = text.to_ascii_lowercase();
+        if let Some(n) = lower.strip_suffix('h').and_then(count) {
+            Some(if n % 24 == 0 {
+                Freq::Days(n / 24)
+            } else {
+                Freq::Hours(n)
+            })
         } else {
-            text.strip_suffix('D').and_then(count).map(Freq::Days)
+            lower.strip_suffix('d').and_then(count).map(Freq::Days)
         }
     }
 
@@ -202,9 +232,24 @@ mod tests {
     fn frequencies_parse_and_order() {
         assert_eq!(Freq::parse("1H"), Some(Freq::Hours(1)));
         assert_eq!(Freq::parse("7D"), Some(Freq::Days(7)));
-        assert_eq!(Freq::parse("week"), Some(Freq::Week));
+        assert_eq!(Freq::parse("1W"), Some(Freq::Week));
         assert_eq!(Freq::parse("0D"), None);
         assert_eq!(Freq::parse("fortnight"), None);
+        // One spelling each: equivalent ones are refused, and `suggest` names the right one.
+        for (loose, canonical) in [
+            ("day", "1D"),
+            ("week", "1W"),
+            ("24H", "1D"),
+            ("48h", "2D"),
+            ("06H", "6H"),
+            ("1d", "1D"),
+            ("month", "1M"),
+        ] {
+            assert_eq!(Freq::parse(loose), None, "{loose}");
+            assert_eq!(Freq::suggest(loose).as_deref(), Some(canonical), "{loose}");
+        }
+        assert_eq!(Freq::suggest("fortnight"), None);
+        assert_eq!(Freq::Hours(24).canonical(), "1D");
         assert!(Freq::Days(1).nominal_hours() > Freq::Hours(1).nominal_hours());
     }
 }

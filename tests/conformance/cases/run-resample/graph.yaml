@@ -6,4 +6,4 @@ nodes:
   - { id: ndvi_held, op: core/resample@1, inputs: [ndvi], params: { to: 12H, method: ffill } }
   - { id: rain_6h, op: core/resample@1, inputs: [rain], params: { to: 6H } }
   - { id: rain_split, op: core/resample@1, inputs: [rain], params: { to: 6H } }
-  - { id: rain_back, op: core/aggregate@1, inputs: [rain_split], params: { dim: time, to: day } }
+  - { id: rain_back, op: core/aggregate@1, inputs: [rain_split], params: { dim: time, to: 1D } }

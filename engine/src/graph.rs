@@ -326,10 +326,53 @@ impl Session {
             variable: variable.map(str::to_string),
             units: units.to_string(),
             kind: Kind::Source,
-            freq: optional_str(node, "freq")?.map(str::to_string),
-            crs: optional_str(node, "crs")?.map(str::to_string),
+            freq: optional_str(node, "freq")?
+                .map(|f| freq_param(f, "/params/freq").map(Freq::canonical))
+                .transpose()?,
+            crs: optional_str(node, "crs")?
+                .map(|c| crs_param(c, "/params/crs"))
+                .transpose()?,
         })
     }
+}
+
+/// A frequency in its one canonical spelling, or an `InvalidParam` at `at` that names it.
+fn freq_param(text: &str, at: &str) -> Result<Freq, Error> {
+    if let Some(freq) = Freq::parse(text) {
+        return Ok(freq);
+    }
+    let fix = match Freq::suggest(text) {
+        Some(canonical) => format!("write `{canonical}`"),
+        None => format!("use {FREQ_HELP}"),
+    };
+    Err(error(
+        Code::InvalidParam,
+        at,
+        format!("`{text}` is not a canonical frequency"),
+        fix,
+    ))
+}
+
+/// A CRS as `EPSG:<code>` (the only form), or an `InvalidParam` at `at` that says so.
+fn crs_param(text: &str, at: &str) -> Result<String, Error> {
+    let code = text.strip_prefix("EPSG:").unwrap_or("");
+    if !code.is_empty() && code.bytes().all(|b| b.is_ascii_digit()) && !code.starts_with('0') {
+        return Ok(text.to_string());
+    }
+    let digits = text
+        .rsplit([':', ' '])
+        .next()
+        .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+    let fix = match digits {
+        Some(d) => format!("write `EPSG:{}`", d.trim_start_matches('0')),
+        None => "write the CRS as `EPSG:<code>`, e.g. `EPSG:32630`".to_string(),
+    };
+    Err(error(
+        Code::InvalidParam,
+        at,
+        format!("`{text}` is not a canonical CRS"),
+        fix,
+    ))
 }
 
 /// Pixels of neighborhood on each side that `node` reads from its inputs. Part of the op
@@ -721,14 +764,7 @@ fn refine_target(node: &Node, values: &Spec) -> Result<String, Error> {
             format!("set `to` to {}", FREQ_HELP),
         ));
     };
-    let Some(target) = Freq::parse(to) else {
-        return Err(error(
-            Code::InvalidParam,
-            "/params/to",
-            format!("`{to}` is not a frequency"),
-            format!("use {}", FREQ_HELP),
-        ));
-    };
+    let target = freq_param(to, "/params/to")?;
     let from = values
         .freq
         .as_deref()
@@ -762,14 +798,7 @@ fn temporal_target(node: &Node, values: &Spec) -> Result<String, Error> {
             format!("set `to` to {}", FREQ_HELP),
         ));
     };
-    let Some(target) = Freq::parse(to) else {
-        return Err(error(
-            Code::InvalidParam,
-            "/params/to",
-            format!("`{to}` is not a frequency"),
-            format!("use {}", FREQ_HELP),
-        ));
-    };
+    let target = freq_param(to, "/params/to")?;
     let Some(from) = values.freq.as_deref() else {
         return Err(error(
             Code::Misaligned,

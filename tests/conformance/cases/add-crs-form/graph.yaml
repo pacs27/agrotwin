@@ -1,0 +1,3 @@
+ir: agrotwin/1
+nodes:
+  - { id: dem, op: core/input@1, params: { units: m, crs: "epsg:32630" } }

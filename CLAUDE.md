@@ -12,12 +12,13 @@ Declarative agronomic digital twin. Data are **layers** (variable + units + doma
 2. **All semantics live in the engine (Rust).** Bindings are thin sugar. Never reimplement unit inference, validation, planning or caching in a binding.
 3. **Twin IR is the source of truth** (`ir/`: protobuf + JSON Schema). `.twin.yaml` is the serialized IR. Operations are namespaced and versioned (`core/mul@1`); changing semantics means creating `@2`, never editing `@1`.
 4. **The client never writes a `spec`**; the engine returns it from `graph.add`. Errors surface at `graph.add` (before any download) and carry an actionable `fix`.
-5. **Do not rewrite GDAL, PROJ or GEOS.** Orchestration (IR, graph, optimizer, planner, cache, fusion) is ours; geospatial primitives are not.
-6. **The catalog is an index over standards** (CF, STAC, ISOBUS DDI, EPPO, UCUM), not a new vocabulary. Use the standard id when one exists, otherwise `agrotwin:<alias>`. `catalog/context.jsonld` is generated from `catalog/variables.yaml`; never edit it by hand.
-7. **Plugins share one contract, four runtimes** (native Rust, in-process, WASM, remote). The engine sees an `Operator`, not the runtime. Portable by default: text rules and ONNX models.
-8. **Heavy kernels start as Python plugins and move to Rust only after profiling.**
-9. **Conformance suite** (`tests/conformance/`) is shared by every binding; a binding is done when it passes all of it.
-10. **Local-first sharing.** Flows and models are shared through HuggingFace and always run locally with the user's own keys; no own server required.
+5. **Every parameter has one canonical spelling, and the engine accepts only that one.** No aliases, case variants or equivalent forms: `1D` (not `day`, `24H`, `1d`), `EPSG:32630` (not `epsg:32630`, `32630`), lowercase enum words (`sum`, `linear`), UCUM for units, catalog aliases for variables, ISO 8601 for times (always written canonically in outputs). A non-canonical value is an `InvalidParam` whose `fix` names the canonical form; it is never silently accepted or converted. So the specs from `graph.add` and the serialized IR are deterministic (usable as cache keys, diffable). Friendlier spellings belong in bindings (`tw.rain(freq="day")` emits `1D`), never in the engine. A new parameter ships with its canonical form, one parser in the engine (`time.rs`, `units.rs`, the helpers in `graph.rs`) and a rejection case in `tests/conformance/`.
+6. **Do not rewrite GDAL, PROJ or GEOS.** Orchestration (IR, graph, optimizer, planner, cache, fusion) is ours; geospatial primitives are not.
+7. **The catalog is an index over standards** (CF, STAC, ISOBUS DDI, EPPO, UCUM), not a new vocabulary. Use the standard id when one exists, otherwise `agrotwin:<alias>`. `catalog/context.jsonld` is generated from `catalog/variables.yaml`; never edit it by hand.
+8. **Plugins share one contract, four runtimes** (native Rust, in-process, WASM, remote). The engine sees an `Operator`, not the runtime. Portable by default: text rules and ONNX models.
+9. **Heavy kernels start as Python plugins and move to Rust only after profiling.**
+10. **Conformance suite** (`tests/conformance/`) is shared by every binding; a binding is done when it passes all of it.
+11. **Local-first sharing.** Flows and models are shared through HuggingFace and always run locally with the user's own keys; no own server required.
 
 ## Planned layout
 

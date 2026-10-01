@@ -1,0 +1,6 @@
+add: true
+specs:
+  rain: {freq: 6H, crs: "EPSG:32630"}
+  daily: {freq: 1D, kind: temporal}
+  weekly: {freq: 1W}
+  hourly: {freq: 1H, crs: "EPSG:32630"}

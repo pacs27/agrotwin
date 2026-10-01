@@ -1,0 +1,6 @@
+ir: agrotwin/1
+nodes:
+  - { id: rain, op: core/input@1, params: { units: mm, variable: rain, freq: 6H, crs: "EPSG:32630" } }
+  - { id: daily, op: core/aggregate@1, inputs: [rain], params: { dim: time, to: 1D } }
+  - { id: weekly, op: core/aggregate@1, inputs: [daily], params: { dim: time, to: 1W } }
+  - { id: hourly, op: core/resample@1, inputs: [rain], params: { to: 1H } }

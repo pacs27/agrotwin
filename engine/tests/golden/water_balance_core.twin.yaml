@@ -5,8 +5,8 @@ catalog: 0.1.0
 crop: olive
 
 nodes:
-  - { id: ndvi, op: core/const@1, params: { value: 0.6, variable: ndvi, freq: 1d, crs: "EPSG:25830" } }
-  - { id: et0, op: core/const@1, params: { value: 4.5, units: mm/d, variable: et0, freq: 1d, crs: "EPSG:25830" } }
+  - { id: ndvi, op: core/const@1, params: { value: 0.6, variable: ndvi, freq: 1D, crs: "EPSG:25830" } }
+  - { id: et0, op: core/const@1, params: { value: 4.5, units: mm/d, variable: et0, freq: 1D, crs: "EPSG:25830" } }
   - { id: rain, op: core/const@1, params: { value: 2.0, units: mm, variable: rain } }
   - { id: irrigation, op: core/const@1, params: { value: 8.0, units: mm, variable: irrigation } }
   - { id: soil_taw, op: core/const@1, params: { value: 120, units: mm/m, variable: taw } }
