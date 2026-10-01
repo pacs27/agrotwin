@@ -13,6 +13,15 @@ import yaml
 SCHEMA = json.loads((Path(__file__).parent / "twin.schema.json").read_text())
 
 
+class GraphError(ValueError):
+    """A structural graph error: a stable `code` plus a JSON-pointer `where`."""
+
+    def __init__(self, code: str, where: str, detail: str):
+        super().__init__(detail)
+        self.code = code
+        self.where = where
+
+
 def validate_schema(graph: dict, definition: str | None = None) -> None:
     schema = SCHEMA
     if definition is not None:
@@ -25,22 +34,30 @@ def validate_schema(graph: dict, definition: str | None = None) -> None:
 
 
 def validate_graph(graph: dict) -> None:
-    """Raise ValueError on duplicate ids, dangling inputs or cycles."""
+    """Raise GraphError (a ValueError) on duplicate ids, dangling inputs or cycles."""
     validate_schema(graph)
     deps: dict[str, list[str]] = {}
-    for node in graph["nodes"]:
+    index: dict[str, int] = {}
+    for i, node in enumerate(graph["nodes"]):
         if node["id"] in deps:
-            raise ValueError(f"duplicate node id: {node['id']}")
+            raise GraphError(
+                "DuplicateNodeId", f"/nodes/{i}/id", f"duplicate node id: {node['id']}"
+            )
         deps[node["id"]] = node.get("inputs", [])
+        index[node["id"]] = i
     for node_id, inputs in deps.items():
-        for ref in inputs:
+        for j, ref in enumerate(inputs):
             if ref not in deps:
-                raise ValueError(f"node {node_id!r} has unknown input {ref!r}")
+                raise GraphError(
+                    "UnknownInput",
+                    f"/nodes/{index[node_id]}/inputs/{j}",
+                    f"node {node_id!r} has unknown input {ref!r}",
+                )
     state: dict[str, int] = {}
 
     def visit(node_id: str) -> None:
         if state.get(node_id) == 1:
-            raise ValueError(f"cycle through node {node_id!r}")
+            raise GraphError("Cycle", f"/nodes/{index[node_id]}", f"cycle through node {node_id!r}")
         if state.get(node_id) == 2:
             return
         state[node_id] = 1

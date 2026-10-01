@@ -1,0 +1,3 @@
+# Case 11.1 of the README, shared with the IR examples so the two cannot drift.
+graph: ../../../../ir/examples/water_balance.twin.yaml
+valid: true

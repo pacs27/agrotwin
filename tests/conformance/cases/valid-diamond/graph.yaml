@@ -1,0 +1,14 @@
+ir: agrotwin/1
+nodes:
+  - id: a
+    op: core/const@1
+    params: { value: 2 }
+  - id: b
+    op: core/mul@1
+    inputs: [a, a]
+  - id: c
+    op: core/add@1
+    inputs: [a, b]
+  - id: d
+    op: core/add@1
+    inputs: [b, c]

@@ -1,0 +1,7 @@
+ir: agrotwin/1
+nodes:
+  - id: a
+    op: core/const@1
+  - id: b
+    op: core/mul@1
+    inputs: [a, missing]

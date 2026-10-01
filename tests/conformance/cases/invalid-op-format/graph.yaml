@@ -1,0 +1,4 @@
+ir: agrotwin/1
+nodes:
+  - id: a
+    op: core/mul

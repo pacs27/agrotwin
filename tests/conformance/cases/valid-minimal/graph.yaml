@@ -1,0 +1,4 @@
+ir: agrotwin/1
+nodes:
+  - id: ndvi
+    op: sentinel2/ndvi@1

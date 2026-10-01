@@ -31,7 +31,7 @@ Single entry point (also what CI runs):
 just check    # fmt + lint + test + conformance
 ```
 
-Individual recipes: `just fmt | lint | deny | test | conformance`; `just catalog` regenerates `catalog/context.jsonld`, `just catalog-verify` checks `cf:` ids against the live CF table (network, CI only). Rust and conformance recipes switch on when `Cargo.toml` and `tests/conformance/run.py` (C3) exist. Toolchains are pinned in `rust-toolchain.toml`, `.python-version` (3.12) and `.nvmrc` (22). Needed locally: `just`, `uv`, `maturin`, `pnpm`, and a Rust toolchain (rustup honors the pin; a Homebrew Rust ignores it).
+Individual recipes: `just fmt | lint | deny | test | conformance`; `just catalog` regenerates `catalog/context.jsonld`, `just catalog-verify` checks `cf:` ids against the live CF table (network, CI only). The Rust recipes switch on when `Cargo.toml` exists; `just conformance` runs `tests/conformance/run.py` (validation cases for now). Toolchains are pinned in `rust-toolchain.toml`, `.python-version` (3.12) and `.nvmrc` (22). Needed locally: `just`, `uv`, `maturin`, `pnpm`, and a Rust toolchain (rustup honors the pin; a Homebrew Rust ignores it).
 
 ## Conventions
 

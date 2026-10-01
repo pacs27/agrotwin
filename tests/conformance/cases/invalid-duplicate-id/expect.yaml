@@ -1,0 +1,2 @@
+valid: false
+error: { code: DuplicateNodeId, where: /nodes/1/id }

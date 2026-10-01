@@ -1,0 +1,79 @@
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["pyyaml", "jsonschema"]
+# ///
+"""Conformance runner (phase 0: validation only).
+
+Every case is a directory under `cases/` with a `graph.yaml` and an `expect.yaml`:
+
+    valid: true                      # the graph must validate
+    valid: false                     # it must be rejected, with this error
+    error: {code: Cycle, where: /nodes/0}
+    graph: ../../path/to/graph.yaml  # optional: use a graph that lives elsewhere
+
+Error codes and JSON-pointer locations are part of the contract: every binding must report the
+same ones. The reference implementation is `ir/validate.py` until the engine takes over; later
+phases add execution cases (inputs and expected output) next to these.
+"""
+
+import sys
+from pathlib import Path
+
+import jsonschema
+import yaml
+
+HERE = Path(__file__).parent
+CASES = HERE / "cases"
+sys.path.insert(0, str(HERE.parent.parent / "ir"))
+import validate
+
+
+def pointer(path) -> str:
+    return "".join(f"/{p}" for p in path)
+
+
+def outcome(graph: dict) -> dict:
+    """What the reference validator says about a graph, in the shape of `expect.yaml`."""
+    try:
+        validate.validate_graph(graph)
+    except jsonschema.ValidationError as e:
+        return {
+            "valid": False,
+            "error": {"code": "SchemaViolation", "where": pointer(e.absolute_path)},
+        }
+    except validate.GraphError as e:
+        return {"valid": False, "error": {"code": e.code, "where": e.where}}
+    return {"valid": True}
+
+
+def run_case(case: Path) -> str | None:
+    """Return None if the case passes, else a one-line reason."""
+    expect_file = case / "expect.yaml"
+    if not expect_file.is_file():
+        return "missing expect.yaml"
+    expect = yaml.safe_load(expect_file.read_text())
+    graph_file = (case / expect.get("graph", "graph.yaml")).resolve()
+    if not graph_file.is_file():
+        return f"missing graph: {graph_file}"
+    want = {k: expect[k] for k in ("valid", "error") if k in expect}
+    got = outcome(yaml.safe_load(graph_file.read_text()))
+    return None if got == want else f"expected {want}, got {got}"
+
+
+def main() -> int:
+    cases = sorted(p for p in CASES.iterdir() if p.is_dir())
+    if not cases:
+        print("no conformance cases found")
+        return 1
+    failed = 0
+    for case in cases:
+        reason = run_case(case)
+        if reason:
+            failed += 1
+        print(f"{'FAIL' if reason else 'ok  '} {case.name}" + (f": {reason}" if reason else ""))
+    print(f"{len(cases) - failed}/{len(cases)} cases passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

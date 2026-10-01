@@ -1,0 +1,4 @@
+ir: agrotwin/2
+nodes:
+  - id: a
+    op: core/const@1

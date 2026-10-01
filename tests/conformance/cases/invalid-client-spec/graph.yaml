@@ -1,0 +1,6 @@
+# The client never writes a spec; the engine returns it from graph.add.
+ir: agrotwin/1
+nodes:
+  - id: a
+    op: core/const@1
+    spec: { variable: cf:air_temperature, units: K }

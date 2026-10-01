@@ -10,15 +10,15 @@ default:
 fmt:
     if [ -f Cargo.toml ]; then cargo fmt --all --check; fi
     git diff --check
-    uv run --project bindings/python ruff format --check --config bindings/python/pyproject.toml bindings/python catalog ir
+    uv run --project bindings/python ruff format --check --config bindings/python/pyproject.toml bindings/python catalog ir tests/conformance
 
 # Static checks: repo hygiene, plus clippy once there is Rust code.
 lint:
     uvx cffconvert --validate
-    uvx yamllint .github CITATION.cff .yamllint.yml catalog ir
+    uvx yamllint .github CITATION.cff .yamllint.yml catalog ir tests/conformance
     uv run catalog/build.py --check
     uvx --from grpcio-tools python -m grpc_tools.protoc -Iir --descriptor_set_out=/dev/null ir/twin.proto
-    uv run --with ruff ruff check --config bindings/python/pyproject.toml catalog ir
+    uv run --with ruff ruff check --config bindings/python/pyproject.toml catalog ir tests/conformance
     for f in $(git ls-files '*.json'); do python3 -m json.tool "$f" > /dev/null; done
     uvx --from actionlint-py actionlint
     if [ -f Cargo.toml ]; then cargo clippy --workspace --all-targets -- -D warnings; fi
@@ -40,8 +40,9 @@ test:
     uv run --project bindings/python pytest -q bindings/python
     uv run --with pytest --with pyyaml --with jsonschema pytest -q catalog
     uv run --with pytest --with pyyaml --with jsonschema --with grpcio-tools pytest -q ir
+    uv run --with pytest --with pyyaml --with jsonschema pytest -q tests/conformance
 
 conformance:
-    if [ -f tests/conformance/run.py ]; then uv run tests/conformance/run.py; fi
+    uv run tests/conformance/run.py
 
 check: fmt lint deny test conformance

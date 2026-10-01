@@ -68,8 +68,9 @@ Builds on what the README already covers (JSON-LD catalog, CF/SDM/UCUM/EPPO mapp
 - **Check:** `just check` compiles the proto and runs those tests. Confirmed to fail when a proto field is removed or the op-id pattern is loosened.
 
 ### C3 · Conformance suite
-- [ ] `tests/conformance/` with the first IR graphs and their expected output, and a runner that only validates for now.
-- **Check:** the runner passes in CI; this closes phase 0 ("Done when" in the ROADMAP).
+- [x] `tests/conformance/` with the first IR graphs and their expected output, and a runner that only validates for now.
+- Cases are directories (`graph.yaml` + `expect.yaml`: `valid`, or an `error` with `code` and JSON-pointer `where`). 10 cases: 3 valid (minimal, diamond, case 11.1 reused from `ir/examples`) and 7 invalid, covering all four error codes (`SchemaViolation`, `DuplicateNodeId`, `UnknownInput`, `Cycle`). `ir/validate.py` now raises `GraphError` with a code and location so bindings can be compared on them. `test_runner.py` (16 tests) also checks the runner itself reports wrong expectations and missing files.
+- **Check:** `just check` runs the runner; CI runs the same. Confirmed to fail when a case's expected location is changed and when the schema starts accepting a client `spec`. This closes phase 0 ("Done when" in the ROADMAP).
 
 ---
 
