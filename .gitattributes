@@ -1,0 +1,11 @@
+* text=auto eol=lf
+*.tif   binary
+*.tiff  binary
+*.parquet binary
+*.onnx  binary
+*.pt    binary
+*.safetensors binary
+*.png   binary
+*.jpg   binary
+*.proto text
+*.lock  -diff
