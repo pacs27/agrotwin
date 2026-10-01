@@ -1,0 +1,47 @@
+# agrotwin
+
+Declarative agronomic digital twin. Data are **layers** (variable + units + domain + resolution + frequency + resampling rule) that combine through formulas, rules and AI models and leave through sinks (GeoJSON, COG, ISOXML, Modbus, APIs).
+
+> Everything is a variable, at a place and a time. You ask for variables; the system works out how to get, align and compute them.
+
+**Status: design phase.** The design is in `README.md` (long, Spanish, being edited by other sessions) and `docs/`. Code is built following `docs/EXECUTION_PLAN.md`; read it first to know the current step.
+
+## Design invariants (do not break without discussing)
+
+1. **The API is a graph format, not a library.** Clients (Python, JS, CLI, MCP, web editor) build a Twin IR graph; one engine executes it.
+2. **All semantics live in the engine (Rust).** Bindings are thin sugar. Never reimplement unit inference, validation, planning or caching in a binding.
+3. **Twin IR is the source of truth** (`ir/`: protobuf + JSON Schema). `.twin.yaml` is the serialized IR. Operations are namespaced and versioned (`core/mul@1`); changing semantics means creating `@2`, never editing `@1`.
+4. **The client never writes a `spec`**; the engine returns it from `graph.add`. Errors surface at `graph.add` (before any download) and carry an actionable `fix`.
+5. **Do not rewrite GDAL, PROJ or GEOS.** Orchestration (IR, graph, optimizer, planner, cache, fusion) is ours; geospatial primitives are not.
+6. **The catalog is an index over standards** (CF, STAC, ISOBUS DDI, EPPO, UCUM), not a new vocabulary. Use the standard id when one exists, otherwise `agrotwin:<alias>`. `catalog/context.jsonld` is generated from `catalog/variables.yaml`; never edit it by hand.
+7. **Plugins share one contract, four runtimes** (native Rust, in-process, WASM, remote). The engine sees an `Operator`, not the runtime. Portable by default: text rules and ONNX models.
+8. **Heavy kernels start as Python plugins and move to Rust only after profiling.**
+9. **Conformance suite** (`tests/conformance/`) is shared by every binding; a binding is done when it passes all of it.
+10. **Local-first sharing.** Flows and models are shared through HuggingFace and always run locally with the user's own keys; no own server required.
+
+## Planned layout
+
+`ir/` · `catalog/` · `engine/` (Rust crate) · `plugins/{core,onnx,sinks,hydraulics,python}` · `bindings/{python,js,wasm}` · `cli/` · `server/` (optional) · `web/` · `tests/conformance/` · `examples/`. Full tree in README §14. Only create folders when their step in the plan is reached.
+
+## Commands
+
+Pending until plan step B1 (toolchains). Once it exists, the single entry point is:
+
+```
+just check    # fmt + lint + test + conformance (also run by CI)
+```
+
+Until then there is nothing to build; validate what exists (e.g. `uvx cffconvert --validate` for `CITATION.cff`).
+
+## Conventions
+
+- **Everything in the repo is written in English**: code, comments, docs, commit messages, issues, PRs. (Chat with the user is in Spanish. Existing README/docs are still Spanish; do not rewrite them unasked.)
+- Rust: `rustfmt` + `clippy -D warnings`. Python: `ruff` + `pytest`, managed with `uv`. Python pinned to 3.12 (not the system 3.14).
+- One plan step = one commit or short PR, with its check pasted in the description. Never advance past a failing check.
+- Small synthetic fixtures only; never real farm data, keys or credentials. Data formats (`*.tif`, `*.parquet`, `*.onnx`, `*.zarr`) are gitignored except under `tests/`.
+
+## Do not touch
+
+- `README.md` and `docs/{ARCHITECTURE,ROADMAP,EXAMPLES,SHARING}.md`: other sessions edit them. Link to them, do not rewrite them.
+- `LICENSE` (official Apache-2.0 text, unedited).
+- Generated files (`catalog/context.jsonld`, generated IR types).
