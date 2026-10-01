@@ -73,6 +73,9 @@ pub fn read_file(path: impl AsRef<Path>, units: &str) -> Result<Layer, Error> {
         }
     };
     let crs = georef.as_ref().and_then(|g| epsg(&g.projection_wkt));
+    let resolution = georef
+        .as_ref()
+        .and_then(|g| pixel_size(g.geo_transform[1], crs.as_deref()));
     Ok(Layer {
         raster,
         spec: Spec {
@@ -81,9 +84,22 @@ pub fn read_file(path: impl AsRef<Path>, units: &str) -> Result<Layer, Error> {
             kind: Kind::Source,
             freq: None,
             crs,
+            resolution,
         },
         georef,
     })
+}
+
+/// The pixel size with its unit, when the CRS says which one it is: degrees for `EPSG:4326`,
+/// metres for WGS 84 / UTM. Other CRSs are left unsaid rather than guessed.
+fn pixel_size(step: f64, crs: Option<&str>) -> Option<String> {
+    let code: u32 = crs?.strip_prefix("EPSG:")?.parse().ok()?;
+    let unit = match code {
+        4326 => "deg",
+        32601..=32660 | 32701..=32760 => "m",
+        _ => return None,
+    };
+    crate::graph::resolution_canonical(&format!("{}{unit}", step.abs())).ok()
 }
 
 #[cfg(feature = "gdal")]

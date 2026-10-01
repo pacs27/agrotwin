@@ -117,7 +117,8 @@ Ground rules for the whole block:
 - [x] D7b-2a · `core/aggregate@1` over time (`per_time`): `dim: time`, `to` a frequency (e.g. `6h`, `1d`, `1w`; canonical `PT6H`, `P1D`, `P1W`), `stat` defaulting from the catalog `cell_methods.time`. Inputs are series (a raster per time, `execute_series`); the result is a layer on the coarser axis and can feed other ops. `graph.add` rejects an input without `freq` or a target that is not coarser (`Misaligned`).
 - [x] D7b-2b · temporal alignment: `core/resample@1` (`to` a finer frequency in its canonical form, `method` linear|ffill|uniform|constant defaulting from the catalog `upsample.time`). Rejects a `to` that is not finer or an input without `freq` (`Misaligned`), and a missing `method` the catalog cannot supply.
 - [x] D7b-2b' · one language (CLAUDE.md invariant 5): the engine reads many spellings and writes one. Frequencies → ISO 8601 durations (`12min`, `720s`, `daily` → `PT12M`, `P1D`), instants → `YYYY-MM-DDTHH:MM:SSZ`, CRS → `EPSG:<code>`, enums lowercased. `normalize_node` runs inside `graph.add` and reports what it rewrote (`normalized`); ambiguous or unreadable values are `InvalidParam` with a `fix`.
-- [ ] D7b-2c · spatial alignment (resample to a grid, point → grid), once the spec carries a domain and resolution.
+- [x] D7b-2c-1 · `resolution` in the spec (`10m`, `0.0001deg`; `10 metres` is read, a bare `10` is an `InvalidParam`). Sources set it, ops unify it (`Misaligned` if inputs disagree), plugin specs are checked, the file connector fills it for GeoTIFFs in `EPSG:4326` and UTM.
+- [ ] D7b-2c-2 · domain (bbox) in the spec and spatial alignment (`core/regrid@1` to a resolution, point → grid).
 - **Check:** one conformance `run` case per operation, including a rejected-formula case with a `fix`.
 
 ### D8 · In-process Python plugins and connectors

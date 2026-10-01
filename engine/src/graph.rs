@@ -37,7 +37,7 @@ pub enum Kind {
 }
 
 /// Inferred description of a node's output. `variable` is a catalog alias and is only set when
-/// the result is that quantity; a product of two layers is not one. `freq` and `crs` are set by
+/// the result is that quantity; a product of two layers is not one. `freq`, `crs` and `resolution` are set by
 /// sources and must agree between the inputs of an op.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spec {
@@ -49,6 +49,8 @@ pub struct Spec {
     pub freq: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crs: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -323,9 +325,9 @@ impl Session {
     fn infer_source(&self, node: &Node) -> Result<Spec, Error> {
         let is_const = node.op == "core/const@1";
         let allowed: &[&str] = if is_const {
-            &["value", "units", "variable", "freq", "crs"]
+            &["value", "units", "variable", "freq", "crs", "resolution"]
         } else {
-            &["units", "variable", "freq", "crs"]
+            &["units", "variable", "freq", "crs", "resolution"]
         };
         check_params(node, allowed)?;
         if is_const && !node.params.get("value").is_some_and(Value::is_number) {
@@ -372,6 +374,7 @@ impl Session {
             kind: Kind::Source,
             freq: optional_str(node, "freq")?.map(str::to_string),
             crs: optional_str(node, "crs")?.map(str::to_string),
+            resolution: optional_str(node, "resolution")?.map(str::to_string),
         })
     }
 }
@@ -448,6 +451,9 @@ pub fn normalize_node(
             if let Some(t) = text(&out, "crs") {
                 set(&mut out, "crs", crs_canonical(&t)?);
             }
+            if let Some(t) = text(&out, "resolution") {
+                set(&mut out, "resolution", resolution_canonical(&t)?);
+            }
         }
         "core/aggregate@1" => {
             for key in ["dim", "stat"] {
@@ -498,6 +504,30 @@ pub(crate) fn crs_canonical(text: &str) -> Result<String, Error> {
     ))
 }
 
+/// Pixel size as `<number><unit>` with unit `m` or `deg`: `10m`, `10 m`, `10 metres`, `0.5deg`.
+/// A bare number is refused: it is metres in a projected CRS and degrees in a geographic one.
+pub(crate) fn resolution_canonical(text: &str) -> Result<String, Error> {
+    let t = text.trim().to_ascii_lowercase();
+    let split = t
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(t.len());
+    let (num, unit) = t.split_at(split);
+    let unit = match unit.trim() {
+        "m" | "meter" | "meters" | "metre" | "metres" => Some("m"),
+        "deg" | "degree" | "degrees" | "°" => Some("deg"),
+        _ => None,
+    };
+    match (num.parse::<f64>(), unit) {
+        (Ok(n), Some(u)) if n.is_finite() && n > 0.0 => Ok(format!("{n}{u}")),
+        _ => Err(error(
+            Code::InvalidParam,
+            "/params/resolution",
+            format!("`{text}` is not a pixel size"),
+            "write the resolution with its unit: `10m` (metres) or `0.0001deg` (degrees)",
+        )),
+    }
+}
+
 /// Pixels of neighborhood on each side that `node` reads from its inputs. Part of the op
 /// manifest: the executor overlaps tiles by this much.
 pub fn halo(node: &Node) -> usize {
@@ -517,13 +547,16 @@ fn focal_radius(node: &Node) -> Option<usize> {
     }
 }
 
-/// `freq`/`crs` shared by all inputs, or `Misaligned` at the first input that disagrees.
-fn unify_inputs(inputs: &[&Spec]) -> Result<(Option<String>, Option<String>), Error> {
-    let (mut freq, mut crs): (Option<String>, Option<String>) = (None, None);
+/// `freq`/`crs`/`resolution` shared by all inputs, or `Misaligned` at the first input that disagrees.
+type Shared = (Option<String>, Option<String>, Option<String>);
+
+fn unify_inputs(inputs: &[&Spec]) -> Result<Shared, Error> {
+    let (mut freq, mut crs, mut resolution): Shared = (None, None, None);
     for (j, spec) in inputs.iter().enumerate() {
         for (what, have, want) in [
             ("frequency", &mut freq, &spec.freq),
             ("crs", &mut crs, &spec.crs),
+            ("resolution", &mut resolution, &spec.resolution),
         ] {
             match (&*have, want) {
                 (Some(x), Some(y)) if x != y => {
@@ -539,7 +572,7 @@ fn unify_inputs(inputs: &[&Spec]) -> Result<(Option<String>, Option<String>), Er
             }
         }
     }
-    Ok((freq, crs))
+    Ok((freq, crs, resolution))
 }
 
 fn terms_of(spec: &Spec, j: usize) -> Result<Terms, Error> {
@@ -572,13 +605,14 @@ fn infer_expr(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
     let units = expr
         .units(&terms)
         .map_err(|e| error(Code::UnitMismatch, "/params/expr", e.detail, e.fix))?;
-    let (freq, crs) = unify_inputs(inputs)?;
+    let (freq, crs, resolution) = unify_inputs(inputs)?;
     Ok(Spec {
         variable: None,
         units: units.render(),
         kind: Kind::Pointwise,
         freq,
         crs,
+        resolution,
     })
 }
 
@@ -611,7 +645,7 @@ fn infer_where(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
             ),
         ));
     }
-    let (freq, crs) = unify_inputs(inputs)?;
+    let (freq, crs, resolution) = unify_inputs(inputs)?;
     Ok(Spec {
         variable: if inputs[1].variable == inputs[2].variable {
             inputs[1].variable.clone()
@@ -622,6 +656,7 @@ fn infer_where(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
         kind: Kind::Pointwise,
         freq,
         crs,
+        resolution,
     })
 }
 
@@ -666,6 +701,7 @@ fn infer_clip(node: &Node, input: &Spec) -> Result<Spec, Error> {
         kind: Kind::Pointwise,
         freq: input.freq.clone(),
         crs: input.crs.clone(),
+        resolution: input.resolution.clone(),
     })
 }
 
@@ -780,6 +816,7 @@ impl Session {
                 kind: Kind::Temporal,
                 freq: Some(freq),
                 crs: values.crs.clone(),
+                resolution: values.resolution.clone(),
             });
         }
         match optional_str(node, "to")? {
@@ -813,13 +850,14 @@ impl Session {
                 "pass an integer label layer with units `1`",
             ));
         }
-        let (freq, crs) = unify_inputs(inputs)?;
+        let (freq, crs, resolution) = unify_inputs(inputs)?;
         Ok(Spec {
             variable,
             units,
             kind: Kind::Reduce,
             freq,
             crs,
+            resolution,
         })
     }
 }
@@ -873,6 +911,7 @@ impl Session {
             kind: Kind::Temporal,
             freq: Some(to),
             crs: input.crs.clone(),
+            resolution: input.resolution.clone(),
         })
     }
 }
@@ -968,6 +1007,7 @@ fn infer_focal_mean(node: &Node, input: &Spec) -> Result<Spec, Error> {
         kind: Kind::Focal,
         freq: input.freq.clone(),
         crs: input.crs.clone(),
+        resolution: input.resolution.clone(),
     })
 }
 
@@ -1071,6 +1111,7 @@ fn infer_add(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
         kind: Kind::Pointwise,
         freq: unify("frequency", &inputs[0].freq, &inputs[1].freq)?,
         crs: unify("crs", &inputs[0].crs, &inputs[1].crs)?,
+        resolution: unify("resolution", &inputs[0].resolution, &inputs[1].resolution)?,
     })
 }
 
@@ -1090,6 +1131,7 @@ fn infer_mul(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
         kind: Kind::Pointwise,
         freq: unify("frequency", &inputs[0].freq, &inputs[1].freq)?,
         crs: unify("crs", &inputs[0].crs, &inputs[1].crs)?,
+        resolution: unify("resolution", &inputs[0].resolution, &inputs[1].resolution)?,
     })
 }
 
@@ -1114,6 +1156,7 @@ fn infer_convert(node: &Node, input: &Spec) -> Result<Spec, Error> {
         kind: Kind::Pointwise,
         freq: input.freq.clone(),
         crs: input.crs.clone(),
+        resolution: input.resolution.clone(),
     })
 }
 

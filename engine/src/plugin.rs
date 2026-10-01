@@ -204,6 +204,12 @@ impl Registry {
                     .map_err(|e| bad(e.detail, e.fix.first().cloned().unwrap_or_default()))?,
             );
         }
+        if let Some(res) = &spec.resolution {
+            spec.resolution = Some(
+                crate::graph::resolution_canonical(res)
+                    .map_err(|e| bad(e.detail, e.fix.first().cloned().unwrap_or_default()))?,
+            );
+        }
         Ok(spec)
     }
 }

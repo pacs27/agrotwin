@@ -200,6 +200,7 @@ fn describe(spec: &Spec) -> String {
         ("variable", &spec.variable),
         ("freq", &spec.freq),
         ("crs", &spec.crs),
+        ("resolution", &spec.resolution),
     ] {
         if let Some(v) = value {
             let _ = write!(s, " {label}={v}");

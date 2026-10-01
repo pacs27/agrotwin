@@ -150,7 +150,7 @@ impl Operator for PyOperator {
                 fail(
                     format!("`{op}` infer returned a malformed spec: {e}"),
                     "return `{\"units\": \"mm\", \"kind\": \"pointwise\" | \"source\", \
-                     \"freq\"?: ..., \"crs\"?: ...}`"
+                     \"freq\"?: ..., \"crs\"?: ..., \"resolution\"?: ...}`"
                         .to_string(),
                     None,
                 )

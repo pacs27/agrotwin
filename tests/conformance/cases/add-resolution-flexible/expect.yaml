@@ -1,0 +1,6 @@
+add: true
+specs:
+  a: {resolution: 10m}
+  ab: {resolution: 10m}
+normalized:
+  a: {resolution: 10m}
