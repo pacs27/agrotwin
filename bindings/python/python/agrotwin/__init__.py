@@ -19,11 +19,13 @@ from ._native import (
     version,
     write,
 )
+from .train import Model, train
 from .twin import Layer, Twin
 
 __all__ = [
     "AgrotwinError",
     "Layer",
+    "Model",
     "PluginFailure",
     "Plugins",
     "Twin",
@@ -34,6 +36,7 @@ __all__ = [
     "plan",
     "read_file",
     "run",
+    "train",
     "validate",
     "version",
     "write",

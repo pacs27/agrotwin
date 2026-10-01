@@ -9,8 +9,11 @@ requires-python = ">=3.12"
 license = { text = "Apache-2.0" }
 dynamic = ["version"]
 
+[project.optional-dependencies]
+train = ["numpy>=1.26", "scikit-learn>=1.5", "skl2onnx>=1.17", "onnx>=1.16"]
+
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.8", "pyyaml>=6"]
+dev = ["pytest>=8", "ruff>=0.8", "pyyaml>=6", "numpy>=1.26", "scikit-learn>=1.5", "skl2onnx>=1.17", "onnx>=1.16"]
 
 [tool.maturin]
 features = ["pyo3/extension-module"]

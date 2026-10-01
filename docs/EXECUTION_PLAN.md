@@ -148,7 +148,10 @@ Ground rules for the whole block:
 - **Check:** `tests/conformance/models/` (flexible spellings, a full detector card, unknown variable, bad task, bad `dim_order`, bad resolution), run by `engine/tests/model.rs` and `bindings/python/tests/test_model.py`.
 - [x] D13 · ONNX operator (`engine/src/onnx.rs`, feature `onnx`, ONNX Runtime through `ort`): `OnnxModel::load(card, weights, catalog)` is an `Operator` (`model/<name>@1`) with the `pixel` adapter (one input `[-1, N]` of N catalog variables, one output `[-1, 1]`). At `graph.add` the engine checks the inputs against the card: order and variable (`UnknownVariable`), units (`UnitMismatch`, with `.to(...)` as the fix when they only differ by a factor), series refused, resolution inside `agrotwin:valid_for.res_range` (`Misaligned`); the output is typed from the card (`om` in `%`). Nodata in any input is nodata out. Python: `Plugins.register_model(card, weights)` and `Twin.model(card, weights)(*layers)`; the binding builds with ONNX by default. `deny.toml` allows `CDLA-Permissive-2.0` (CA data pulled by the ONNX Runtime download at build time).
 - **Check:** `engine/tests/onnx.rs` and `bindings/python/tests/test_model.py` run a small linear model (`tests/fixtures/models/`) and its error cases.
-- [ ] D14 · `detection` and `points` adapters, cases 11.2 and 11.4 (`train()` and `push()`).
+- [x] D14 · `agrotwin.train(name, table, features, target, algo=, cv="spatial", xy=)` (Python, extra `agrotwin[train]`: scikit-learn + skl2onnx): fits `ridge`, `random_forest` or `gradient_boosting` on a table of catalog variables, scores it on held-out square blocks (spatial CV; `cv="random"` is there to compare), exports ONNX and a `twin-model.yaml` card (with `agrotwin:metrics`) that the engine validates before `train` returns. `Model.report()`, `Model.save(dir)` (card, `model.onnx`, `model.stac.json`); a saved model loads with `Twin.model`, which is the loop of case 11.4 on synthetic data.
+- **Check:** `bindings/python/tests/test_train.py` (CV report, engine-validated card, trained model reproduces the data as an op, bad requests have a `fix`).
+- [ ] D15 · `detection` adapter (tiling with overlap, NMS) and `points` output; case 11.2 on a synthetic image.
+- [ ] D16 · `model("hf://...")` and `push()` (needs keys and network, so a store abstraction with a recorded fixture, like the connectors).
 
 ---
 
