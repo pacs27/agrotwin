@@ -47,5 +47,4 @@ an expectation may list `times` to check them. `core/aggregate@1` with `dim: tim
 raster per period, labelled with the period's start. `core/resample@1` goes the other way: `to` is a
 finer frequency and each source step becomes the steps of `to` inside its own period, filled by
 `method` (`linear`, `ffill`, `uniform`, `constant`; default from the catalog's `upsample.time`).
-Times in expectations use the canonical form: `2026-03-02` at midnight, otherwise
-`2026-03-02T06:00:00Z`.
+Times in expectations use the one canonical form, `2026-03-02T06:00:00Z`; times in inputs may be any ISO 8601 spelling. An `add` expectation may also list `normalized: {node: {param: canonical}}`, the params the engine rewrote (a frequency written `12min` reads back as `PT12M`).

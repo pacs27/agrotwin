@@ -2,7 +2,7 @@
 //! the inferred specs (or the first error, with its fixes) as JSON. Drives the `add` conformance
 //! cases the same way `twin-check` drives the validation ones.
 
-use agrotwin_engine::graph::Session;
+use agrotwin_engine::graph::{self, Session};
 use agrotwin_engine::ir;
 use serde_json::json;
 
@@ -24,7 +24,18 @@ fn main() {
             "fix": ["fix the graph so it validates against the Twin IR schema"],
         }}),
         Ok(graph) => match Session::builtin().add_graph(&graph) {
-            Ok(specs) => json!({"valid": true, "specs": specs}),
+            Ok(specs) => {
+                // What was not written canonically, and how the engine read it.
+                let normalized: serde_json::Map<String, serde_json::Value> = graph
+                    .nodes
+                    .iter()
+                    .filter_map(|n| {
+                        let (_, changed) = graph::normalize_node(n).ok()?;
+                        (!changed.is_empty()).then(|| (n.id.clone(), json!(changed)))
+                    })
+                    .collect();
+                json!({"valid": true, "specs": specs, "normalized": normalized})
+            }
             Err(e) => json!({"valid": false, "error": {
                 "code": e.code.as_str(), "where": e.r#where, "detail": e.detail, "fix": e.fix,
             }}),

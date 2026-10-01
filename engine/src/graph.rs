@@ -55,6 +55,9 @@ pub struct Added {
     #[serde(rename = "ref")]
     pub reference: String,
     pub spec: Spec,
+    /// Parameters that were not written canonically, and how they were understood.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub normalized: std::collections::BTreeMap<String, Rewrite>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,6 +189,8 @@ impl Session {
     /// Adds a node, inferring its spec, or says what is wrong with it. A failed add leaves the
     /// session unchanged.
     pub fn add(&mut self, node: &Node) -> Result<Added, Error> {
+        let (node, normalized) = normalize_node(node)?;
+        let node = &node;
         if self.specs.contains_key(&node.id) {
             return Err(error(
                 Code::DuplicateNodeId,
@@ -248,6 +253,7 @@ impl Session {
         Ok(Added {
             reference: node.id.clone(),
             spec,
+            normalized,
         })
     }
 
@@ -326,52 +332,131 @@ impl Session {
             variable: variable.map(str::to_string),
             units: units.to_string(),
             kind: Kind::Source,
-            freq: optional_str(node, "freq")?
-                .map(|f| freq_param(f, "/params/freq").map(Freq::canonical))
-                .transpose()?,
-            crs: optional_str(node, "crs")?
-                .map(|c| crs_param(c, "/params/crs"))
-                .transpose()?,
+            freq: optional_str(node, "freq")?.map(str::to_string),
+            crs: optional_str(node, "crs")?.map(str::to_string),
         })
     }
 }
 
-/// A frequency in its one canonical spelling, or an `InvalidParam` at `at` that names it.
-fn freq_param(text: &str, at: &str) -> Result<Freq, Error> {
-    if let Some(freq) = Freq::parse(text) {
-        return Ok(freq);
+/// A copy of `graph` with every node's parameters in their canonical spelling (see
+/// [`normalize_node`]). Errors point into the whole graph (`/nodes/{i}/params/...`).
+pub fn normalize_graph(graph: &Graph) -> Result<Graph, Error> {
+    let mut out = graph.clone();
+    for (i, node) in out.nodes.iter_mut().enumerate() {
+        let (canonical, _) = normalize_node(node).map_err(|mut e| {
+            e.r#where = format!("/nodes/{i}{}", e.r#where);
+            e
+        })?;
+        *node = canonical;
     }
-    let fix = match Freq::suggest(text) {
-        Some(canonical) => format!("write `{canonical}`"),
-        None => format!("use {FREQ_HELP}"),
-    };
-    Err(error(
-        Code::InvalidParam,
-        at,
-        format!("`{text}` is not a canonical frequency"),
-        fix,
-    ))
+    Ok(out)
 }
 
-/// A CRS as `EPSG:<code>` (the only form), or an `InvalidParam` at `at` that says so.
-fn crs_param(text: &str, at: &str) -> Result<String, Error> {
-    let code = text.strip_prefix("EPSG:").unwrap_or("");
-    if !code.is_empty() && code.bytes().all(|b| b.is_ascii_digit()) && !code.starts_with('0') {
-        return Ok(text.to_string());
-    }
-    let digits = text
-        .rsplit([':', ' '])
-        .next()
-        .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
-    let fix = match digits {
-        Some(d) => format!("write `EPSG:{}`", d.trim_start_matches('0')),
-        None => "write the CRS as `EPSG:<code>`, e.g. `EPSG:32630`".to_string(),
+/// One parameter that was rewritten, for the client to see how it was understood.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Rewrite {
+    pub from: String,
+    pub to: String,
+}
+
+/// The engine reads many spellings and writes one (CLAUDE.md invariant 5): frequencies become ISO
+/// 8601 durations (`12min` → `PT12M`), CRS become `EPSG:<code>`, enum words are trimmed and
+/// lowercased. Returns the node with canonical params and what changed. A value it cannot read is
+/// an `InvalidParam`; nothing is guessed.
+pub fn normalize_node(
+    node: &Node,
+) -> Result<(Node, std::collections::BTreeMap<String, Rewrite>), Error> {
+    let mut out = node.clone();
+    let mut changed = std::collections::BTreeMap::new();
+    let mut set = |out: &mut Node, key: &str, to: String| {
+        if let Some(Value::String(from)) = out.params.get(key) {
+            if *from != to {
+                changed.insert(
+                    key.to_string(),
+                    Rewrite {
+                        from: from.clone(),
+                        to: to.clone(),
+                    },
+                );
+            }
+            out.params.insert(key.to_string(), Value::String(to));
+        }
     };
+    let text = |out: &Node, key: &str| match out.params.get(key) {
+        Some(Value::String(s)) => Some(s.clone()),
+        _ => None,
+    };
+    let freq = |t: &str, key: &str| {
+        Freq::parse(t).map(Freq::canonical).map_err(|why| {
+            error(
+                Code::InvalidParam,
+                &format!("/params/{key}"),
+                why,
+                format!("write `{key}` as {FREQ_HELP}"),
+            )
+        })
+    };
+    let word = |t: &str| t.trim().to_ascii_lowercase();
+    match node.op.as_str() {
+        "core/const@1" | "core/input@1" => {
+            if let Some(t) = text(&out, "freq") {
+                set(&mut out, "freq", freq(&t, "freq")?);
+            }
+            if let Some(Value::Number(n)) = out.params.get("crs") {
+                // `crs: 32630` is read as the EPSG code it is.
+                let code = n.to_string();
+                out.params.insert("crs".to_string(), Value::String(code));
+            }
+            if let Some(t) = text(&out, "crs") {
+                set(&mut out, "crs", crs_canonical(&t)?);
+            }
+        }
+        "core/aggregate@1" => {
+            for key in ["dim", "stat"] {
+                if let Some(t) = text(&out, key) {
+                    set(&mut out, key, word(&t));
+                }
+            }
+            if let Some(t) = text(&out, "to") {
+                let to = if text(&out, "dim").as_deref() == Some("time") {
+                    freq(&t, "to")?
+                } else {
+                    word(&t)
+                };
+                set(&mut out, "to", to);
+            }
+        }
+        "core/resample@1" => {
+            if let Some(t) = text(&out, "method") {
+                set(&mut out, "method", word(&t));
+            }
+            if let Some(t) = text(&out, "to") {
+                set(&mut out, "to", freq(&t, "to")?);
+            }
+        }
+        _ => {}
+    }
+    Ok((out, changed))
+}
+
+/// `EPSG:<code>` from `EPSG:32630`, `epsg:32630`, `EPSG::32630`, `32630` or
+/// `urn:ogc:def:crs:EPSG::32630`.
+fn crs_canonical(text: &str) -> Result<String, Error> {
+    let t = text.trim().to_ascii_lowercase();
+    let code = t
+        .strip_prefix("urn:ogc:def:crs:")
+        .unwrap_or(&t)
+        .strip_prefix("epsg")
+        .map(|r| r.trim_start_matches([':', ' ', '-']))
+        .unwrap_or(&t);
+    if !code.is_empty() && code.bytes().all(|b| b.is_ascii_digit()) && !code.starts_with('0') {
+        return Ok(format!("EPSG:{code}"));
+    }
     Err(error(
         Code::InvalidParam,
-        at,
-        format!("`{text}` is not a canonical CRS"),
-        fix,
+        "/params/crs",
+        format!("`{text}` is not an EPSG code"),
+        "write the CRS as an EPSG code: `EPSG:32630` (or just `32630`)",
     ))
 }
 
@@ -764,11 +849,11 @@ fn refine_target(node: &Node, values: &Spec) -> Result<String, Error> {
             format!("set `to` to {}", FREQ_HELP),
         ));
     };
-    let target = freq_param(to, "/params/to")?;
+    let target = Freq::parse(to).expect("normalized by `add`");
     let from = values
         .freq
         .as_deref()
-        .and_then(|f| Some((f, Freq::parse(f)?)));
+        .and_then(|f| Some((f, Freq::parse(f).ok()?)));
     let Some((from, from_freq)) = from else {
         return Err(error(
             Code::Misaligned,
@@ -777,7 +862,7 @@ fn refine_target(node: &Node, values: &Spec) -> Result<String, Error> {
             "give the source a `freq` (e.g. `freq: 1D`)",
         ));
     };
-    if target.nominal_hours() >= from_freq.nominal_hours() {
+    if target.nominal_seconds() >= from_freq.nominal_seconds() {
         return Err(error(
             Code::Misaligned,
             "/params/to",
@@ -798,7 +883,7 @@ fn temporal_target(node: &Node, values: &Spec) -> Result<String, Error> {
             format!("set `to` to {}", FREQ_HELP),
         ));
     };
-    let target = freq_param(to, "/params/to")?;
+    let target = Freq::parse(to).expect("normalized by `add`");
     let Some(from) = values.freq.as_deref() else {
         return Err(error(
             Code::Misaligned,
@@ -807,7 +892,7 @@ fn temporal_target(node: &Node, values: &Spec) -> Result<String, Error> {
             "give the source a `freq` (e.g. `freq: 1H`)",
         ));
     };
-    let Some(from_freq) = Freq::parse(from) else {
+    let Ok(from_freq) = Freq::parse(from) else {
         return Err(error(
             Code::InvalidParam,
             "/inputs/0",
@@ -815,7 +900,7 @@ fn temporal_target(node: &Node, values: &Spec) -> Result<String, Error> {
             format!("use {}", FREQ_HELP),
         ));
     };
-    if target.nominal_hours() <= from_freq.nominal_hours() {
+    if target.nominal_seconds() <= from_freq.nominal_seconds() {
         return Err(error(
             Code::Misaligned,
             "/params/to",
@@ -1258,7 +1343,7 @@ mod tests {
     #[test]
     fn freq_must_agree() {
         let mut s = Session::builtin();
-        for (id, freq) in [("d", "1D"), ("w", "7D"), ("d2", "1D")] {
+        for (id, freq) in [("d", "1D"), ("w", "7D"), ("d2", "day")] {
             let p = serde_json::json!({"value": 1, "units": "mm", "freq": freq});
             s.add(&node(id, "core/const@1", &[], p)).unwrap();
         }
@@ -1266,11 +1351,11 @@ mod tests {
         let ok = s
             .add(&node("ok", "core/add@1", &["d", "d2"], Value::Null))
             .unwrap();
-        assert_eq!(ok.spec.freq.as_deref(), Some("1D"));
+        assert_eq!(ok.spec.freq.as_deref(), Some("P1D"));
         let broadcast = s
             .add(&node("b", "core/add@1", &["d", "static"], Value::Null))
             .unwrap();
-        assert_eq!(broadcast.spec.freq.as_deref(), Some("1D"));
+        assert_eq!(broadcast.spec.freq.as_deref(), Some("P1D"));
         let e = s
             .add(&node("bad", "core/add@1", &["d", "w"], Value::Null))
             .unwrap_err();

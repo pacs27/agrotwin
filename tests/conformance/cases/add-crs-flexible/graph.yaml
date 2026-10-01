@@ -1,0 +1,6 @@
+ir: agrotwin/1
+nodes:
+  - { id: a, op: core/input@1, params: { units: m, crs: "epsg:32630" } }
+  - { id: b, op: core/input@1, params: { units: m, crs: 32630 } }
+  - { id: c, op: core/input@1, params: { units: m, crs: "urn:ogc:def:crs:EPSG::32630" } }
+  - { id: ab, op: core/add@1, inputs: [a, c] }

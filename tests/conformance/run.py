@@ -15,6 +15,7 @@ Every case is a directory under `cases/` with a `graph.yaml` and an `expect.yaml
 
     add: true
     specs: {total: {units: mm, kind: pointwise}}   # inferred fields, subset match
+    normalized: {daily: {to: P1D}}                # params the engine rewrote, and to what
     # or
     error: {code: UnitMismatch, where: /nodes/2/inputs/1}   # the error must also carry a fix
 
@@ -95,6 +96,12 @@ def add_mismatch(want: dict, got: dict) -> str | None:
         for field, value in fields.items():
             if spec.get(field) != value:
                 return f"{node}.{field}: expected {value!r}, got {spec.get(field)!r}"
+    # `normalized: {node: {param: canonical}}`: how the engine read params written another way.
+    for node, params in want.get("normalized", {}).items():
+        for param, value in params.items():
+            seen = got.get("normalized", {}).get(node, {}).get(param, {}).get("to")
+            if seen != value:
+                return f"{node}.{param} normalized: expected {value!r}, got {seen!r}"
     return None
 
 

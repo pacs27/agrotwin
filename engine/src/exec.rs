@@ -182,6 +182,7 @@ pub fn execute(
     want: &[&str],
     options: Options,
 ) -> Result<HashMap<String, Raster>, Error> {
+    let graph = &graph::normalize_graph(graph)?;
     let specs = Session::builtin().add_graph(graph)?;
     if let Some(n) = graph.nodes.iter().find(|n| is_temporal(n)) {
         return Err(error(
@@ -383,6 +384,7 @@ pub fn execute_series(
     want: &[&str],
     options: Options,
 ) -> Result<HashMap<String, Series>, Error> {
+    let graph = &graph::normalize_graph(graph)?;
     let specs = Session::builtin().add_graph(graph)?;
     let index: HashMap<&str, usize> = graph
         .nodes
@@ -612,13 +614,7 @@ fn resample_time(
     method: &str,
 ) -> Result<Series, Error> {
     let parse = |text: &str| {
-        Freq::parse(text).ok_or_else(|| {
-            error(
-                Code::BadInput,
-                format!("`{text}` is not a frequency"),
-                format!("use {FREQ_HELP}"),
-            )
-        })
+        Freq::parse(text).map_err(|why| error(Code::BadInput, why, format!("use {FREQ_HELP}")))
     };
     let (from, to) = (parse(from)?, parse(to)?);
     let (w, h) = (steps[0].width, steps[0].height);
@@ -655,13 +651,8 @@ fn resample_time(
 /// Collapses a time axis into the periods of `to`, pixel by pixel. NaN steps are skipped; a pixel
 /// with no valid step is NaN (0 for `count`).
 fn reduce_time(times: &[i64], steps: &[Raster], to: &str, stat: &str) -> Result<Series, Error> {
-    let freq = Freq::parse(to).ok_or_else(|| {
-        error(
-            Code::BadInput,
-            format!("`{to}` is not a frequency"),
-            format!("use {FREQ_HELP}"),
-        )
-    })?;
+    let freq =
+        Freq::parse(to).map_err(|why| error(Code::BadInput, why, format!("use {FREQ_HELP}")))?;
     let (w, h) = (steps[0].width, steps[0].height);
     let mut groups: Vec<(i64, Vec<usize>)> = Vec::new();
     for (k, &t) in times.iter().enumerate() {

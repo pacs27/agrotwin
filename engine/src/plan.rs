@@ -76,6 +76,7 @@ pub fn plan_text(text: &str) -> Result<Plan, Error> {
 
 /// Plans a graph that already passed `ir::load`. Nothing is executed or read.
 pub fn plan(graph: &Graph) -> Result<Plan, Error> {
+    let graph = &graph::normalize_graph(graph)?;
     let specs = Session::builtin().add_graph(graph)?;
     let index: HashMap<&str, usize> = graph
         .nodes

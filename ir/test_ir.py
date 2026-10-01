@@ -116,7 +116,7 @@ def test_layer_spec_example_is_valid():
         "variable": "ndvi",
         "units": "1",
         "domain": {"kind": "grid", "res": "10 m"},
-        "freq": "5D",
+        "freq": "P5D",
         "crs": "EPSG:32630",
         "resample": {"space": "bilinear", "time": "linear"},
         "kind": "source",

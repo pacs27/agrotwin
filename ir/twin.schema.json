@@ -61,7 +61,7 @@
             "res": { "type": "string" }
           }
         },
-        "freq": { "type": "string", "pattern": "^([1-9][0-9]*[HD]|1[WMY])$" },
+        "freq": { "type": "string", "pattern": "^(P[1-9][0-9]*D|PT[1-9][0-9]*[HMS]|P1[WMY])$" },
         "crs": { "type": "string", "pattern": "^EPSG:[1-9][0-9]*$" },
         "resample": {
           "type": "object",

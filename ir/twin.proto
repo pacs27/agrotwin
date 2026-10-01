@@ -50,7 +50,7 @@ message LayerSpec {
   string variable = 1;           // catalog alias
   string units = 2;              // UCUM
   Domain domain = 3;
-  string freq = 4;               // canonical: "6H", "1D", "7D", "1W", "1M", "1Y"
+  string freq = 4;               // canonical ISO 8601: "PT30S", "PT12M", "PT6H", "P1D", "P1W", "P1M", "P1Y"
   string crs = 5;                // "EPSG:32630"
   Resample resample = 6;
   Kind kind = 7;

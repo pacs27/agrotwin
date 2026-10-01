@@ -1,0 +1,10 @@
+ir: agrotwin/1
+nodes:
+  - { id: a, op: core/input@1, params: { units: mm, variable: rain, freq: 12MIN } }
+  - { id: b, op: core/input@1, params: { units: mm, variable: rain, freq: "720 s" } }
+  - { id: c, op: core/input@1, params: { units: mm, variable: rain, freq: PT12M } }
+  - { id: sum3, op: core/expr@1, inputs: [a, b, c], params: { expr: "a + b + c" } }
+  - { id: d, op: core/input@1, params: { units: mm, variable: rain, freq: 24h } }
+  - { id: e, op: core/input@1, params: { units: mm, variable: rain, freq: daily } }
+  - { id: de, op: core/add@1, inputs: [d, e] }
+  - { id: w, op: core/input@1, params: { units: mm, variable: rain, freq: 1w } }

@@ -8,7 +8,7 @@
         "variable": "ndvi",
         "units": "1",
         "kind": "source",
-        "freq": "1D",
+        "freq": "P1D",
         "crs": "EPSG:25830"
       }
     },
@@ -20,7 +20,7 @@
         "variable": "et0",
         "units": "mm/d",
         "kind": "source",
-        "freq": "1D",
+        "freq": "P1D",
         "crs": "EPSG:25830"
       }
     },
@@ -73,7 +73,7 @@
       "spec": {
         "units": "1",
         "kind": "pointwise",
-        "freq": "1D",
+        "freq": "P1D",
         "crs": "EPSG:25830"
       }
     },
@@ -87,7 +87,7 @@
       "spec": {
         "units": "mm/d",
         "kind": "pointwise",
-        "freq": "1D",
+        "freq": "P1D",
         "crs": "EPSG:25830"
       }
     },

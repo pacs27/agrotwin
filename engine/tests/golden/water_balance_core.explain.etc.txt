@@ -1,5 +1,5 @@
-etc  core/mul@1  [mm/d] pointwise freq=1D crs=EPSG:25830
-├─ kc  core/mul@1  [1] pointwise freq=1D crs=EPSG:25830
-│  ├─ ndvi  core/const@1  [1] source variable=ndvi freq=1D crs=EPSG:25830
-│  └─ ndvi  core/const@1  [1] source variable=ndvi freq=1D crs=EPSG:25830  (shown above)
-└─ et0  core/const@1  [mm/d] source variable=et0 freq=1D crs=EPSG:25830
+etc  core/mul@1  [mm/d] pointwise freq=P1D crs=EPSG:25830
+├─ kc  core/mul@1  [1] pointwise freq=P1D crs=EPSG:25830
+│  ├─ ndvi  core/const@1  [1] source variable=ndvi freq=P1D crs=EPSG:25830
+│  └─ ndvi  core/const@1  [1] source variable=ndvi freq=P1D crs=EPSG:25830  (shown above)
+└─ et0  core/const@1  [mm/d] source variable=et0 freq=P1D crs=EPSG:25830

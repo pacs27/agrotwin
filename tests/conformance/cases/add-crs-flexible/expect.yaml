@@ -1,0 +1,8 @@
+add: true
+specs:
+  a: {crs: "EPSG:32630"}
+  c: {crs: "EPSG:32630"}
+  ab: {crs: "EPSG:32630"}
+normalized:
+  a: {crs: "EPSG:32630"}
+  c: {crs: "EPSG:32630"}

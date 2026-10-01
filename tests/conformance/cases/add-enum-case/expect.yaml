@@ -1,0 +1,5 @@
+add: true
+specs:
+  daily: {freq: P1D, kind: temporal, units: mm}
+normalized:
+  daily: {dim: time, stat: max, to: P1D}

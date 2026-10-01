@@ -1,0 +1,3 @@
+ir: agrotwin/1
+nodes:
+  - { id: rain, op: core/input@1, params: { units: mm, variable: rain, freq: 1m } }

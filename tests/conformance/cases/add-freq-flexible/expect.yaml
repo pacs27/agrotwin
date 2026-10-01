@@ -1,0 +1,17 @@
+add: true
+specs:
+  a: {freq: PT12M}
+  b: {freq: PT12M}
+  c: {freq: PT12M}
+  sum3: {freq: PT12M}
+  d: {freq: P1D}
+  e: {freq: P1D}
+  de: {freq: P1D}
+  w: {freq: P1W}
+# `c` was already canonical, so nothing is reported for it
+normalized:
+  a: {freq: PT12M}
+  b: {freq: PT12M}
+  d: {freq: P1D}
+  e: {freq: P1D}
+  w: {freq: P1W}
