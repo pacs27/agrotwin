@@ -1,0 +1,37 @@
+name: Operation proposal
+description: Propose a new Twin IR operation, connector, sink or model adapter
+labels: [operation]
+body:
+  - type: input
+    id: name
+    attributes:
+      label: Namespaced name
+      placeholder: core/clip@1
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options: [op, rule, connector, sink, model, transfer]
+    validations:
+      required: true
+  - type: textarea
+    id: semantics
+    attributes:
+      label: Semantics
+      description: Inputs, params, and how the output `spec` (variable, units, domain, resolution, frequency, CRS) is inferred.
+    validations:
+      required: true
+  - type: dropdown
+    id: runtime
+    attributes:
+      label: Preferred runtime
+      description: Portable by default is native Rust or text rules.
+      options: [native Rust, in-process Python, WASM, remote]
+    validations:
+      required: true
+  - type: textarea
+    id: errors
+    attributes:
+      label: Error cases and their `fix`

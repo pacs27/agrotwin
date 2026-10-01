@@ -1,0 +1,39 @@
+name: Catalog variable proposal
+description: Propose a new variable or a mapping fix in the variable catalog
+labels: [catalog]
+body:
+  - type: input
+    id: alias
+    attributes:
+      label: Alias
+      description: Short snake_case name, e.g. `soil_moisture`.
+    validations:
+      required: true
+  - type: input
+    id: standard
+    attributes:
+      label: Standard id
+      description: CF standard name, ISOBUS DDI, EPPO code, etc. If none exists, say so (it becomes `agrotwin:<alias>`).
+    validations:
+      required: true
+  - type: input
+    id: units
+    attributes:
+      label: Units (UCUM)
+      placeholder: m3/m3
+    validations:
+      required: true
+  - type: dropdown
+    id: cell_methods
+    attributes:
+      label: Default cell method
+      options: [point, mean, sum, min, max, other]
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: Source of the mapping
+      description: Link to the standard entry that justifies the id and units.
+    validations:
+      required: true
