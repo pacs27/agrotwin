@@ -190,6 +190,7 @@ fn describe(spec: &Spec) -> String {
     let kind = match spec.kind {
         Kind::Source => "source",
         Kind::Pointwise => "pointwise",
+        Kind::Focal => "focal",
     };
     let mut s = format!("[{}] {kind}", spec.units);
     for (label, value) in [

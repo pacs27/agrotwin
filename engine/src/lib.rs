@@ -1,9 +1,12 @@
 //! agrotwin engine. All semantics live here (invariant 2); bindings only forward.
 
 pub mod catalog;
+pub mod exec;
 pub mod graph;
 pub mod ir;
 pub mod plan;
+#[cfg(feature = "gdal")]
+pub mod raster_io;
 pub mod units;
 
 /// Version of the engine crate, as reported to every binding.

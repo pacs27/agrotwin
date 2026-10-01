@@ -1,0 +1,8 @@
+ir: agrotwin/1
+nodes:
+  - { id: rain, op: core/input@1, params: { units: mm } }
+  - { id: gain, op: core/const@1, params: { value: 2 } }
+  - { id: bonus, op: core/const@1, params: { value: 1, units: mm } }
+  - { id: scaled, op: core/mul@1, inputs: [rain, gain] }
+  - { id: total, op: core/add@1, inputs: [scaled, bonus] }
+  - { id: metres, op: core/convert@1, inputs: [total], params: { to: m } }

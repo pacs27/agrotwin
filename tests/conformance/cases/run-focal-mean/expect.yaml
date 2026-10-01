@@ -1,0 +1,10 @@
+# 3x3 mean over a 3x3 grid; the window is clipped at the edges. Tiles of 1 and 2 pixels give the
+# same answer because the op declares halo 1.
+run: true
+inputs:
+  a: { width: 3, height: 3, data: [1, 2, 3, 4, 5, 6, 7, 8, 9] }
+tiles: [1, 2, 3, 256]
+tolerance: 1.0e-9
+outputs:
+  smooth:
+    data: [3.0, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0]

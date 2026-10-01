@@ -16,7 +16,7 @@ cases/invalid-cycle/
 just conformance    # uv run tests/conformance/run.py
 ```
 
-The validation reference is `ir/validate.py`, the engine runs everything (`--impl rust`); execution cases (inputs and expected output) are added next to these in later phases. To add a case, create a directory with both files; `test_runner.py` picks it up.
+The validation reference is `ir/validate.py`, the engine runs everything (`--impl rust`); To add a case, create a directory with both files; `test_runner.py` picks it up.
 
 `add` cases (`add: true` in `expect.yaml`) feed every node through `graph.add` and expect either inferred specs (a subset match on the fields listed) or an error with the given `code` and `where`, which must also carry a `fix`. The Python reference skips them.
 
@@ -27,3 +27,14 @@ cases/add-unit-mismatch/
 ```
 
 Add error codes: `UnknownOp`, `WrongArity`, `InvalidParam`, `UnknownVariable`, `InvalidUnit`, `UnitMismatch`, `Misaligned` (plus `DuplicateNodeId` and `UnknownInput`).
+
+`run` cases (`run: true`, engine only) execute the graph over small rasters bound to `core/input@1` nodes and compare every output within `tolerance`. `null` is nodata. The case lists `tiles`; the output must be the same for each tile size, which is what `halo` in the op manifest guarantees.
+
+```
+cases/run-focal-mean/
+  expect.yaml    # run: true
+                 # inputs: {a: {width: 3, height: 3, data: [1, ..., 9]}}
+                 # tiles: [1, 2, 3, 256]
+                 # tolerance: 1.0e-9
+                 # outputs: {smooth: {data: [3.0, 3.5, ...]}}
+```

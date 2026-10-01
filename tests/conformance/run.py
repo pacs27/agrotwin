@@ -2,7 +2,7 @@
 # requires-python = ">=3.12"
 # dependencies = ["pyyaml", "jsonschema"]
 # ///
-"""Conformance runner (validation cases for now).
+"""Conformance runner.
 
 Every case is a directory under `cases/` with a `graph.yaml` and an `expect.yaml`:
 
@@ -18,10 +18,17 @@ Every case is a directory under `cases/` with a `graph.yaml` and an `expect.yaml
     # or
     error: {code: UnitMismatch, where: /nodes/2/inputs/1}   # the error must also carry a fix
 
+`run` cases (engine only, skipped by the Python reference) execute the graph over small rasters:
+
+    run: true
+    inputs: {rain: {width: 4, height: 4, data: [0, 1, ...]}}   # null is nodata
+    tiles: [1, 3, 256]          # the result must be the same for every tile size
+    tolerance: 1.0e-9
+    outputs: {metres: {data: [0.001, ...]}}                    # null is nodata
+
 Error codes and JSON-pointer locations are part of the contract: every binding must report the
 same ones. `--impl python` (default) runs the reference, `ir/validate.py`; `--impl rust` runs the
-engine through its `twin-check` binary. Later phases add execution cases (inputs and expected
-output) next to these.
+engine through its `twin-check`, `twin-add` and `twin-run` binaries.
 """
 
 import argparse
@@ -91,6 +98,45 @@ def add_mismatch(want: dict, got: dict) -> str | None:
     return None
 
 
+def rust_run(graph_file: Path, inputs: dict, tile: int) -> dict:
+    """Run a graph through the engine's `twin-run` binary with `inputs` bound and tiles of `tile`."""
+    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-engine", "--bin", "twin-run"]
+    done = subprocess.run(
+        [*cmd, "--", str(graph_file), "--tile", str(tile)],
+        input=json.dumps(inputs),
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        check=False,
+    )
+    if done.returncode != 0:
+        return {"valid": False, "error": {"code": "RunnerFailure", "detail": done.stderr.strip()}}
+    return json.loads(done.stdout)
+
+
+def same(want, got, tolerance: float) -> bool:
+    if want is None or got is None:
+        return want is None and got is None
+    return abs(want - got) <= tolerance
+
+
+def run_mismatch(expect: dict, graph_file: Path) -> str | None:
+    """Compare a `run` case: every output within `tolerance`, for every tile size listed."""
+    tolerance = expect.get("tolerance", 1e-9)
+    for tile in expect.get("tiles", [256]):
+        got = rust_run(graph_file, expect.get("inputs", {}), tile)
+        if not got.get("valid"):
+            return f"tile {tile}: expected outputs, got {got}"
+        for node, want in expect["outputs"].items():
+            values = got["outputs"].get(node, {}).get("data")
+            if values is None or len(values) != len(want["data"]):
+                return f"tile {tile}, {node}: expected {len(want['data'])} values, got {values}"
+            for i, (w, g) in enumerate(zip(want["data"], values)):
+                if not same(w, g, tolerance):
+                    return f"tile {tile}, {node}[{i}]: expected {w}, got {g}"
+    return None
+
+
 IMPLS = {"python": python_outcome, "rust": rust_outcome}
 # The reference validator only validates; `graph.add` inference lives in the engine.
 ADD_IMPLS = {"rust": rust_add_outcome}
@@ -106,6 +152,8 @@ def run_case(case: Path, impl: str = "python") -> str | None:
     graph_file = (case / expect.get("graph", "graph.yaml")).resolve()
     if not graph_file.is_file():
         return f"missing graph: {graph_file}"
+    if expect.get("run"):
+        return run_mismatch(expect, graph_file) if impl == "rust" else SKIPPED
     if expect.get("add"):
         if impl not in ADD_IMPLS:
             return SKIPPED

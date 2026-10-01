@@ -1,0 +1,16 @@
+[package]
+name = "agrotwin-gdal"
+description = "Thin GDAL raster I/O for the agrotwin engine (the only crate that uses unsafe)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# `bindgen` generates the bindings for the GDAL installed on the machine; the pre-built ones
+# only cover older GDAL releases.
+gdal-sys = { version = "0.12", features = ["bindgen"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

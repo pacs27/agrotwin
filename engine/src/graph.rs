@@ -24,6 +24,8 @@ use crate::units::{self, Unit};
 pub enum Kind {
     Source,
     Pointwise,
+    /// Reads a neighborhood around each pixel, so tiles must overlap by the op's `halo`.
+    Focal,
 }
 
 /// Inferred description of a node's output. `variable` is a catalog alias and is only set when
@@ -126,6 +128,8 @@ fn unit_error(at: &str, e: units::UnitError) -> Error {
 /// (op id, number of inputs). The manifest of the ops this build infers.
 const OPS: &[(&str, usize)] = &[
     ("core/const@1", 0),
+    ("core/input@1", 0),
+    ("core/focal_mean@1", 1),
     ("core/add@1", 2),
     ("core/mul@1", 2),
     ("core/convert@1", 1),
@@ -201,7 +205,8 @@ impl Session {
             inputs.push(spec);
         }
         let spec = match node.op.as_str() {
-            "core/const@1" => self.infer_const(node)?,
+            "core/const@1" | "core/input@1" => self.infer_source(node)?,
+            "core/focal_mean@1" => infer_focal_mean(node, inputs[0])?,
             "core/add@1" => infer_add(node, &inputs)?,
             "core/mul@1" => infer_mul(node, &inputs)?,
             _ => infer_convert(node, inputs[0])?,
@@ -236,9 +241,17 @@ impl Session {
         Ok(self.specs.clone())
     }
 
-    fn infer_const(&self, node: &Node) -> Result<Spec, Error> {
-        check_params(node, &["value", "units", "variable", "freq", "crs"])?;
-        if !node.params.get("value").is_some_and(Value::is_number) {
+    /// `core/const@1` (a number, broadcast over the grid) and `core/input@1` (a raster bound when
+    /// the graph runs) share their params, except that only the constant has a `value`.
+    fn infer_source(&self, node: &Node) -> Result<Spec, Error> {
+        let is_const = node.op == "core/const@1";
+        let allowed: &[&str] = if is_const {
+            &["value", "units", "variable", "freq", "crs"]
+        } else {
+            &["units", "variable", "freq", "crs"]
+        };
+        check_params(node, allowed)?;
+        if is_const && !node.params.get("value").is_some_and(Value::is_number) {
             return Err(error(
                 Code::InvalidParam,
                 "/params/value",
@@ -284,6 +297,45 @@ impl Session {
             crs: optional_str(node, "crs")?.map(str::to_string),
         })
     }
+}
+
+/// Pixels of neighborhood on each side that `node` reads from its inputs. Part of the op
+/// manifest: the executor overlaps tiles by this much.
+pub fn halo(node: &Node) -> usize {
+    match node.op.as_str() {
+        "core/focal_mean@1" => focal_radius(node).unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn focal_radius(node: &Node) -> Option<usize> {
+    match node.params.get("radius") {
+        None => Some(1),
+        Some(v) => v
+            .as_u64()
+            .filter(|r| (1..=64).contains(r))
+            .map(|r| r as usize),
+    }
+}
+
+fn infer_focal_mean(node: &Node, input: &Spec) -> Result<Spec, Error> {
+    check_params(node, &["radius"])?;
+    if focal_radius(node).is_none() {
+        return Err(error(
+            Code::InvalidParam,
+            "/params/radius",
+            "`radius` must be an integer between 1 and 64",
+            "set `radius: 1` for a 3x3 window, `radius: 2` for 5x5",
+        ));
+    }
+    Ok(Spec {
+        // A smoothed layer keeps its quantity and units.
+        variable: input.variable.clone(),
+        units: input.units.clone(),
+        kind: Kind::Focal,
+        freq: input.freq.clone(),
+        crs: input.crs.clone(),
+    })
 }
 
 fn visit(
@@ -769,6 +821,84 @@ mod tests {
         assert!(
             text.starts_with("UnknownOp at /op:") && text.contains("fix:"),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn input_is_a_source_and_focal_mean_keeps_the_quantity() {
+        let mut s = Session::builtin();
+        let a = s
+            .add(&node(
+                "a",
+                "core/input@1",
+                &[],
+                serde_json::json!({"units": "mm", "variable": "rain"}),
+            ))
+            .unwrap();
+        assert_eq!(a.spec.kind, Kind::Source);
+        let f = s
+            .add(&node(
+                "f",
+                "core/focal_mean@1",
+                &["a"],
+                serde_json::json!({"radius": 2}),
+            ))
+            .unwrap();
+        assert_eq!(f.spec.kind, Kind::Focal);
+        assert_eq!(
+            (f.spec.units.as_str(), f.spec.variable.as_deref()),
+            ("mm", Some("rain"))
+        );
+        assert_eq!(
+            halo(&node(
+                "f",
+                "core/focal_mean@1",
+                &["a"],
+                serde_json::json!({"radius": 2})
+            )),
+            2
+        );
+        assert_eq!(
+            halo(&node(
+                "f",
+                "core/focal_mean@1",
+                &["a"],
+                serde_json::json!({})
+            )),
+            1
+        );
+        assert_eq!(
+            halo(&node("m", "core/mul@1", &["a", "a"], serde_json::json!({}))),
+            0
+        );
+    }
+
+    #[test]
+    fn bad_radius_and_input_with_value_are_rejected() {
+        let mut s = session_with(&[("a", "mm")]);
+        let e = s
+            .add(&node(
+                "f",
+                "core/focal_mean@1",
+                &["a"],
+                serde_json::json!({"radius": 0}),
+            ))
+            .unwrap_err();
+        assert_eq!(
+            (e.code, e.r#where.as_str()),
+            (Code::InvalidParam, "/params/radius")
+        );
+        let e = s
+            .add(&node(
+                "i",
+                "core/input@1",
+                &[],
+                serde_json::json!({"value": 3}),
+            ))
+            .unwrap_err();
+        assert_eq!(
+            (e.code, e.r#where.as_str()),
+            (Code::InvalidParam, "/params/value")
         );
     }
 }

@@ -1,5 +1,6 @@
 # Single entry point for local work and CI. `just check` = fmt + lint + test + conformance.
 # Rust recipes switch on once Cargo.toml exists (step B2); conformance once its runner exists (step C3).
+# The Rust recipes build with all features, so they need GDAL and libclang installed (see CLAUDE.md).
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
@@ -21,7 +22,7 @@ lint:
     uv run --with ruff ruff check --config bindings/python/pyproject.toml catalog ir tests/conformance
     for f in $(git ls-files '*.json'); do python3 -m json.tool "$f" > /dev/null; done
     uvx --from actionlint-py actionlint
-    if [ -f Cargo.toml ]; then cargo clippy --workspace --all-targets -- -D warnings; fi
+    if [ -f Cargo.toml ]; then cargo clippy --workspace --all-targets --all-features -- -D warnings; fi
     uv run --project bindings/python ruff check bindings/python
 
 # Regenerate catalog/context.jsonld from catalog/variables.yaml.
@@ -36,7 +37,7 @@ deny:
     if [ -f Cargo.toml ]; then cargo deny check; fi
 
 test:
-    if [ -f Cargo.toml ]; then cargo test --workspace; fi
+    if [ -f Cargo.toml ]; then cargo test --workspace --all-features; fi
     uv run --project bindings/python pytest -q bindings/python
     uv run --with pytest --with pyyaml --with jsonschema pytest -q catalog
     uv run --with pytest --with pyyaml --with jsonschema --with grpcio-tools pytest -q ir

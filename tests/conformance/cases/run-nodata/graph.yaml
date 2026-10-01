@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: a, op: core/input@1 }
+  - { id: smooth, op: core/focal_mean@1, inputs: [a] }
+  - { id: twice, op: core/add@1, inputs: [a, a] }

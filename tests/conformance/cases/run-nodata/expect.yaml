@@ -1,0 +1,9 @@
+# Nodata is null: arithmetic propagates it, the filter skips it.
+run: true
+inputs:
+  a: { width: 2, height: 1, data: [null, 4] }
+tiles: [1, 256]
+tolerance: 1.0e-9
+outputs:
+  smooth: { data: [4, 4] }
+  twice: { data: [null, 8] }

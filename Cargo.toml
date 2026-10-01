@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["engine", "bindings/python"]
+members = ["engine", "engine/gdal-io", "bindings/python"]
 
 [workspace.package]
 version = "0.0.0"

@@ -106,9 +106,9 @@ Ground rules for the whole block:
 - **Check:** golden-file tests on the case 11.1 graph; `plan` of a graph with a cycle or dangling input is rejected with the same errors.
 
 ### D6 · Local executor and tiles
-- [ ] Execute `core` arithmetic over small rasters in tiles, on the local executor. Rasters are read with GDAL bindings (we do not rewrite GDAL).
-- [ ] Conformance gains `run` cases: synthetic inputs and expected output within a tolerance.
-- [ ] The operation manifest declares `halo` (pixels of neighborhood an op needs) so the executor overlaps tiles for neighborhood ops (filters, denoising). This is a property of the plugin contract, not of models; model-card preprocessing stays in the card, scene-dependent preprocessing is an ordinary op in the user's graph.
+- [x] Execute `core` arithmetic over small rasters in tiles, on the local executor. Rasters are read with GDAL bindings (we do not rewrite GDAL).
+- [x] Conformance gains `run` cases: synthetic inputs and expected output within a tolerance.
+- [x] The operation manifest declares `halo` (pixels of neighborhood an op needs) so the executor overlaps tiles for neighborhood ops (filters, denoising). This is a property of the plugin contract, not of models; model-card preprocessing stays in the card, scene-dependent preprocessing is an ordinary op in the user's graph.
 - **Check:** a graph of 3 ops over a 4×4 and a 1000×1000 synthetic raster gives the expected values; a 3×3 filter case (with `halo: 1`) gives the same result for every tile size (property test), and fails if `halo` is set to 0.
 
 ### D7 · Core operations
