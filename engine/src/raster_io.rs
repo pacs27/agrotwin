@@ -12,12 +12,7 @@ use crate::exec::Raster;
 
 pub use agrotwin_gdal::Error;
 
-/// What places a raster on the ground; carried unchanged from input to output.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Georef {
-    pub geo_transform: [f64; 6],
-    pub projection_wkt: String,
-}
+pub use crate::connector::Georef;
 
 /// Reads band 1 as `f64`. The band's nodata value becomes `NaN`.
 pub fn read(path: impl AsRef<Path>) -> Result<(Raster, Georef), Error> {

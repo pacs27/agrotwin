@@ -123,7 +123,7 @@ Ground rules for the whole block:
 ### D8 · In-process Python plugins and connectors
 - [x] D8a · plugin contract in the engine (`engine/src/plugin.rs`): `Manifest`, `Operator { infer, compute }`, `Registry`; plugin ops go through `graph.add` (arity and params from the manifest, returned spec canonicalized and checked) and the executor (pointwise ops and sources); a failing plugin is `PluginFailed` with a `fix`.
 - [x] D8b · in-process Python runtime in `bindings/python` (PyO3): `agrotwin.Plugins().register(op, infer, compute, ...)` makes Python callables an `Operator`; `agrotwin.add` and `agrotwin.run` take the registry; exceptions become `PluginFailed` with a `fix` (`PluginFailure(detail, fix)` to say it explicitly).
-- [ ] D8c · `file` connector (GeoTIFF/GeoJSON/CSV).
+- [x] D8c · `file` connector (`engine/src/connector.rs`): GeoTIFF (band 1, CRS read as `EPSG:n`) and CSV grids become a `Layer` (raster + `Source` spec + georef) in the caller-given UCUM units; GeoJSON is refused with a `fix` until spatial alignment (D7b-2c) can put vectors on a grid.
 - [ ] D8d · `sentinel2` and `aemet` against recorded fixtures (needs the domain/resolution of D7b-2c for the spec of a layer).
 - **Check:** each connector returns a layer with the right spec from fixtures; a plugin that fails produces an error with a `fix`.
 

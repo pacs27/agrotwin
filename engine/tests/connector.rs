@@ -1,0 +1,59 @@
+//! The `file` connector: a file becomes a layer with the right spec, or an error with a `fix`.
+
+use std::path::PathBuf;
+
+use agrotwin_engine::connector::read_file;
+use agrotwin_engine::exec::Code;
+use agrotwin_engine::graph::Kind;
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+#[test]
+fn a_csv_grid_is_a_source_layer() {
+    let layer = read_file(fixture("grid.csv"), "mm").unwrap();
+    assert_eq!((layer.raster.width, layer.raster.height), (3, 3));
+    assert_eq!(layer.raster.data[0], 1.0);
+    assert!(layer.raster.data[4].is_nan() && layer.raster.data[7].is_nan());
+    assert_eq!(layer.spec.units, "mm");
+    assert_eq!(layer.spec.kind, Kind::Source);
+    assert!(layer.georef.is_none() && layer.spec.crs.is_none());
+}
+
+#[test]
+fn bad_files_say_how_to_fix_them() {
+    for (file, units, why) in [
+        ("ragged.csv", "mm", "cells"),
+        ("grid.csv", "furlongs/fortnight", "furlongs"),
+        ("points.geojson", "mm", "vector"),
+        ("missing.csv", "mm", "cannot read"),
+        ("grid.xyz", "mm", "format"),
+    ] {
+        let e = read_file(fixture(file), units).unwrap_err();
+        assert_eq!(e.code, Code::BadInput, "{file}");
+        assert!(e.detail.contains(why) && !e.fix.is_empty(), "{file}: {e}");
+    }
+}
+
+#[cfg(feature = "gdal")]
+#[test]
+fn a_geotiff_keeps_its_grid_and_crs() {
+    use agrotwin_engine::connector::Georef;
+    use agrotwin_engine::exec::Raster;
+    use agrotwin_engine::raster_io::write_geotiff;
+
+    let georef = Georef {
+        geo_transform: [500_000.0, 20.0, 0.0, 4_600_000.0, 0.0, -20.0],
+        projection_wkt: "EPSG:32630".to_string(),
+    };
+    let raster = Raster::new(2, 2, vec![1.0, f64::NAN, 3.0, 4.0]).unwrap();
+    write_geotiff("/vsimem/connector.tif", &raster, &georef).unwrap();
+    let layer = read_file("/vsimem/connector.tif", "m").unwrap();
+    assert_eq!(layer.raster.data[0], 1.0);
+    assert!(layer.raster.data[1].is_nan());
+    assert_eq!(layer.spec.crs.as_deref(), Some("EPSG:32630"));
+    assert_eq!(layer.georef.unwrap().geo_transform, georef.geo_transform);
+}

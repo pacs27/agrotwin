@@ -1,6 +1,7 @@
 //! agrotwin engine. All semantics live here (invariant 2); bindings only forward.
 
 pub mod catalog;
+pub mod connector;
 pub mod exec;
 pub mod expr;
 pub mod graph;
