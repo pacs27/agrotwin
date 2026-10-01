@@ -2,7 +2,7 @@
 # requires-python = ">=3.12"
 # dependencies = ["pyyaml", "jsonschema"]
 # ///
-"""Conformance runner (phase 0: validation only).
+"""Conformance runner (validation cases for now).
 
 Every case is a directory under `cases/` with a `graph.yaml` and an `expect.yaml`:
 
@@ -12,10 +12,14 @@ Every case is a directory under `cases/` with a `graph.yaml` and an `expect.yaml
     graph: ../../path/to/graph.yaml  # optional: use a graph that lives elsewhere
 
 Error codes and JSON-pointer locations are part of the contract: every binding must report the
-same ones. The reference implementation is `ir/validate.py` until the engine takes over; later
-phases add execution cases (inputs and expected output) next to these.
+same ones. `--impl python` (default) runs the reference, `ir/validate.py`; `--impl rust` runs the
+engine through its `twin-check` binary. Later phases add execution cases (inputs and expected
+output) next to these.
 """
 
+import argparse
+import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -23,6 +27,7 @@ import jsonschema
 import yaml
 
 HERE = Path(__file__).parent
+ROOT = HERE.parent.parent
 CASES = HERE / "cases"
 sys.path.insert(0, str(HERE.parent.parent / "ir"))
 import validate
@@ -32,10 +37,10 @@ def pointer(path) -> str:
     return "".join(f"/{p}" for p in path)
 
 
-def outcome(graph: dict) -> dict:
+def python_outcome(graph_file: Path) -> dict:
     """What the reference validator says about a graph, in the shape of `expect.yaml`."""
     try:
-        validate.validate_graph(graph)
+        validate.validate_graph(yaml.safe_load(graph_file.read_text()))
     except jsonschema.ValidationError as e:
         return {
             "valid": False,
@@ -46,7 +51,21 @@ def outcome(graph: dict) -> dict:
     return {"valid": True}
 
 
-def run_case(case: Path) -> str | None:
+def rust_outcome(graph_file: Path) -> dict:
+    """What the engine says about a graph, via the `twin-check` binary."""
+    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-engine", "--bin", "twin-check"]
+    done = subprocess.run(
+        [*cmd, "--", str(graph_file)], capture_output=True, text=True, cwd=ROOT, check=False
+    )
+    if done.returncode != 0:
+        return {"valid": False, "error": {"code": "RunnerFailure", "where": done.stderr.strip()}}
+    return json.loads(done.stdout)
+
+
+IMPLS = {"python": python_outcome, "rust": rust_outcome}
+
+
+def run_case(case: Path, impl: str = "python") -> str | None:
     """Return None if the case passes, else a one-line reason."""
     expect_file = case / "expect.yaml"
     if not expect_file.is_file():
@@ -56,22 +75,25 @@ def run_case(case: Path) -> str | None:
     if not graph_file.is_file():
         return f"missing graph: {graph_file}"
     want = {k: expect[k] for k in ("valid", "error") if k in expect}
-    got = outcome(yaml.safe_load(graph_file.read_text()))
+    got = IMPLS[impl](graph_file)
     return None if got == want else f"expected {want}, got {got}"
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run the conformance suite.")
+    parser.add_argument("--impl", choices=sorted(IMPLS), default="python")
+    impl = parser.parse_args(argv).impl
     cases = sorted(p for p in CASES.iterdir() if p.is_dir())
     if not cases:
         print("no conformance cases found")
         return 1
     failed = 0
     for case in cases:
-        reason = run_case(case)
+        reason = run_case(case, impl)
         if reason:
             failed += 1
         print(f"{'FAIL' if reason else 'ok  '} {case.name}" + (f": {reason}" if reason else ""))
-    print(f"{len(cases) - failed}/{len(cases)} cases passed")
+    print(f"{len(cases) - failed}/{len(cases)} cases passed ({impl})")
     return 1 if failed else 0
 
 

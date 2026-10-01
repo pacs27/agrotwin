@@ -1,6 +1,7 @@
 //! agrotwin engine. All semantics live here (invariant 2); bindings only forward.
 
 pub mod catalog;
+pub mod ir;
 
 /// Version of the engine crate, as reported to every binding.
 pub fn version() -> &'static str {

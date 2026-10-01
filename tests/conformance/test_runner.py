@@ -11,8 +11,15 @@ import run
 CASES = sorted(p for p in run.CASES.iterdir() if p.is_dir())
 
 
+@pytest.mark.skipif(shutil.which("cargo") is None, reason="needs a Rust toolchain")
+@pytest.mark.parametrize("impl", sorted(run.IMPLS))
 @pytest.mark.parametrize("case", CASES, ids=lambda p: p.name)
-def test_case_passes(case):
+def test_case_passes(case, impl):
+    assert run.run_case(case, impl) is None
+
+
+@pytest.mark.parametrize("case", CASES, ids=lambda p: p.name)
+def test_case_passes_in_the_reference(case):
     assert run.run_case(case) is None
 
 
@@ -24,7 +31,7 @@ def test_suite_covers_valid_and_every_error_code():
 
 
 def test_main_succeeds_on_the_suite():
-    assert run.main() == 0
+    assert run.main([]) == 0
 
 
 def copy_case(tmp_path, name):

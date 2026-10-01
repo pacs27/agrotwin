@@ -44,5 +44,6 @@ test:
 
 conformance:
     uv run tests/conformance/run.py
+    if [ -f Cargo.toml ]; then uv run tests/conformance/run.py --impl rust; fi
 
 check: fmt lint deny test conformance

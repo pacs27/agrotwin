@@ -88,8 +88,8 @@ Ground rules for the whole block:
 - **Check:** 7 Rust tests; the alias → id table equals `catalog/context.jsonld` (Rust and `build.py` cannot drift). Confirmed to fail when one id in `context.jsonld` is changed. Note: embedding by relative path works in the workspace; revisit before publishing the crate.
 
 ### D2 · IR in Rust
-- [ ] Rust types for the IR generated from `ir/twin.proto`, plus YAML/JSON loading and the structural checks of `ir/validate.py` (schema, unique ids, dangling inputs, cycles) with the same codes and `where`.
-- [ ] The conformance runner can target an implementation (`--impl python|rust`).
+- [x] Rust types for the IR generated from `ir/twin.proto`, plus YAML/JSON loading and the structural checks of `ir/validate.py` (schema, unique ids, dangling inputs, cycles) with the same codes and `where`.
+- [x] The conformance runner can target an implementation (`--impl python|rust`).
 - **Check:** all 10 conformance cases pass with `--impl rust`, identical to the Python reference; `just check` runs both.
 
 ### D3 · Units
