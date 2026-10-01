@@ -25,6 +25,7 @@ version = "0.0.0"
 dependencies = [
  "agrotwin-engine",
  "pyo3",
+ "serde_json",
 ]
 
 [[package]]

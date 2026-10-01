@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::catalog::Catalog;
@@ -22,7 +22,7 @@ use crate::time::{Freq, FREQ_HELP};
 use crate::units::{self, Terms, Unit};
 
 /// What an op does to its inputs, which decides how it can be planned (README section 8).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Source,
@@ -39,15 +39,15 @@ pub enum Kind {
 /// Inferred description of a node's output. `variable` is a catalog alias and is only set when
 /// the result is that quantity; a product of two layers is not one. `freq` and `crs` are set by
 /// sources and must agree between the inputs of an op.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spec {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variable: Option<String>,
     pub units: String,
     pub kind: Kind,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub freq: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crs: Option<String>,
 }
 
