@@ -1,48 +1,48 @@
-# Arquitectura del motor
+# Engine architecture
 
-> **La API es un formato de grafo, no una librería.**
-> El motor se escribe una vez (Rust) y recibe ese grafo. Python, JS, Rust, el editor web y los agentes son clientes finos que lo construyen.
+> **The API is a graph format, not a library.**
+> The engine is written once (Rust) and receives that graph. Python, JS, Rust, the web editor and agents are thin clients that build it.
 
-Es el mismo patrón que Polars, DataFusion o Substrait: muchos frontends, un plan lógico común, un motor.
+It is the same pattern as Polars, DataFusion or Substrait: many frontends, one common logical plan, one engine.
 
 ---
 
-## 1. Capas
+## 1. Layers
 
 ```
- Python (PyO3) · JS (napi-rs / WASM) · Rust (crate) · CLI · MCP · editor web
-        │   solo azúcar: operadores, gd.kc = …, autocompletado, notebooks
+ Python (PyO3) · JS (napi-rs / WASM) · Rust (crate) · CLI · MCP · web editor
+        │   sugar only: operators, gd.kc = …, autocompletion, notebooks
         ▼
- ┌──────────────────────── Twin IR (versionado) ────────────────────────┐
- │  nodos: source · op · rule · model · transfer (.on) · sink           │
- │  el .twin.yaml es este IR serializado                                │
+ ┌──────────────────────── Twin IR (versioned) ─────────────────────────┐
+ │  nodes: source · op · rule · model · transfer (.on) · sink           │
+ │  the .twin.yaml is this IR serialized                                │
  └──────────────────────────────────────────────────────────────────────┘
         ▼
- Motor (Rust) ── plano de control
-   catálogo de variables · unidades UCUM · inferencia de spec · explain
-   optimizador · planificador de tiles · claves de caché · scheduler
-        ▼   contrato de plugins: mismo trait, distinto runtime
- nativo Rust │ in-process (Python / JS) │ componente WASM │ remoto (gRPC + Arrow Flight)
+ Engine (Rust) ── control plane
+   variable catalog · UCUM units · spec inference · explain
+   optimizer · tile planner · cache keys · scheduler
+        ▼   plugin contract: same trait, different runtime
+ native Rust │ in-process (Python / JS) │ WASM component │ remote (gRPC + Arrow Flight)
         ▼
- Plano de datos
-   Arrow / GeoArrow (tablas, vector) · DLPack (ndarrays, sin copias)
-   caché: Zarr · COG · GeoParquet
+ Data plane
+   Arrow / GeoArrow (tables, vector) · DLPack (ndarrays, zero-copy)
+   cache: Zarr · COG · GeoParquet
 ```
 
-| Capa | Qué hace | Qué **no** hace |
+| Layer | What it does | What it does **not** do |
 |---|---|---|
-| SDK | construir nodos con sintaxis cómoda, mostrar resultados | inferir unidades, validar, optimizar |
-| Twin IR | describir el cálculo de forma neutra y versionada | ejecutar |
-| Motor | toda la semántica: validar, inferir, planificar, cachear, programar | descargar escenas o correr modelos por sí mismo (lo hacen plugins) |
-| Plugins | conectores, operaciones, modelos, salidas | decidir tiles, caché o paralelismo |
+| SDK | build nodes with convenient syntax, show results | infer units, validate, optimize |
+| Twin IR | describe the computation in a neutral, versioned way | execute |
+| Engine | all the semantics: validate, infer, plan, cache, schedule | download scenes or run models by itself (plugins do that) |
+| Plugins | connectors, operations, models, sinks | decide tiles, cache or parallelism |
 
-**Regla de oro: toda la semántica vive en el motor.** Si cada SDK reimplementa la inferencia de unidades, habrá tres comportamientos distintos.
+**Golden rule: all semantics live in the engine.** If every SDK reimplements unit inference, there will be three different behaviors.
 
 ---
 
 ## 2. Twin IR
 
-Un nodo es `{id, op, inputs, params}`. El `spec` (variable, unidades, dominio, res, freq, crs) **lo devuelve el motor**, nunca lo escribe el cliente.
+A node is `{id, op, inputs, params}`. The `spec` (variable, units, domain, res, freq, crs) **is returned by the engine**, never written by the client.
 
 ```json
 {
@@ -58,138 +58,138 @@ Un nodo es `{id, op, inputs, params}`. El `spec` (variable, unidades, dominio, r
 }
 ```
 
-- Las operaciones tienen **espacio de nombres y versión** (`core/mul@1`, `aemet/et0@1`). Cambiar una semántica es crear `@2`, nunca modificar `@1`.
-- Se define en **protobuf + JSON Schema** (`ir/`) y de ahí se generan los tipos de cada lenguaje.
-- Las fórmulas en texto (`core/expr`) las parsea el motor. Así una regla escrita en el editor web, en Python o por un agente produce exactamente el mismo grafo.
+- Operations are **namespaced and versioned** (`core/mul@1`, `aemet/et0@1`). Changing semantics means creating `@2`, never modifying `@1`.
+- It is defined in **protobuf + JSON Schema** (`ir/`) and the types for each language are generated from there.
+- Text formulas (`core/expr`) are parsed by the engine. So a rule written in the web editor, in Python or by an agent produces exactly the same graph.
 
 ---
 
-## 3. Superficie del motor
+## 3. Engine surface
 
-Ocho llamadas. Todos los bindings exponen las mismas.
+Eight calls. All bindings expose the same ones.
 
 ```
 session.open(area, period, catalog)              -> Session
 graph.add(node)                                  -> { ref, spec } | Error{ code, where, detail, fix }
-explain(ref)                                     -> árbol con adaptadores insertados
-plan(refs)                                       -> Plan{ tareas, descargas, coste, avisos }
+explain(ref)                                     -> tree with inserted adapters
+plan(refs)                                       -> Plan{ tasks, downloads, cost, warnings }
 run(refs, executor)                              -> stream<Chunk>
-describe(query)                                  -> variables, conectores, modelos (JSON Schema)
+describe(query)                                  -> variables, connectors, models (JSON Schema)
 plugins.register(manifest, runtime)              -> ok | Error
-cache.invalidate(source, when)                   -> nodos afectados
+cache.invalidate(source, when)                   -> affected nodes
 ```
 
-`graph.add` se llama **al crear cada nodo**, dentro del mismo proceso y de forma barata. Por eso el error de unidades salta en la línea `gd.finquet.soil_moisture - gd.etc`, en cualquier lenguaje, antes de descargar nada.
+`graph.add` is called **when each node is created**, inside the same process and cheaply. That is why the unit error is raised on the line `gd.finquet.soil_moisture - gd.etc`, in any language, before anything is downloaded.
 
 ---
 
-## 4. Plugins: un contrato, cuatro runtimes
+## 4. Plugins: one contract, four runtimes
 
 ```rust
 trait Operator {
-    fn manifest(&self) -> Manifest;                                   // nombre@versión, kind, puertos, params, requires
+    fn manifest(&self) -> Manifest;                                   // name@version, kind, ports, params, requires
     fn infer(&self, inputs: &[LayerSpec], p: &Params) -> Result<LayerSpec>;
     fn compute(&self, task: &Task, inputs: &[Chunk]) -> Result<Chunk>; // Task = (tile, time_block)
 }
-// Connector = Operator sin entradas (+ search() para el plan)
-// Sink      = Operator sin salida
-// Model     = Operator + tarjeta STAC MLM
+// Connector = Operator with no inputs (+ search() for the plan)
+// Sink      = Operator with no output
+// Model     = Operator + STAC MLM card
 ```
 
-| Runtime | Para qué | Coste |
+| Runtime | What for | Cost |
 |---|---|---|
-| **Nativo Rust** | operaciones core, índices, FAO-56, fusión de fórmulas, ONNX (`ort`) | ninguno |
-| **In-process** (PyO3 / napi) | `@layerfn` de Python, conectores rápidos de escribir | GIL; solo corre donde exista ese runtime |
-| **Componente WASM** (WIT) | reglas de terceros portables y aisladas; corren también en el navegador | sin GPU, I/O limitada |
-| **Remoto** (gRPC + Arrow Flight) | PyTorch, EPANET pesado, servicios externos | latencia; escala aparte |
+| **Native Rust** | core operations, indices, FAO-56, formula fusion, ONNX (`ort`) | none |
+| **In-process** (PyO3 / napi) | Python `@layerfn`, connectors that are quick to write | GIL; only runs where that runtime exists |
+| **WASM component** (WIT) | portable, sandboxed third-party rules; they also run in the browser | no GPU, limited I/O |
+| **Remote** (gRPC + Arrow Flight) | PyTorch, heavy EPANET, external services | latency; scales separately |
 
-El motor no distingue entre ellos: ve un `Operator`. El runtime solo cambia **dónde** se ejecuta `compute`.
+The engine does not distinguish between them: it sees an `Operator`. The runtime only changes **where** `compute` runs.
 
-### Portabilidad declarada
+### Declared portability
 
-Cada manifest declara lo que necesita (`requires: ["python>=3.11", "torch"]`). Si un gemelo con una UDF de Python se abre desde JS, falla en `plan()` con un `fix`, no a mitad de ejecución:
+Each manifest declares what it needs (`requires: ["python>=3.11", "torch"]`). If a twin with a Python UDF is opened from JS, it fails in `plan()` with a `fix`, not halfway through execution:
 
 ```json
-{ "error": "RuntimeUnavailable", "where": "kc_olivo", "detail": "requiere python>=3.11",
-  "fix": ["ejecutar con executor='remote://workers'", "reescribir como regla de texto (core/expr)"] }
+{ "error": "RuntimeUnavailable", "where": "kc_olivo", "detail": "requires python>=3.11",
+  "fix": ["run with executor='remote://workers'", "rewrite as a text rule (core/expr)"] }
 ```
 
-Camino portable por defecto: **reglas en texto y modelos ONNX**. Python libre es la vía de escape, no la norma.
+Portable path by default: **text rules and ONNX models**. Free-form Python is the escape hatch, not the norm.
 
 ---
 
-## 5. Plano de datos
+## 5. Data plane
 
-| Qué | Formato en memoria | Entre lenguajes |
+| What | In-memory format | Across languages |
 |---|---|---|
-| Tablas, puntos, vector | Arrow / GeoArrow | Arrow C Data Interface (sin copias) |
-| Rasters, cubos, tensores | ndarray + metadatos de tile | DLPack (numpy, torch, JAX, CuPy lo leen sin copiar) |
-| Caché persistente | Zarr (cubos), COG (raster), GeoParquet (vector) | ficheros / objeto |
-| Remoto | Arrow Flight | streaming por red |
+| Tables, points, vector | Arrow / GeoArrow | Arrow C Data Interface (zero-copy) |
+| Rasters, cubes, tensors | ndarray + tile metadata | DLPack (numpy, torch, JAX, CuPy read it without copying) |
+| Persistent cache | Zarr (cubes), COG (raster), GeoParquet (vector) | files / object |
+| Remote | Arrow Flight | network streaming |
 
-Un `Chunk` es siempre `(datos, spec, tile, time_block)`.
-
----
-
-## 6. Ejecutores
-
-El planificador produce tareas `(node.key, tile_id, time_block)` con dependencias. El ejecutor solo consume esa lista, así que es intercambiable:
-
-- `local`: pool de hilos del motor (`rayon` / `tokio`).
-- `processes:N`: para aislar plugins con GIL.
-- `remote://…`: workers que hablan el protocolo de tareas (pueden ser Python, Rust o lo que sea).
-- `dask://`, `ray://`: adaptadores desde el binding de Python.
+A `Chunk` is always `(data, spec, tile, time_block)`.
 
 ---
 
-## 7. Servidor (opcional)
+## 6. Executors
 
-Por defecto todo corre en local: la CLI, el binding y `agrotwin mcp` (servidor MCP en tu máquina, con tus claves). Para compartir flujos y modelos no hace falta servidor ([SHARING.md](SHARING.md)).
+The planner produces tasks `(node.key, tile_id, time_block)` with dependencies. The executor only consumes that list, so it is interchangeable:
 
-Quien lo necesite puede envolver el mismo motor en un proceso: **IR por HTTP/gRPC, resultados por Arrow Flight**. Sirve para:
-
-- ejecutar en una máquina potente desde otra,
-- cualquier lenguaje sin binding propio (Go, R, Julia…).
-
----
-
-## 8. Paridad entre lenguajes
-
-`tests/conformance/*.json`: grafo IR + entradas fijas + salida esperada (con tolerancia). **Todos los bindings pasan la misma suite en CI.** Un SDK nuevo está listo cuando la pasa entera.
+- `local`: the engine's thread pool (`rayon` / `tokio`).
+- `processes:N`: to isolate plugins with a GIL.
+- `remote://…`: workers that speak the task protocol (they can be Python, Rust or anything else).
+- `dask://`, `ray://`: adapters from the Python binding.
 
 ---
 
-## 9. Estructura del repositorio
+## 7. Server (optional)
+
+By default everything runs locally: the CLI, the binding and `agrotwin mcp` (MCP server on your machine, with your keys). Sharing flows and models does not require a server ([SHARING.md](SHARING.md)).
+
+Whoever needs it can wrap the same engine in a process: **IR over HTTP/gRPC, results over Arrow Flight**. It is useful for:
+
+- running on a powerful machine from another one,
+- any language without its own binding (Go, R, Julia…).
+
+---
+
+## 8. Cross-language parity
+
+`tests/conformance/*.json`: IR graph + fixed inputs + expected output (with tolerance). **All bindings pass the same suite in CI.** A new SDK is ready when it passes all of it.
+
+---
+
+## 9. Repository structure
 
 ```
 agrotwin/
-├── ir/                    # protobuf + JSON Schema del Twin IR (fuente de verdad)
-├── catalog/               # variables.yaml, variables.schema.json, crops.yaml, context.jsonld (neutros)
-├── engine/                # crate Rust: catálogo, UCUM, inferencia, optimizador, planner, caché, scheduler
+├── ir/                    # protobuf + JSON Schema of the Twin IR (source of truth)
+├── catalog/               # variables.yaml, variables.schema.json, crops.yaml, context.jsonld (neutral)
+├── engine/                # Rust crate: catalog, UCUM, inference, optimizer, planner, cache, scheduler
 ├── plugins/
-│   ├── core/              # Rust: aritmética, expr, índices, FAO-56, transfer (.on)
-│   ├── onnx/              # Rust: modelos ONNX
-│   └── python/            # conectores y kernels iniciales (xarray, rasterio) como plugins in-process
+│   ├── core/              # Rust: arithmetic, expr, indices, FAO-56, transfer (.on)
+│   ├── onnx/              # Rust: ONNX models
+│   └── python/            # initial connectors and kernels (xarray, rasterio) as in-process plugins
 ├── bindings/
-│   ├── python/            # paquete `agrotwin` (PyO3 + maturin): GemeloDigital, Layer, layerfn, train
+│   ├── python/            # `agrotwin` package (PyO3 + maturin): GemeloDigital, Layer, layerfn, train
 │   ├── js/                # napi-rs (Node)
-│   └── wasm/              # wasm-bindgen (navegador: explain, plan, validación)
+│   └── wasm/              # wasm-bindgen (browser: explain, plan, validation)
 ├── cli/                   # agrotwin search · run · publish · review · mcp (local)
-├── server/                # opcional: gRPC/HTTP + Arrow Flight
-├── web/                   # editor de nodos (lee/escribe .twin.yaml)
-└── tests/conformance/     # suite común a todos los bindings
+├── server/                # optional: gRPC/HTTP + Arrow Flight
+├── web/                   # node editor (reads/writes .twin.yaml)
+└── tests/conformance/     # suite shared by all bindings
 ```
 
 ---
 
-## 10. Decisiones y precio
+## 10. Decisions and price
 
-| Decisión | Por qué | Precio |
+| Decision | Why | Price |
 |---|---|---|
-| Plano de control en Rust desde el día 1 | la semántica se escribe una sola vez; WASM gratis | iterar en la semántica es más lento que en Python |
-| Kernels pesados empiezan como plugins Python | aprovechar xarray/rasterio/GDAL sin reescribir | GIL y despliegue con Python al principio |
-| GDAL/PROJ/GEOS no se reescriben | décadas de optimización | dependencia nativa en cada binding |
-| IR versionado por operación | gemelos guardados siguen funcionando | disciplina: nunca cambiar `@1` |
-| `train()` vive en el SDK de Python | el ecosistema de ML está ahí | entrenar solo desde Python; el resultado (ONNX + tarjeta) sí es portable |
+| Control plane in Rust from day 1 | the semantics are written only once; WASM for free | iterating on the semantics is slower than in Python |
+| Heavy kernels start as Python plugins | take advantage of xarray/rasterio/GDAL without rewriting | GIL and deployment with Python at first |
+| GDAL/PROJ/GEOS are not rewritten | decades of optimization | native dependency in every binding |
+| IR versioned per operation | saved twins keep working | discipline: never change `@1` |
+| `train()` lives in the Python SDK | the ML ecosystem is there | training only from Python; the result (ONNX + card) is portable |
 
-Fases de implementación: [ROADMAP.md](ROADMAP.md). Ejemplos de uso: [EXAMPLES.md](EXAMPLES.md).
+Implementation phases: [ROADMAP.md](ROADMAP.md). Usage examples: [EXAMPLES.md](EXAMPLES.md).

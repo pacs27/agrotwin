@@ -1,43 +1,43 @@
 # agrotwin
 
-Gemelos digitales agronómicos basados en **layers**: datos con variable, unidades, resolución espacial y temporal y reglas de resampling, que se combinan con fórmulas, reglas y modelos de IA, y salen a cualquier formato (GeoJSON, ISOXML, Modbus, API…).
+Agronomic digital twins built on **layers**: data with a variable, units, spatial and temporal resolution and resampling rules, combined through formulas, rules and AI models, and exported to any format (GeoJSON, ISOXML, Modbus, API…).
 
-> **Todo es una variable, en un sitio y en un momento.**
-> Tú pides variables; el sistema averigua cómo conseguirlas, alinearlas y calcularlas.
+> **Everything is a variable, at a place and a time.**
+> You ask for variables; the system works out how to get, align and compute them.
 
-Documentos de apoyo:
+Supporting documents:
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): el motor, independiente del lenguaje (Twin IR + Rust + plugins).
-- [docs/ROADMAP.md](docs/ROADMAP.md): las fases de implementación.
-- [docs/EXAMPLES.md](docs/EXAMPLES.md): ejemplos paso a paso con la API de Python.
-- [docs/SHARING.md](docs/SHARING.md): compartir flujos y modelos en HuggingFace, sin servidor y ejecutando en local.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the engine, language-independent (Twin IR + Rust + plugins).
+- [docs/ROADMAP.md](docs/ROADMAP.md): the implementation phases.
+- [docs/EXAMPLES.md](docs/EXAMPLES.md): step-by-step examples with the Python API.
+- [docs/SHARING.md](docs/SHARING.md): sharing flows and models on HuggingFace, serverless and running locally.
 
-Este documento explica **cómo se haría**, de arriba abajo:
+This document explains **how it would be done**, top to bottom:
 
-1. [La API sencilla](#1-la-api-sencilla)
-2. [Los conceptos](#2-los-conceptos)
-3. [Variables: el idioma común](#3-variables-el-idioma-común)
-   - [3.1 No inventamos variables: un índice sobre estándares](#31-no-inventamos-variables-un-índice-sobre-estándares)
+1. [The simple API](#1-the-simple-api)
+2. [The concepts](#2-the-concepts)
+3. [Variables: the common language](#3-variables-the-common-language)
+   - [3.1 We don't invent variables: an index over standards](#31-we-dont-invent-variables-an-index-over-standards)
 4. [Layers](#4-layers)
-   - [4.5 Dominios: dónde viven los valores](#45-dominios-dónde-viven-los-valores)
-5. [Conectores: cómo nacen las layers](#5-conectores-cómo-nacen-las-layers)
-6. [Reglas y funciones](#6-reglas-y-funciones)
-7. [Modelos estilo HuggingFace](#7-modelos-estilo-huggingface)
-8. [Salidas y disparadores](#8-salidas-y-disparadores)
-9. [El GemeloDigital](#9-el-gemelodigital)
-10. [Agentes](#10-agentes)
-11. [Ejemplos completos](#11-ejemplos-completos)
-12. [Arquitectura interna](#12-arquitectura-interna)
-13. [Pila tecnológica y lenguajes](#13-pila-tecnológica-y-lenguajes)
-14. [Estructura del paquete](#14-estructura-del-paquete)
-15. [Hoja de ruta](#15-hoja-de-ruta)
-16. [Qué existe ya y en qué se diferencia](#16-qué-existe-ya-y-en-qué-se-diferencia)
+   - [4.5 Domains: where values live](#45-domains-where-values-live)
+5. [Connectors: how layers are born](#5-connectors-how-layers-are-born)
+6. [Rules and functions](#6-rules-and-functions)
+7. [HuggingFace-style models](#7-huggingface-style-models)
+8. [Outputs and triggers](#8-outputs-and-triggers)
+9. [The GemeloDigital](#9-the-gemelodigital)
+10. [Agents](#10-agents)
+11. [Complete examples](#11-complete-examples)
+12. [Internal architecture](#12-internal-architecture)
+13. [Tech stack and languages](#13-technology-stack-and-languages)
+14. [Package structure](#14-package-structure)
+15. [Roadmap](#15-roadmap)
+16. [What already exists and how this differs](#16-what-already-exists-and-how-it-differs)
 
 ---
 
-## 1. La API sencilla
+## 1. The simple API
 
-Esto es todo lo que necesita saber un usuario para empezar:
+This is all a user needs to know to get started:
 
 ```python
 from agrotwin import GemeloDigital, model
@@ -48,63 +48,63 @@ gd.connect("aemet", api_key=AEMET_KEY)
 gd.connect("sentinel2", api_key=CDSE_KEY)
 gd.connect("finquet", api_key=FINQUET_KEY)
 
-# Fórmulas con layers, como si fueran números
+# Formulas with layers, as if they were numbers
 gd.kc      = 1.44 * gd.sentinel2.ndvi - 0.1
 gd.etc     = gd.kc * gd.aemet.et0
 gd.balance = gd.finquet.soil_moisture.to("mm", depth="60cm") - gd.etc + gd.aemet.rain
 
-# Modelos de IA, como si fueran funciones
+# AI models, as if they were functions
 gd.pred = model("hf://paco/water-net")(gd.finquet.soil_moisture, gd.aemet.et0, gd.sentinel2.ndvi)
 
-# Salidas
+# Outputs
 gd.balance.by("parcel").output("geojson", "file://balance.geojson")
 gd.balance.today().by("sector").output("modbus", "192.168.1.50:4001")
 ```
 
-Lo que **no** has tenido que hacer:
+What you did **not** have to do:
 
-- Descargar escenas, recortarlas al contorno o filtrar nubes.
-- Pasar la ET0 de una estación (un punto) a una rejilla de 10 m.
-- Interpolar el NDVI (cada ~5 días) a diario.
-- Promediar las sondas (cada 15 min) a diario.
-- Convertir humedad volumétrica (m³/m³) a lámina (mm).
-- Trocear el cálculo y paralelizarlo.
+- Download scenes, clip them to the boundary or filter clouds.
+- Turn the ET0 of a station (a point) into a 10 m grid.
+- Interpolate NDVI (every ~5 days) to daily.
+- Average the probes (every 15 min) to daily.
+- Convert volumetric moisture (m³/m³) to depth (mm).
+- Split the computation into chunks and parallelize it.
 
-Todo eso lo decide el sistema a partir de **la variable** de cada layer.
+The system decides all of that from **the variable** of each layer.
 
 ---
 
-## 2. Los conceptos
+## 2. The concepts
 
-Solo hay cinco, y en el día a día se usan dos (el gemelo y las layers):
+There are only five, and in day-to-day use two matter (the twin and the layers):
 
-| Concepto | Qué es | Ejemplo |
+| Concept | What it is | Example |
 |---|---|---|
-| **Variable** | El *qué*: nombre canónico, unidades y cómo se comporta al cambiar de escala | `ndvi`, `et0`, `rain`, `plants`, `om` |
-| **Layer** | Una variable sobre un **dominio** (rejilla, puntos, polígonos, red…), con frecuencia, rango de valores y receta. **Es lo único que circula por el sistema.** | `gd.sentinel2.ndvi` |
-| **Receta** | De dónde sale una layer: **conector**, **regla** o **modelo** | `aemet`, `kc * et0`, `water-net` |
-| **Salida** | A dónde va: fichero, protocolo, API | `geojson`, `modbus`, `isoxml` |
-| **GemeloDigital** | El contenedor: dónde, cuándo, fuentes, layers con nombre, salidas y estado | `GemeloDigital("Olivar Norte", …)` |
+| **Variable** | The *what*: canonical name, units and how it behaves when the scale changes | `ndvi`, `et0`, `rain`, `plants`, `om` |
+| **Layer** | A variable over a **domain** (grid, points, polygons, network…), with frequency, value range and recipe. **It is the only thing that flows through the system.** | `gd.sentinel2.ndvi` |
+| **Recipe** | Where a layer comes from: **connector**, **rule** or **model** | `aemet`, `kc * et0`, `water-net` |
+| **Output** | Where it goes: file, protocol, API | `geojson`, `modbus`, `isoxml` |
+| **GemeloDigital** | The container: where, when, sources, named layers, outputs and state | `GemeloDigital("Olivar Norte", …)` |
 
 ```
-GemeloDigital          dónde + cuándo + fuentes + layers con nombre + salidas + estado
- ├── connect(...)      conectores → fabrican layers   (gd.aemet.et0)
- ├── gd.x = fórmula    reglas     → layers derivadas  (gd.etc)
- ├── gd.x = modelo(…)  IA         → layers derivadas  (gd.plants)
- └── .output / .on     salidas    → geojson, csv, modbus, isoxml, api
+GemeloDigital          where + when + sources + named layers + outputs + state
+ ├── connect(...)      connectors → make layers          (gd.aemet.et0)
+ ├── gd.x = formula    rules      → derived layers       (gd.etc)
+ ├── gd.x = model(…)   AI         → derived layers       (gd.plants)
+ └── .output / .on     outputs    → geojson, csv, modbus, isoxml, api
 
-Layer                  variable + dominio + tiempo + unidades + valores + resampling + receta
+Layer                  variable + domain + time + units + values + resampling + recipe
 ```
 
-Una fuente es una receta sin entradas, una salida es una receta sin salida y un modelo de IA es una receta como cualquier otra. Por eso **cualquier pieza encaja con cualquier otra**.
+A source is a recipe with no inputs, an output is a recipe with no output, and an AI model is a recipe like any other. That is why **any piece fits with any other piece**.
 
 ---
 
-## 3. Variables: el idioma común
+## 3. Variables: the common language
 
-La clave del diseño es que **las reglas de resampling y agregación viven en la variable**, no en el código de cada nodo. Así, cualquier layer se puede combinar con cualquier otra sin que nadie piense en resoluciones.
+The key to the design is that **resampling and aggregation rules live in the variable**, not in the code of each node. That way, any layer can be combined with any other without anyone thinking about resolutions.
 
-**agrotwin no inventa variables.** Cada variable es un alias corto (el que se escribe en las fórmulas) que apunta a un identificador de un estándar existente (ver [3.1](#31-no-inventamos-variables-un-índice-sobre-estándares)):
+**agrotwin does not invent variables.** Each variable is a short alias (the one written in formulas) that points to an identifier from an existing standard (see [3.1](#31-we-dont-invent-variables-an-index-over-standards)):
 
 ```python
 from agrotwin import Variable
@@ -114,125 +114,125 @@ Variable("et0",           id="cf:water_potential_evapotranspiration_amount",  un
 Variable("rain",          id="cf:lwe_thickness_of_precipitation_amount",      units="mm",      values=(0, 500),  space="intensive",   time="sum")
 Variable("soil_moisture", id="cf:volume_fraction_of_condensed_water_in_soil", units="m3/m3",   values=(0, 0.6),  space="intensive",   time="mean")
 Variable("plants",        id="agrotwin:plants",                               units="{count}",                   space="extensive",   time="static")
-Variable("soil_class",    id="agrotwin:soil_class", classes=["arcilloso", "franco", "arenoso"],                  space="categorical", time="static")
+Variable("soil_class",    id="agrotwin:soil_class", classes=["clay", "loam", "sandy"],                           space="categorical", time="static")
 Variable("om",            id="agrotwin:om",                                   units="%",       values=(0, 15),   space="intensive",   time="static")
 ```
 
-Qué significa cada comportamiento:
+What each behavior means:
 
-| `space` | Al bajar resolución (agregar) | Al subir resolución | Ejemplos |
+| `space` | When reducing resolution (aggregating) | When increasing resolution | Examples |
 |---|---|---|---|
-| `intensive` | media ponderada por área | bilinear | NDVI, temperatura, humedad, MO |
-| `extensive` | suma | reparto proporcional al área | nº de plantas, kg cosechados |
-| `categorical` | moda | nearest | tipo de suelo, zona de manejo |
+| `intensive` | area-weighted mean | bilinear | NDVI, temperature, moisture, OM |
+| `extensive` | sum | area-proportional split | number of plants, kg harvested |
+| `categorical` | mode | nearest | soil type, management zone |
 
-| `time` | Al agregar (diario → semanal) | Al desagregar / rellenar huecos | Ejemplos |
+| `time` | When aggregating (daily → weekly) | When disaggregating / filling gaps | Examples |
 |---|---|---|---|
-| `interpolate` | media | interpolación lineal entre observaciones | NDVI, LAI |
-| `sum` | suma | reparto uniforme | lluvia, ET0, riego |
-| `mean` | media | repetir el último valor | humedad, temperatura |
-| `static` | — | valor constante | suelo, plantas, MO |
+| `interpolate` | mean | linear interpolation between observations | NDVI, LAI |
+| `sum` | sum | uniform split | rain, ET0, irrigation |
+| `mean` | mean | repeat the last value | moisture, temperature |
+| `static` | — | constant value | soil, plants, OM |
 
-**Unidades**: cada variable lleva unidades UCUM, que resuelve el motor (no `pint`, para que valga igual desde cualquier lenguaje). El sistema convierte automáticamente lo compatible (`mm` ↔ `m³/ha`, `kg/ha` ↔ `t/ha`) y **rechaza** lo que no tiene sentido físico (ver [errores](#errores-que-dicen-cómo-arreglarse)).
+**Units**: each variable carries UCUM units, resolved by the engine (not `pint`, so it behaves the same from any language). The system automatically converts what is compatible (`mm` ↔ `m³/ha`, `kg/ha` ↔ `t/ha`) and **rejects** what makes no physical sense (see [errors](#103-errors-that-say-how-to-fix-themselves)).
 
-`space` y `time` son atajos legibles de los **`cell_methods` de CF**, que es como el estándar describe la agregación de una variable: `intensive` → `area: mean`, `extensive` → `area: sum`, `categorical` → `area: mode`; `sum` → `time: sum`, `mean` → `time: mean`, `interpolate` → `time: point` (observaciones instantáneas). El catálogo guarda los `cell_methods` y los atajos se derivan de ellos. Lo único propio es la regla para **subir** resolución (bilinear, reparto proporcional, nearest…), que CF no define.
+`space` and `time` are readable shortcuts for the **CF `cell_methods`**, which is how the standard describes the aggregation of a variable: `intensive` → `area: mean`, `extensive` → `area: sum`, `categorical` → `area: mode`; `sum` → `time: sum`, `mean` → `time: mean`, `interpolate` → `time: point` (instantaneous observations). The catalog stores the `cell_methods` and the shortcuts are derived from them. The only thing specific to us is the rule for **increasing** resolution (bilinear, proportional split, nearest…), which CF does not define.
 
-El catálogo de variables es **compartido**: un `catalog/variables.yaml` versionado, en la línea de `canonical-variables.json` de Finquet. Conectores, modelos, editor visual y agentes usan los mismos alias.
+The variable catalog is **shared**: a versioned `catalog/variables.yaml`, along the lines of Finquet's `canonical-variables.json`. Connectors, models, the visual editor and agents all use the same aliases.
 
-### 3.1 No inventamos variables: un índice sobre estándares
+### 3.1 We don't invent variables: an index over standards
 
-Ningún estándar cubre todo, pero combinando unos pocos queda muy poco que inventar. El catálogo de agrotwin es **un índice**: alias corto → identificador estándar + unidades + `cell_methods`. Es el mismo patrón que usan Google Data Commons (ids estables sobre schema.org) o `cf-xarray` (alias sobre CF).
+No standard covers everything, but combining a few leaves very little to invent. The agrotwin catalog is **an index**: short alias → standard identifier + units + `cell_methods`. It is the same pattern used by Google Data Commons (stable ids over schema.org) or `cf-xarray` (aliases over CF).
 
-| Necesidad | Estándar que se usa | Ejemplos |
+| Need | Standard used | Examples |
 |---|---|---|
-| Clima, suelo físico, ET, índices de vegetación | [**CF Standard Names**](https://cfconventions.org/Data/cf-standard-names/current/build/cf-standard-name-table.html) (v95, ~5.100 nombres) | `air_temperature`, `relative_humidity`, `dew_point_temperature`, `wind_speed`, `wind_from_direction`, `soil_temperature`, `canopy_temperature`, `surface_downwelling_shortwave_flux_in_air`, `volume_fraction_of_condensed_water_in_soil`, `normalized_difference_vegetation_index`, `leaf_area_index`, `water_evapotranspiration_amount`, `soil_mass_content_of_inorganic_nitrogen_expressed_as_nitrogen` |
-| Cómo se agrega cada variable | **CF `cell_methods`** | `time: sum`, `area: mean` |
-| Bandas de satélite y dron | **STAC** `bands` / `eo:common_name` | `red`, `nir`, `rededge`, `swir16` |
-| Dosis, caudales y estados de maquinaria | **ISOBUS DDI** (el diccionario de ISOXML) | dosis prescrita y aplicada por superficie |
-| Cultivos, plagas, enfermedades | **EPPO** | `OLVEU` (olivo) |
-| Conceptos agronómicos sin magnitud física | **AGROVOC** | tipos de suelo, prácticas |
-| Unidades | **UCUM** (y su equivalente **UN/CEFACT** para NGSI-LD) | `mm`, `m3/m3`, `kg/ha`, `{count}` |
-| Tarjeta de modelo | **STAC MLM** (Machine Learning Model) | ver [7.1](#71-la-tarjeta-del-modelo) |
+| Climate, physical soil, ET, vegetation indices | [**CF Standard Names**](https://cfconventions.org/Data/cf-standard-names/current/build/cf-standard-name-table.html) (v95, ~5,100 names) | `air_temperature`, `relative_humidity`, `dew_point_temperature`, `wind_speed`, `wind_from_direction`, `soil_temperature`, `canopy_temperature`, `surface_downwelling_shortwave_flux_in_air`, `volume_fraction_of_condensed_water_in_soil`, `normalized_difference_vegetation_index`, `leaf_area_index`, `water_evapotranspiration_amount`, `soil_mass_content_of_inorganic_nitrogen_expressed_as_nitrogen` |
+| How each variable is aggregated | **CF `cell_methods`** | `time: sum`, `area: mean` |
+| Satellite and drone bands | **STAC** `bands` / `eo:common_name` | `red`, `nir`, `rededge`, `swir16` |
+| Machinery rates, flows and states | **ISOBUS DDI** (the ISOXML dictionary) | prescribed and applied rate per area |
+| Crops, pests, diseases | **EPPO** | `OLVEU` (olive) |
+| Agronomic concepts with no physical quantity | **AGROVOC** | soil types, practices |
+| Units | **UCUM** (and its **UN/CEFACT** equivalent for NGSI-LD) | `mm`, `m3/m3`, `kg/ha`, `{count}` |
+| Model card | **STAC MLM** (Machine Learning Model) | see [7.1](#71-the-model-card) |
 
-Lo que **no está en CF** (comprobado contra la v95): materia orgánica del suelo, conductividad eléctrica del suelo, humectación foliar, tensión matricial, rendimiento de cosecha y nº de plantas. Para esas, el orden de búsqueda es el diccionario de variables **ICASA/AgMIP** (modelos de cultivo) y luego **AGROVOC**. Solo lo que no esté en ninguno lleva un id propio con prefijo `agrotwin:`, y se documenta como tal.
+What is **not in CF** (checked against v95): soil organic matter, soil electrical conductivity, leaf wetness, matric tension, harvest yield and number of plants. For those, the search order is the **ICASA/AgMIP** variable dictionary (crop models) and then **AGROVOC**. Only what is in neither gets its own id with the `agrotwin:` prefix, and is documented as such.
 
-Una entrada del catálogo:
+A catalog entry:
 
 ```yaml
 # catalog/variables.yaml
 version: 1.0.0
 
-soil_moisture:                                         # alias: lo que se escribe en las fórmulas
-  id: cf:volume_fraction_of_condensed_water_in_soil    # identificador canónico
+soil_moisture:                                         # alias: what is written in formulas
+  id: cf:volume_fraction_of_condensed_water_in_soil    # canonical identifier
   match: exact                                         # exact | close | broad (SKOS)
   units: m3/m3                                         # UCUM
   values: [0, 0.6]
   cell_methods: { area: mean, time: mean }
-  upsample: { space: bilinear, time: ffill }           # lo único propio
+  upsample: { space: bilinear, time: ffill }           # the only thing specific to us
   dims: [depth]
-  aliases: [soil_moisture]                             # nombres en otros sistemas (Finquet)
+  aliases: [soil_moisture]                             # names in other systems (Finquet)
 
 et0:
   id: cf:water_potential_evapotranspiration_amount
-  match: broad                                         # ET0 FAO-56 es una ET potencial concreta (cultivo de referencia)
+  match: broad                                         # FAO-56 ET0 is a specific potential ET (reference crop)
   units: mm/d
   cell_methods: { area: mean, time: sum }
 
 plants:
-  id: agrotwin:plants                                  # no existe en ningún estándar
+  id: agrotwin:plants                                  # does not exist in any standard
   units: "{count}"
   cell_methods: { area: sum }
 ```
 
-Reglas del catálogo:
+Catalog rules:
 
-1. **El id canónico es el del estándar.** El alias es solo comodidad: `gd.sentinel2.ndvi` y `normalized_difference_vegetation_index` son la misma variable.
-2. **El tipo de equivalencia se declara** (`match`, como en SKOS): `exact` si es la misma magnitud, `close` o `broad` si es parecida. Un modelo que pide `exact` no acepta una `broad` sin avisar.
-3. **Las unidades se guardan en UCUM**, aunque CF use sus unidades canónicas (K, kg m-2, m). La conversión es automática: `rain` en mm ↔ `lwe_thickness_of_precipitation_amount` en m.
-4. **Los alias no se renombran nunca.** Si un alias cambia de significado, se marca `deprecated` y se crea otro. El catálogo sigue semver y los modelos declaran contra qué versión se entrenaron.
-5. **Los alias de Finquet se respetan**: muchos ya coinciden con CF (`air_temperature`, `relative_humidity`, `soil_temperature`, `canopy_temperature`, `wind_speed`). Las diferencias de unidad (Finquet guarda `soil_moisture` en %) las resuelve la conversión de unidades.
-6. **Los cultivos son códigos EPPO.** `crop="olive"` es un alias que se resuelve a `OLVEU`.
+1. **The canonical id is the standard's.** The alias is just a convenience: `gd.sentinel2.ndvi` and `normalized_difference_vegetation_index` are the same variable.
+2. **The equivalence type is declared** (`match`, as in SKOS): `exact` if it is the same quantity, `close` or `broad` if it is similar. A model that asks for `exact` does not accept a `broad` one without warning.
+3. **Units are stored in UCUM**, even if CF uses its canonical units (K, kg m-2, m). Conversion is automatic: `rain` in mm ↔ `lwe_thickness_of_precipitation_amount` in m.
+4. **Aliases are never renamed.** If an alias changes meaning, it is marked `deprecated` and another one is created. The catalog follows semver and models declare which version they were trained against.
+5. **Finquet aliases are respected**: many already match CF (`air_temperature`, `relative_humidity`, `soil_temperature`, `canopy_temperature`, `wind_speed`). Unit differences (Finquet stores `soil_moisture` in %) are handled by unit conversion.
+6. **Crops are EPPO codes.** `crop="olive"` is an alias that resolves to `OLVEU`.
 
-### 3.2 Cómo sale hacia fuera
+### 3.2 How it goes out
 
-El índice es lo que permite hablar con otros sistemas sin traducir a mano:
+The index is what allows talking to other systems without translating by hand:
 
-| Destino | Qué recibe |
+| Destination | What it receives |
 |---|---|
-| NetCDF / Zarr / COG | atributos CF: `standard_name`, `units`, `cell_methods` |
-| STAC | `bands` con `common_name`; la tarjeta del modelo como STAC MLM |
-| NGSI-LD (FIWARE) | entidades de [Smart Data Models AgriFood](https://smartdatamodels.org/) (`AgriParcel`, `AgriSoil`…) con `unitCode` UN/CEFACT; el `@context` JSON-LD **se genera** desde el catálogo, no se escribe a mano |
-| ISOXML | DDI de ISOBUS en las prescripciones y en los datos aplicados |
+| NetCDF / Zarr / COG | CF attributes: `standard_name`, `units`, `cell_methods` |
+| STAC | `bands` with `common_name`; the model card as STAC MLM |
+| NGSI-LD (FIWARE) | entities from [Smart Data Models AgriFood](https://smartdatamodels.org/) (`AgriParcel`, `AgriSoil`…) with `unitCode` UN/CEFACT; the JSON-LD `@context` is **generated** from the catalog, not written by hand |
+| ISOXML | ISOBUS DDI in prescriptions and applied data |
 
-NGSI-LD e ISOXML viven **en los bordes**, como conectores y salidas. No definen el modelo interno: NGSI-LD no está pensado para rasters ni cubos multirresolución (ver [§16](#16-qué-existe-ya-y-en-qué-se-diferencia)).
+NGSI-LD and ISOXML live **at the edges**, as connectors and outputs. They do not define the internal model: NGSI-LD is not designed for rasters or multi-resolution cubes (see [§16](#16-what-already-exists-and-how-it-differs)).
 
 ---
 
 ## 4. Layers
 
-### 4.1 Qué es una layer
+### 4.1 What a layer is
 
 ```python
 class Layer:
-    variable: Variable              # qué es
-    units: str                      # puede diferir de la variable (se convierte)
-    values: Range | Classes         # rango válido, nodata o clases
-    domain: Domain                  # dónde viven los valores: Grid(10m), Points, Polygons, Network… (§4.5)
-    dims: dict                      # dimensiones extra: depth, band, member…
+    variable: Variable              # what it is
+    units: str                      # may differ from the variable's (converted)
+    values: Range | Classes         # valid range, nodata or classes
+    domain: Domain                  # where the values live: Grid(10m), Points, Polygons, Network… (§4.5)
+    dims: dict                      # extra dimensions: depth, band, member…
     freq: str                       # "5D", "1D", "15min", "static"
     crs: str                        # "EPSG:32630"
-    resample: Resample              # por defecto el de la variable; se puede sobrescribir
+    resample: Resample              # the variable's by default; can be overridden
     recipe: Recipe                  # Connector | Rule | Model
 
     # API
-    def load(self, where=None, when=None) -> Data      # ejecuta (lazy hasta aquí)
-    def configure(self, **kw) -> "Layer"               # copia con otra configuración
-    def to(self, units, **kw) -> "Layer"               # conversión de unidades
-    def by(self, space=None, time=None) -> "Layer"     # agregación
-    def on(self, domain) -> "Layer"                    # cambio de dominio (raster → red, red → raster…)
-    def output(self, fmt, uri, **kw)                   # salida
-    def explain(self) -> Tree                          # cómo se calcula
-    def describe(self) -> dict                         # metadatos en JSON
+    def load(self, where=None, when=None) -> Data      # executes (lazy up to here)
+    def configure(self, **kw) -> "Layer"               # copy with a different configuration
+    def to(self, units, **kw) -> "Layer"               # unit conversion
+    def by(self, space=None, time=None) -> "Layer"     # aggregation
+    def on(self, domain) -> "Layer"                    # domain change (raster → network, network → raster…)
+    def output(self, fmt, uri, **kw)                   # output
+    def explain(self) -> Tree                          # how it is computed
+    def describe(self) -> dict                         # metadata as JSON
 ```
 
 ```python
@@ -240,9 +240,9 @@ class Layer:
 Layer(ndvi · 1 · [-1, 1] · 10m · ~5D · EPSG:32630 · resample=bilinear/interpolate · src=sentinel2)
 ```
 
-### 4.2 Las layers son lazy y tienen operadores
+### 4.2 Layers are lazy and have operators
 
-`gd.kc * gd.aemet.et0` **no calcula nada**: crea una layer nueva que recuerda la operación y sus entradas. Solo se ejecuta al hacer `.load()`, `.output()` o `.plot()`.
+`gd.kc * gd.aemet.et0` **computes nothing**: it creates a new layer that remembers the operation and its inputs. It only runs on `.load()`, `.output()` or `.plot()`.
 
 ```python
 etc = gd.kc * gd.aemet.et0            # Layer(etc · mm/d · 10m · 1D · src=rule)
@@ -250,93 +250,93 @@ deficit = (etc - gd.aemet.rain).clip(min=0)
 estres = (gd.balance < 0.5 * gd.soil.taw).where(1, 0)
 ```
 
-Al combinar dos layers distintas se aplican las reglas de alineación:
+When two different layers are combined, the alignment rules apply:
 
-- **Resolución espacial**: la más fina de las entradas, salvo que el contexto o la salida pidan otra.
-- **Frecuencia temporal**: la más fina, con las reglas `time` de cada variable.
-- **CRS**: el de la primera layer raster, o el UTM local de la finca.
+- **Spatial resolution**: the finest of the inputs, unless the context or the output asks for another.
+- **Temporal frequency**: the finest, with each variable's `time` rules.
+- **CRS**: that of the first raster layer, or the farm's local UTM.
 
-### 4.3 Configurar una layer
+### 4.3 Configuring a layer
 
 ```python
-ndvi    = gd.sentinel2.ndvi(cloud_max=20)                    # opciones del conector
-ndvi_20 = ndvi.configure(res="20m", resample="average")      # misma layer, otra escala
-ndvi_w  = ndvi.by(time="week")                               # agregada a semanas
-ndvi_p  = ndvi.by(space="parcel")                            # media por parcela (intensive)
+ndvi    = gd.sentinel2.ndvi(cloud_max=20)                    # connector options
+ndvi_20 = ndvi.configure(res="20m", resample="average")      # same layer, another scale
+ndvi_w  = ndvi.by(time="week")                               # aggregated to weeks
+ndvi_p  = ndvi.by(space="parcel")                            # mean per parcel (intensive)
 ```
 
-### 4.4 Ver cómo se calcula
+### 4.4 Seeing how it is computed
 
 ```python
 >>> gd.etc.explain()
 etc  [10m · 1D · mm/d]
  └─ multiply
      ├─ kc  ← rule "1.44 * ndvi - 0.1"
-     │    └─ ndvi ← sentinel2         [10m · ~5D]   ⟶ interpolate a 1D
-     └─ et0 ← aemet:5402 (Córdoba)    [point · 1D]  ⟶ broadcast a rejilla 10m
+     │    └─ ndvi ← sentinel2         [10m · ~5D]   ⟶ interpolate to 1D
+     └─ et0 ← aemet:5402 (Córdoba)    [point · 1D]  ⟶ broadcast to 10m grid
 ```
 
-### 4.5 Dominios: dónde viven los valores
+### 4.5 Domains: where values live
 
-Una layer es **una variable sobre un dominio**. El dominio dice *dónde* viven los valores: en píxeles, en puntos, en polígonos, en los nodos de una red… Todo lo demás (fórmulas, salidas, `explain()`, agentes) funciona igual sea cual sea el dominio.
+A layer is **a variable over a domain**. The domain says *where* the values live: in pixels, in points, in polygons, in the nodes of a network… Everything else (formulas, outputs, `explain()`, agents) works the same whatever the domain.
 
 ```
-Layer = variable × dominio × tiempo (× dimensiones extra)
+Layer = variable × domain × time (× extra dimensions)
 ```
 
-#### Tipos de dominio
+#### Domain types
 
-| Dominio | Dónde viven los valores | Ejemplos de layers |
+| Domain | Where the values live | Example layers |
 |---|---|---|
-| `Grid` | píxeles de una rejilla regular (o hexagonal, H3) | NDVI, ETc, MO, elevación, mapa de cosecha interpolado |
-| `Points` | puntos con identidad propia | sensores, analíticas de suelo, árboles individuales, monitor de cosecha |
-| `Lines` | líneas sin topología | hileras de cultivo, lindes, pasadas de maquinaria |
-| `Polygons` | zonas | parcelas, sectores de riego, zonas de manejo, recintos SIGPAC |
-| `Network` | **nodos y tramos** de un grafo con geometría y topología | presión en nodos, caudal en tuberías, diámetro, rugosidad |
-| `Tracks` | puntos que se mueven en el tiempo | tractor (dosis aplicada real), dron, ganado con GPS |
-| `PointCloud` | nube de puntos 3D | LiDAR o fotogrametría: altura y volumen de copa |
-| `Scalar` | un único valor para toda la finca | tarifa eléctrica por periodo, dotación de la comunidad de regantes, precio |
+| `Grid` | pixels of a regular grid (or hexagonal, H3) | NDVI, ETc, OM, elevation, interpolated yield map |
+| `Points` | points with their own identity | sensors, soil analyses, individual trees, yield monitor |
+| `Lines` | lines without topology | crop rows, field boundaries, machinery passes |
+| `Polygons` | zones | parcels, irrigation sectors, management zones, SIGPAC enclosures |
+| `Network` | **nodes and edges** of a graph with geometry and topology | pressure at nodes, flow in pipes, diameter, roughness |
+| `Tracks` | points that move over time | tractor (actual applied rate), drone, GPS-tracked livestock |
+| `PointCloud` | 3D point cloud | LiDAR or photogrammetry: canopy height and volume |
+| `Scalar` | a single value for the whole farm | electricity tariff per period, irrigation community allotment, price |
 
-`Points` con identidad propia permite hacer **gemelos a nivel de planta**: cada árbol es un punto con su historia (vigor, cosecha, tratamientos, fotos).
+`Points` with their own identity enable **plant-level twins**: each tree is a point with its history (vigor, harvest, treatments, photos).
 
-#### Dimensiones extra
+#### Extra dimensions
 
-Algunas variables necesitan otra dimensión además de espacio y tiempo. No son dominios, sino ejes adicionales de la layer:
+Some variables need another dimension besides space and time. They are not domains, but additional axes of the layer:
 
-| Dimensión | Para qué | Ejemplo |
+| Dimension | What for | Example |
 |---|---|---|
-| `depth` | perfil vertical | humedad del suelo a 10, 30 y 60 cm |
-| `band` | espectro | bandas de Sentinel-2 o hiperespectral |
-| `member` / `quantile` | incertidumbre | previsión meteorológica por miembros de ensemble, p10/p50/p90 de un modelo |
+| `depth` | vertical profile | soil moisture at 10, 30 and 60 cm |
+| `band` | spectrum | Sentinel-2 or hyperspectral bands |
+| `member` / `quantile` | uncertainty | weather forecast by ensemble members, p10/p50/p90 of a model |
 
 ```python
 gd.finquet.soil_moisture
-# Layer(soil_moisture · m3/m3 · Points(4 sondas) · dims={depth: [10, 30, 60] cm} · 15min)
+# Layer(soil_moisture · m3/m3 · Points(4 probes) · dims={depth: [10, 30, 60] cm} · 15min)
 
-gd.finquet.soil_moisture.by(depth="0-60cm")      # integra el perfil (según reglas de la variable)
-gd.aemet.rain_forecast.by(member="p90")          # escenario pesimista de la previsión
+gd.finquet.soil_moisture.by(depth="0-60cm")      # integrates the profile (per the variable's rules)
+gd.aemet.rain_forecast.by(member="p90")          # pessimistic forecast scenario
 ```
 
-#### La red como dominio
+#### The network as a domain
 
-Una red es geoespacial (cada nodo tiene coordenadas y cada tramo es una línea), pero además tiene **topología**: qué está conectado con qué y en qué dirección circula el agua.
+A network is geospatial (each node has coordinates and each edge is a line), but it also has **topology**: what is connected to what and in which direction the water flows.
 
 ```python
 from agrotwin import Network
 
 red = gd.generate("drip_network", hydrant=(345120, 4189300),
                   lateral_spacing="7m", emitter_spacing="1m", emitter_q="4l/h")
-# o bien: red = Network.from_inp("finca.inp")
+# or: red = Network.from_inp("finca.inp")
 
 red
-# Network(1.240 nodos · 1.236 tramos · 12 sectores · EPSG:25830)
+# Network(1,240 nodes · 1,236 edges · 12 sectors · EPSG:25830)
 
-red.nodes      # id, tipo (hydrant|valve|emitter|junction), geometry (punto), area (m² que riega)
-red.edges      # id, from, to, tipo (pipe|valve|pump), geometry (línea)
-red.sectors    # Polygons: área regada por cada sector
+red.nodes      # id, type (hydrant|valve|emitter|junction), geometry (point), area (m² it irrigates)
+red.edges      # id, from, to, type (pipe|valve|pump), geometry (line)
+red.sectors    # Polygons: area irrigated by each sector
 ```
 
-Los atributos de la red son layers sobre nodos o sobre tramos:
+The network's attributes are layers over nodes or over edges:
 
 ```python
 red.elevation      # Layer(elevation · m   · Network.nodes · static)
@@ -345,46 +345,47 @@ red.roughness      # Layer(roughness · 1   · Network.edges · static)
 red.emitter_q      # Layer(emitter_q · l/h · Network.nodes[emitter] · static)
 ```
 
-Y operaciones que solo existen en un grafo:
+And operations that only exist on a graph:
 
 ```python
-red.upstream("V-03")              # todo lo que alimenta la válvula V-03
-red.downstream("H-01")            # todo lo que cuelga del hidrante
-red.path("H-01", "E-0841")        # camino del hidrante a un emisor
-gd.presion.along(red.path("H-01", "E-0841")).plot()   # perfil de presiones
+red.upstream("V-03")              # everything that feeds valve V-03
+red.downstream("H-01")            # everything hanging from the hydrant
+red.path("H-01", "E-0841")        # path from the hydrant to an emitter
+gd.presion.along(red.path("H-01", "E-0841")).plot()   # pressure profile
 ```
 
-#### Cambiar de dominio: `.on()`
+#### Changing domain: `.on()`
 
+Going from one domain to another is **just another adapter**, like resampling from 30 m to 10 m, and it follows **the same variable rules** (`intensive`, `extensive`, `categorical`):
 
-| De → a | Regla | Ejemplo |
+| From → to | Rule | Example |
 |---|---|---|
-| Grid → Points / Network.nodes | `intensive`: muestrear en el punto | elevación del DEM en cada emisor |
-| Grid → Network.nodes | `extensive`: sumar sobre el **área que riega cada nodo** | ETc (mm × m²) → litros por emisor |
-| Grid → Polygons | `intensive`: media ponderada · `extensive`: suma | NDVI medio por parcela |
-| Points → Network.nodes | ajustar al nodo más cercano | sensor de presión → nodo de la red |
-| Network.nodes → Grid | repartir sobre su área | agua aplicada por emisor → mm por píxel |
-| Network → Polygons | agregar por sector | presión mínima por sector |
-| Tracks → Grid | rasterizar con el ancho de trabajo | dosis aplicada real por la abonadora |
-| PointCloud → Grid | estadístico por celda | altura máxima de copa a 0,5 m |
-| Scalar → cualquiera | broadcast | tarifa eléctrica igual en toda la finca |
+| Grid → Points / Network.nodes | `intensive`: sample at the point | DEM elevation at each emitter |
+| Grid → Network.nodes | `extensive`: sum over the **area each node irrigates** | ETc (mm × m²) → liters per emitter |
+| Grid → Polygons | `intensive`: weighted mean · `extensive`: sum | mean NDVI per parcel |
+| Points → Network.nodes | snap to the nearest node | pressure sensor → network node |
+| Network.nodes → Grid | spread over its area | water applied per emitter → mm per pixel |
+| Network → Polygons | aggregate per sector | minimum pressure per sector |
+| Tracks → Grid | rasterize with the working width | actual rate applied by the fertilizer spreader |
+| PointCloud → Grid | per-cell statistic | maximum canopy height at 0.5 m |
+| Scalar → any | broadcast | same electricity tariff across the whole farm |
 
 ```python
-gd.red.elevation = gd.dem.elevation.on(gd.red.nodes)      # muestreo
-gd.demanda = gd.etc.on(gd.red.nodes)                      # suma por área regada (mm → l)
-gd.riego_real = sim.emitter_flow.on(gd.grid)              # reparto sobre el área de cada emisor
+gd.red.elevation = gd.dem.elevation.on(gd.red.nodes)      # sampling
+gd.demanda = gd.etc.on(gd.red.nodes)                      # sum over irrigated area (mm → l)
+gd.riego_real = sim.emitter_flow.on(gd.grid)              # spread over each emitter's area
 gd.dosis_real = gd.tractor.rate.on(gd.grid, width="24m")  # as-applied
 ```
 
-El **área asociada a cada elemento** (los m² que riega un emisor, el polígono de un sector o el ancho de trabajo de una máquina) es lo que permite pasar entre dominios sin código de pegamento.
+The **area associated with each element** (the m² an emitter irrigates, a sector's polygon or a machine's working width) is what makes it possible to move between domains without glue code.
 
 ---
 
-## 5. Conectores: cómo nacen las layers
+## 5. Connectors: how layers are born
 
-Un **conector** se configura una vez (con su API key) y **fabrica layers**.
+A **connector** is configured once (with its API key) and **makes layers**.
 
-### 5.1 Usar un conector
+### 5.1 Using a connector
 
 ```python
 s1 = gd.connect("sentinel1", api_key=os.environ["CDSE_KEY"])
@@ -395,25 +396,25 @@ s1.layers()
 vv = s1.vv(orbit="descending", speckle_filter="lee")
 # Layer(vv · dB · [-30, 5] · 10m · 6D · src=sentinel1)
 
-s1.describe()     # opciones con su JSON Schema (para la web y los agentes)
+s1.describe()     # options with their JSON Schema (for the web and agents)
 ```
 
-Ejemplos de conectores:
+Connector examples:
 
-| Conector | Layers | Tipo |
+| Connector | Layers | Type |
 |---|---|---|
 | `sentinel2` | `ndvi`, `ndwi`, `ndre`, `bands(...)`, `scl` | raster, ~5D |
 | `sentinel1` | `vv`, `vh`, `vv_vh_ratio` | raster, 6D |
-| `aemet`, `siar` | `et0`, `rain`, `tmax`, `tmin`, `rh`, `wind` | punto, 1D |
-| `finquet` | `soil_moisture`, `irrigation`, sensores por variable canónica | punto, 15min |
+| `aemet`, `siar` | `et0`, `rain`, `tmax`, `tmin`, `rh`, `wind` | point, 1D |
+| `finquet` | `soil_moisture`, `irrigation`, sensors by canonical variable | point, 15min |
 | `dem` | `elevation`, `slope`, `aspect`, `twi` | raster, static |
-| `file` | lo que diga el fichero (`.tif`, `.shp`, `.csv`, `.geojson`) | cualquiera |
-| `yield_monitor` | `yield`, `moisture` | puntos, static |
-| `lab` | `om`, `p_olsen`, `k`, `ph`, `n_min`… | puntos, static |
+| `file` | whatever the file says (`.tif`, `.shp`, `.csv`, `.geojson`) | any |
+| `yield_monitor` | `yield`, `moisture` | points, static |
+| `lab` | `om`, `p_olsen`, `k`, `ph`, `n_min`… | points, static |
 
-### 5.2 Crear un conector
+### 5.2 Creating a connector
 
-Solo hay que declarar **qué layers ofrece** y **cómo se descarga una**. Recortar, cachear, alinear y paralelizar lo pone el framework.
+You only have to declare **which layers it offers** and **how one is downloaded**. Clipping, caching, aligning and parallelizing are provided by the framework.
 
 ```python
 from agrotwin import Connector, connector, spec, ApiKey, Option
@@ -433,59 +434,59 @@ class Sentinel1(Connector):
     }
 
     def search(self, where, when, **opts) -> list[Item]:
-        """Qué escenas existen (STAC). Sirve al planificador para estimar coste."""
+        """Which scenes exist (STAC). Lets the planner estimate cost."""
         return stac_search("sentinel-1-grd", bbox=where.bbox, datetime=when, **opts)
 
     def fetch(self, layer, item, window, **opts) -> Data:
-        """Descarga SOLO la ventana pedida de UNA escena (lectura parcial de COG)."""
+        """Downloads ONLY the requested window of ONE scene (partial COG read)."""
         arr = read_cog(item.assets[layer], window=window)
         return speckle(arr, opts["speckle_filter"])
 ```
 
-Lo importante del contrato:
+What matters in the contract:
 
-- `search` devuelve **qué hay** sin descargar nada, y lo usa el `plan()`.
-- `fetch` recibe una **ventana** (un tile y una fecha), no "toda la finca". Así el framework paraleliza y cachea por tile.
-- Un conector de puntos (AEMET, sensores) implementa lo mismo, pero devuelve una tabla con geometría.
+- `search` returns **what exists** without downloading anything, and `plan()` uses it.
+- `fetch` receives a **window** (one tile and one date), not "the whole farm". That way the framework parallelizes and caches per tile.
+- A point connector (AEMET, sensors) implements the same thing, but returns a table with geometry.
 
-Un conector a partir de un fichero se crea sin código:
+A connector from a file is created with no code:
 
 ```python
 gd.connect("file", "vuelo_2026-09.tif", as_="drone", variable="rgb")
 gd.connect("file", "analiticas.csv", as_="lab", x="lon", y="lat", crs=4326,
-           columns={"MO": "om", "P": "p_olsen", "K": "k"})      # mapeo a variables canónicas
+           columns={"MO": "om", "P": "p_olsen", "K": "k"})      # mapping to canonical variables
 ```
 
 ---
 
-## 6. Reglas y funciones
+## 6. Rules and functions
 
-Hay tres formas de crear una layer derivada, de menos a más libertad.
+There are three ways to create a derived layer, from least to most freedom.
 
-### 6.1 Operadores (lo más simple)
+### 6.1 Operators (the simplest)
 
 ```python
 gd.kc  = 1.44 * gd.sentinel2.ndvi - 0.1
 gd.etc = gd.kc * gd.aemet.et0
 ```
 
-### 6.2 Reglas como texto (para la web y los agentes)
+### 6.2 Rules as text (for the web and agents)
 
 ```python
 gd.define("kc",  "1.44 * ndvi - 0.1")
 gd.define("etc", "kc * et0")
 gd.define("estres", "where(balance < 0.5 * taw, 1, 0)")
 
-# Tablas de búsqueda
+# Lookup tables
 gd.define_lookup("kc_fenologico", by="phenology",
                  table={"brotacion": 0.50, "floracion": 0.65, "envero": 0.55, "reposo": 0.40})
 ```
 
-El texto se parsea a un árbol (no se hace `eval`), se valida contra las variables del gemelo y se guarda igual que una fórmula escrita en Python.
+The text is parsed into a tree (no `eval`), validated against the twin's variables and stored the same way as a formula written in Python.
 
-### 6.3 Funciones Python (libertad total)
+### 6.3 Python functions (total freedom)
 
-Cualquier función se convierte en nodo con `@layerfn`. Las anotaciones **son variables**; con eso el sistema sabe conectarla y alinear sus entradas.
+Any function becomes a node with `@layerfn`. The annotations **are variables**; with that the system knows how to wire it up and align its inputs.
 
 ```python
 from agrotwin import layerfn, v
@@ -496,47 +497,47 @@ def kc_olivo(ndvi: v.ndvi, fcover: v.fcover) -> v.kc:
     return np.clip(1.44 * ndvi - 0.1, 0.2, 0.9) * fcover
 ```
 
-Dentro de la función recibes arrays (`xarray.DataArray`) **ya alineados** al mismo grid y fechas, y puedes usar numpy, scipy, xarray o lo que quieras.
+Inside the function you receive arrays (`xarray.DataArray`) **already aligned** to the same grid and dates, and you can use numpy, scipy, xarray or whatever you want.
 
-Cada función declara **de qué tipo es**, para que el planificador sepa cómo paralelizarla ([§12.3](#123-tipos-de-nodo-y-cómo-se-paralelizan)):
+Each function declares **what kind it is**, so the planner knows how to parallelize it ([§12.3](#123-node-types-and-how-they-are-parallelized)):
 
 ```python
-@layerfn(kind="pointwise")                 # por defecto: cada píxel es independiente
+@layerfn(kind="pointwise")                 # default: each pixel is independent
 def kc_olivo(ndvi: v.ndvi) -> v.kc: ...
 
-@layerfn(kind="focal", halo=1)             # necesita vecinos (1 píxel alrededor)
+@layerfn(kind="focal", halo=1)             # needs neighbors (1 pixel around)
 def slope(dem: v.elevation) -> v.slope: ...
 
-@layerfn(kind="temporal")                  # necesita la serie completa de cada píxel
+@layerfn(kind="temporal")                  # needs the full series of each pixel
 def water_balance(etc: v.etc, rain: v.rain, irrigation: v.irrigation, taw: v.taw) -> v.depletion:
     dr = np.zeros_like(etc)
     for t in range(1, etc.sizes["time"]):
         dr[t] = np.clip(dr[t-1] + etc[t] - rain[t] - irrigation[t], 0, taw)
     return dr
 
-@layerfn(kind="zonal")                     # agrega por zonas (map-reduce)
+@layerfn(kind="zonal")                     # aggregates by zones (map-reduce)
 def p90_by_zone(x: v.any, zones: v.zone) -> v.any: ...
 
-@layerfn(kind="global")                    # necesita ver todo (kriging, k-means)
+@layerfn(kind="global")                    # needs to see everything (kriging, k-means)
 def management_zones(*layers, n: int = 3) -> v.zone: ...
 ```
 
-Si quieres controlar tú la alineación:
+If you want to control the alignment yourself:
 
 ```python
-@layerfn(grid="native", freq="native")     # recibo cada entrada tal cual viene
+@layerfn(grid="native", freq="native")     # I receive each input as it comes
 def fusion_propia(ndvi: v.ndvi, lst: v.lst) -> v.eta: ...
 ```
 
 ---
 
-## 7. Modelos estilo HuggingFace
+## 7. HuggingFace-style models
 
-### 7.1 La tarjeta del modelo
+### 7.1 The model card
 
-Cada modelo lleva un `twin-model.yaml` junto a sus pesos (en HuggingFace Hub o en local). La tarjeta habla **el mismo idioma de variables**, y eso permite adaptarlo automáticamente.
+Each model carries a `twin-model.yaml` next to its weights (on the HuggingFace Hub or locally). The card speaks **the same variable language**, and that allows it to be adapted automatically.
 
-**No es un formato propio**: es un ítem STAC con la extensión [**STAC MLM**](https://github.com/stac-extensions/mlm) (Machine Learning Model, v1.6), escrito en YAML por comodidad. `push()` lo publica también como `model.stac.json`, así que cualquier catálogo STAC (Planetary Computer, Earth Engine, un pgSTAC propio) lo puede indexar y buscar. Lo que MLM no cubre va en campos con prefijo `agrotwin:`.
+**It is not a proprietary format**: it is a STAC item with the [**STAC MLM**](https://github.com/stac-extensions/mlm) extension (Machine Learning Model, v1.6), written in YAML for convenience. `push()` also publishes it as `model.stac.json`, so any STAC catalog (Planetary Computer, Earth Engine, your own pgSTAC) can index and search it. What MLM does not cover goes in fields with the `agrotwin:` prefix.
 
 ```yaml
 stac_extensions: [https://stac-extensions.github.io/mlm/v1.6.0/schema.json]
@@ -545,15 +546,15 @@ id: paco/olive-tree-detector
 properties:
   mlm:name: olive-tree-detector
   mlm:architecture: YOLOv8
-  mlm:tasks: [object-detection]           # vocabulario de MLM: regression, classification,
+  mlm:tasks: [object-detection]           # MLM vocabulary: regression, classification,
                                           # segmentation, object-detection, downscaling…
   mlm:framework: onnxruntime
 
   mlm:input:
     - name: image
-      bands: [red, green, blue]           # common names de STAC
+      bands: [red, green, blue]           # STAC common names
       input: { shape: [-1, 3, 1024, 1024], dim_order: [batch, bands, height, width], data_type: float32 }
-      value_scaling:                      # en vez de "normalize: imagenet", los números explícitos
+      value_scaling:                      # instead of "normalize: imagenet", the explicit numbers
         - { type: z-score, mean: 123.7, stddev: 58.4 }
         - { type: z-score, mean: 116.3, stddev: 57.1 }
         - { type: z-score, mean: 103.5, stddev: 57.4 }
@@ -563,11 +564,11 @@ properties:
     - name: trees
       tasks: [object-detection]
       result: { shape: [-1, 6], dim_order: [batch, box], data_type: float32 }
-      variables: [agrotwin:plants]        # id del catálogo (§3.1)
+      variables: [agrotwin:plants]        # catalog id (§3.1)
 
-  # Lo que MLM no tiene
-  agrotwin:catalog: agrotwin-vars@1.0.0   # versión del catálogo con la que se entrenó
-  agrotwin:res: 0.03 m                    # resolución de entrenamiento (UCUM)
+  # What MLM does not have
+  agrotwin:catalog: agrotwin-vars@1.0.0   # catalog version it was trained with
+  agrotwin:res: 0.03 m                    # training resolution (UCUM)
   agrotwin:tiling: { patch: 1024, overlap: 128, merge: nms }
   agrotwin:valid_for:
     crop: [OLVEU]                         # EPPO
@@ -578,9 +579,9 @@ properties:
   license: CC-BY-4.0                      # SPDX
 ```
 
-En las entradas que no son bandas (series de sensores, ET0…) se usa `variables:` con los ids del catálogo, igual que en la salida. Un modelo entrenado con `cf:volume_fraction_of_condensed_water_in_soil` acepta cualquier fuente que lo dé, sea Finquet, otra sonda o un producto satelital, sin adaptadores por proveedor.
+For inputs that are not bands (sensor series, ET0…), `variables:` is used with the catalog ids, just as in the output. A model trained with `cf:volume_fraction_of_condensed_water_in_soil` accepts any source that provides it, whether Finquet, another probe or a satellite product, with no per-provider adapters.
 
-### 7.2 Usar un modelo
+### 7.2 Using a model
 
 ```python
 from agrotwin import model
@@ -592,49 +593,49 @@ water = model("hf://paco/water-net")
 gd.pred = water(soil=gd.finquet.soil_moisture, et0=gd.aemet.et0, ndvi=gd.sentinel2.ndvi)
 ```
 
-Con la tarjeta, el sistema hace solo: resample a la resolución de entrenamiento, selección y orden de bandas, escalado y normalización, tiling con solape, batching (también en GPU), unión de resultados (NMS, mosaico…) y conversión a la variable de salida.
+With the card, the system does it all by itself: resampling to the training resolution, band selection and ordering, scaling and normalization, tiling with overlap, batching (also on GPU), merging of results (NMS, mosaic…) and conversion to the output variable.
 
-Antes de ejecutar, valida contra tus datos:
+Before running, it validates against your data:
 
 ```
-⚠ olive-tree-detector: entrenado a 0.03 m, tu vuelo es 0.08 m (dentro de rango, se reescala).
-✖ olive-tree-detector: valid_for.crop = [OLVEU] (olivo) y tu gemelo es crop=VITVI (vid). Usa force=True para ignorarlo.
+⚠ olive-tree-detector: trained at 0.03 m, your flight is 0.08 m (within range, it is rescaled).
+✖ olive-tree-detector: valid_for.crop = [OLVEU] (olive) and your twin is crop=VITVI (grapevine). Use force=True to ignore it.
 ```
 
-### 7.3 Adaptadores por tarea, no por modelo
+### 7.3 Adapters per task, not per model
 
-No hace falta un adaptador por modelo, sino **uno por tipo de tarea**:
+You do not need one adapter per model, but **one per task type**:
 
-| `task` | Entrada | Salida | Paralelización |
+| `task` | Input | Output | Parallelization |
 |---|---|---|---|
-| `pixel_regression` | cubo de bandas/variables por píxel | raster continuo | pointwise |
-| `pixel_classification` | idem | raster categórico | pointwise |
-| `segmentation` | parches de imagen | raster categórico | focal (patch + overlap) |
-| `detection` | parches de imagen | puntos / cajas | focal + NMS |
-| `timeseries` | serie por píxel o por punto | serie / valor | temporal |
-| `point_regression` | variables en puntos | valores en puntos | pointwise sobre tabla |
-| `network_simulation` | red + demandas o programa de riego | layers sobre nodos y tramos (presión, caudal) | network (red entera; paralelo entre escenarios) |
+| `pixel_regression` | cube of bands/variables per pixel | continuous raster | pointwise |
+| `pixel_classification` | same | categorical raster | pointwise |
+| `segmentation` | image patches | categorical raster | focal (patch + overlap) |
+| `detection` | image patches | points / boxes | focal + NMS |
+| `timeseries` | series per pixel or per point | series / value | temporal |
+| `point_regression` | variables at points | values at points | pointwise over table |
+| `network_simulation` | network + demands or irrigation schedule | layers over nodes and pipes (pressure, flow) | network (whole network; parallel across scenarios) |
 
 ```python
 from agrotwin.models import TaskAdapter
 
 class DetectionAdapter(TaskAdapter):
     task = "detection"
-    def prepare(self, card, inputs) -> Batches: ...   # resample, normaliza, trocea
-    def infer(self, runtime, batch) -> Raw: ...       # llama a onnx/torch/...
-    def merge(self, card, raws) -> Layer: ...         # NMS, unir tiles, a puntos
+    def prepare(self, card, inputs) -> Batches: ...   # resample, normalize, tile
+    def infer(self, runtime, batch) -> Raw: ...       # calls onnx/torch/...
+    def merge(self, card, raws) -> Layer: ...         # NMS, join tiles, to points
 ```
 
-### 7.4 Buscar, envolver, entrenar y publicar
+### 7.4 Search, wrap, train and publish
 
 ```python
 from agrotwin import models, train
 
-# Buscar
+# Search
 models.search(output="plants", crop="olive")
-models.search(output="om", inputs_available=gd.layers())   # qué puedo usar con lo que ya tengo
+models.search(output="om", inputs_available=gd.layers())   # what can I use with what I already have
 
-# Envolver un modelo existente que no tiene tarjeta (Prithvi, TerraTorch, sklearn...)
+# Wrap an existing model that has no card (Prithvi, TerraTorch, sklearn...)
 prithvi = model.wrap(
     "hf://ibm-nasa-geospatial/Prithvi-EO-2.0-300M",
     task="segmentation",
@@ -642,26 +643,26 @@ prithvi = model.wrap(
     output="crop_type",
 )
 
-# Entrenar: la tarjeta se genera sola a partir de las layers usadas
+# Train: the card is generated automatically from the layers used
 m = train(
-    target=gd.lab.om,                                   # puntos con analíticas
+    target=gd.lab.om,                                   # points with lab analyses
     inputs=[gd.sentinel1.vv, gd.sentinel2.ndvi.by(time="season"), gd.dem.slope],
     algo="lightgbm",
-    cv="spatial",                                       # validación cruzada espacial (bloques)
+    cv="spatial",                                       # spatial cross-validation (blocks)
 )
-m.report()            # R², RMSE, importancia de variables, mapa de residuos
+m.report()            # R², RMSE, variable importance, residual map
 gd.om = m(gd.sentinel1.vv, gd.sentinel2.ndvi.by(time="season"), gd.dem.slope)
 
-m.push("hf://paco/om-olivar-andalucia")                 # publicar con su tarjeta
+m.push("hf://paco/om-olivar-andalucia")                 # publish with its card
 ```
 
 ---
 
-## 8. Salidas y disparadores
+## 8. Outputs and triggers
 
-### 8.1 Salidas
+### 8.1 Outputs
 
-Todas las salidas siguen la misma forma: `layer.output(formato, uri, **opciones)`.
+All outputs follow the same form: `layer.output(format, uri, **options)`.
 
 ```python
 gd.balance.by("parcel").output("geojson", "file://balance.geojson")
@@ -673,11 +674,11 @@ gd.etc.by("parcel", "day").output("http", "https://api.finquet.es/etc", method="
 gd.balance.output("ngsi-ld", "http://orion:1026", entity_type="AgriParcel")
 ```
 
-Cada salida escribe los metadatos estándar de la variable (§3.2): `standard_name` y `cell_methods` de CF en NetCDF/Zarr/COG, `unitCode` UN/CEFACT y `@context` generado en NGSI-LD, DDI de ISOBUS en ISOXML.
+Each output writes the variable's standard metadata (§3.2): CF `standard_name` and `cell_methods` in NetCDF/Zarr/COG, UN/CEFACT `unitCode` and generated `@context` in NGSI-LD, ISOBUS DDI in ISOXML.
 
-Para crear un formato de salida nuevo se implementa `Sink.write(data, uri, **opts)`.
+To create a new output format, implement `Sink.write(data, uri, **opts)`.
 
-### 8.2 Disparadores
+### 8.2 Triggers
 
 ```python
 gd.on(gd.balance.by("sector") < 20).output("modbus", "192.168.1.50:4001", value=1)
@@ -687,32 +688,32 @@ gd.on_new("sentinel2").output(gd.ndvi.by("parcel"), "http", "https://api.finquet
 
 ---
 
-## 9. El GemeloDigital
+## 9. The GemeloDigital
 
-### 9.1 Qué guarda
+### 9.1 What it stores
 
 ```python
 class GemeloDigital:
     name: str
-    area: Area                 # contorno, parcelas, sectores, zonas
+    area: Area                 # outline, parcels, sectors, zones
     period: Period
-    crop: str | dict           # por parcela si hace falta
-    connectors: dict           # fuentes conectadas (credenciales en un keystore, no en el YAML)
-    layers: dict[str, Layer]   # layers con nombre (gd.kc, gd.etc...)
-    outputs: list              # salidas y disparadores
-    state: Store               # caché y valores calculados (estado vivo)
+    crop: str | dict           # per parcel if needed
+    connectors: dict           # connected sources (credentials in a keystore, not in the YAML)
+    layers: dict[str, Layer]   # named layers (gd.kc, gd.etc...)
+    outputs: list              # outputs and triggers
+    state: Store               # cache and computed values (live state)
 ```
 
-### 9.2 Estado vivo
+### 9.2 Live state
 
 ```python
-gd.run(every="1h")                   # refresca fuentes y recalcula solo lo afectado
+gd.run(every="1h")                   # refreshes sources and recomputes only what is affected
 gd.balance.now()
 gd.balance.at("2026-07-15")
 gd.balance.by("parcel").history().plot()
 ```
 
-### 9.3 Escenarios
+### 9.3 Scenarios
 
 ```python
 sin_riego = gd.scenario(irrigation=0)
@@ -722,17 +723,17 @@ otro_kc   = gd.scenario(kc=gd.define_lookup("kc_fenologico", ...))
 sin_riego.balance.by("parcel").compare(gd.balance)
 ```
 
-Un escenario es una copia ligera del gemelo con algunas layers sustituidas. Comparte la caché de todo lo que no cambia.
+A scenario is a lightweight copy of the twin with some layers replaced. It shares the cache of everything that does not change.
 
-### 9.4 Guardar y reutilizar
+### 9.4 Save and reuse
 
 ```python
 gd.save("olivar.twin.yaml")
-gd2 = GemeloDigital.load("olivar.twin.yaml", area="olivar_sur.geojson")   # plantilla en otra finca
+gd2 = GemeloDigital.load("olivar.twin.yaml", area="olivar_sur.geojson")   # template on another farm
 ```
 
 ```yaml
-# olivar.twin.yaml  (Twin IR: lista de nodos, ver ir/twin.schema.json)
+# olivar.twin.yaml  (Twin IR: list of nodes, see ir/twin.schema.json)
 ir: agrotwin/1
 catalog: 0.1.0
 area: file://finca.geojson
@@ -756,22 +757,22 @@ nodes:
     params: { when: "balance.by('sector') < 20", uri: "192.168.1.50:4001", value: 1 }
 ```
 
-Cada nodo es `{id, op@versión, inputs, params}`; el `spec` (unidades, resolución, frecuencia…) lo devuelve el motor, no se escribe. Las fórmulas en texto (`core/expr`) son las mismas que se escriben en Python (`gd.etc = gd.kc * gd.aemet.et0`): los SDKs y el editor construyen estos nodos con `graph.add`, y por eso producen el mismo fichero. Otro ejemplo completo, el caso 11.1, está en [`ir/examples/water_balance.twin.yaml`](ir/examples/water_balance.twin.yaml).
+Each node is `{id, op@version, inputs, params}`; the `spec` (units, resolution, frequency…) is returned by the engine and is not written. Text formulas (`core/expr`) are the same ones written in Python (`gd.etc = gd.kc * gd.aemet.et0`): the SDKs and the editor build these nodes with `graph.add`, and that is why they produce the same file. Another complete example, case 11.1, is in [`ir/examples/water_balance.twin.yaml`](ir/examples/water_balance.twin.yaml).
 
-### 9.5 Editor visual (estilo Node-RED para GIS)
+### 9.5 Visual editor (Node-RED style for GIS)
 
-- Cada nodo es un conector, una regla, un modelo o una salida.
-- Cada puerto tiene el **color de su variable**: solo se conecta `ndvi` con un puerto que acepte `ndvi`.
-- Si la resolución o la frecuencia no cuadran, aparece en el cable un **adaptador automático** (⟶ interpolar, ⟶ sumar, ⟶ broadcast) que se puede abrir y cambiar.
-- Lo que se dibuja es exactamente lo que devuelve `explain()` y lo que se guarda en el `.twin.yaml`.
+- Each node is a connector, a rule, a model or an output.
+- Each port has the **color of its variable**: `ndvi` only connects to a port that accepts `ndvi`.
+- If the resolution or frequency do not match, an **automatic adapter** appears on the wire (⟶ interpolate, ⟶ sum, ⟶ broadcast) that can be opened and changed.
+- What is drawn is exactly what `explain()` returns and what is saved in the `.twin.yaml`.
 
 ---
 
-## 10. Agentes
+## 10. Agents
 
-Para que un agente lo use bien, todo tiene que ser **descriptible, validable y simulable antes de ejecutar**.
+For an agent to use it well, everything has to be **describable, validatable and simulable before running**.
 
-### 10.1 Todo se autodescribe
+### 10.1 Everything describes itself
 
 ```python
 gd.describe()
@@ -792,7 +793,7 @@ model("hf://paco/water-net").describe()
 }
 ```
 
-### 10.2 Plan antes de ejecutar
+### 10.2 Plan before running
 
 ```python
 gd.plan(gd.balance.by("parcel", "week"))
@@ -800,15 +801,15 @@ gd.plan(gd.balance.by("parcel", "week"))
 
 ```
 Plan: balance · 2026-01-01 → 2026-09-30 · 42 ha · 10 m
-  descargar  sentinel2.ndvi   38 escenas (12 en caché)   ~180 MB
-  descargar  aemet.et0        273 días                   ~40 KB
-  calcular   kc → etc → balance   (fusionado, 1 pasada)
-  agregar    by parcel, week
-  coste estimado: 25 s · 0 € · 4 tiles × 9 bloques temporales
-  avisos: 3 escenas con nubes > 20 % descartadas
+  download   sentinel2.ndvi   38 scenes (12 cached)      ~180 MB
+  download   aemet.et0        273 days                   ~40 KB
+  compute    kc → etc → balance   (fused, 1 pass)
+  aggregate  by parcel, week
+  estimated cost: 25 s · 0 € · 4 tiles × 9 time blocks
+  warnings: 3 scenes with clouds > 20 % discarded
 ```
 
-### 10.3 Errores que dicen cómo arreglarse
+### 10.3 Errors that say how to fix themselves
 
 ```json
 {
@@ -819,33 +820,33 @@ Plan: balance · 2026-01-01 → 2026-09-30 · 42 ha · 10 m
 }
 ```
 
-### 10.4 Herramientas (MCP)
+### 10.4 Tools (MCP)
 
 ```python
 gd.serve_mcp()
 ```
 
-| Tool | Qué hace |
+| Tool | What it does |
 |---|---|
-| `search(kind, query)` | busca conectores, variables y modelos |
-| `describe(id)` | schema o tarjeta de cualquier cosa |
-| `define(name, formula)` | crea una layer (valida, no ejecuta) |
-| `plan(expr)` | qué haría y cuánto costaría |
-| `get(expr, by, when)` | ejecuta y devuelve datos |
-| `output(expr, format, uri)` | envía resultados |
-| `scenario(changes)` | "¿y si…?" |
+| `search(kind, query)` | searches connectors, variables and models |
+| `describe(id)` | schema or card of anything |
+| `define(name, formula)` | creates a layer (validates, does not execute) |
+| `plan(expr)` | what it would do and how much it would cost |
+| `get(expr, by, when)` | executes and returns data |
+| `output(expr, format, uri)` | sends results |
+| `scenario(changes)` | "what if…?" |
 
-Ejemplo de conversación:
+Example conversation:
 
-> *"¿Qué parcela tiene más déficit esta semana y cuánto habría que regar?"*
+> *"Which parcel has the most deficit this week and how much would need to be irrigated?"*
 >
-> → `get("balance", by="parcel", when="last 7d")` → `get("etc - rain", by="parcel", when="next 7d")` → respuesta
+> → `get("balance", by="parcel", when="last 7d")` → `get("etc - rain", by="parcel", when="next 7d")` → answer
 
 ---
 
-## 11. Ejemplos completos
+## 11. Complete examples
 
-### 11.1 Balance de agua con AEMET + Sentinel-2 en una finca
+### 11.1 Water balance with AEMET + Sentinel-2 on one farm
 
 ```python
 from agrotwin import GemeloDigital
@@ -859,38 +860,38 @@ gd.connect("file", "riegos.csv", as_="riego", variable="irrigation", time="fecha
 gd.kc  = 1.44 * gd.sentinel2.ndvi(cloud_max=20) - 0.1
 gd.etc = gd.kc * gd.aemet.et0
 
-gd.depletion = water_balance(                      # @layerfn(kind="temporal") de §6.3
+gd.depletion = water_balance(                      # @layerfn(kind="temporal") from §6.3
     etc=gd.etc,
     rain=gd.aemet.rain,
     irrigation=gd.riego.irrigation,
-    taw=gd.soil.taw * 0.6,                         # profundidad radicular 0.6 m
+    taw=gd.soil.taw * 0.6,                         # root depth 0.6 m
 )
 
 gd.depletion.by("parcel").plot()
 gd.depletion.by("parcel", "week").output("geojson", "file://agotamiento.geojson")
 ```
 
-Qué hace el sistema por debajo:
+What the system does under the hood:
 
-- Sentinel-2: 10 m, ~5 días → interpolado a diario.
-- AEMET: punto, diario → broadcast a la rejilla de 10 m.
-- Suelo: 30 m, estático → bilinear a 10 m.
-- Riegos: tabla por sector y fecha → rasterizada por sector.
-- `water_balance` es temporal, así que se reorganiza en tiles pequeños con toda la serie.
+- Sentinel-2: 10 m, ~5 days → interpolated to daily.
+- AEMET: point, daily → broadcast to the 10 m grid.
+- Soil: 30 m, static → bilinear to 10 m.
+- Irrigation: table by sector and date → rasterized by sector.
+- `water_balance` is temporal, so it is rechunked into small tiles holding the whole series.
 
-### 11.2 Dron: contar plantas
+### 11.2 Drone: counting plants
 
 ```python
 gd.connect("file", "vuelo_2026-09-12.tif", as_="drone", variable="rgb")    # 3 cm
 
 gd.plants = model("hf://paco/olive-tree-detector")(gd.drone.rgb)
 
-gd.plants.by("parcel").output("csv", "file://plantas.csv")     # suma (extensive)
-gd.plant_density = gd.plants.by(space="10m")                   # plantas por píxel de 10 m
+gd.plants.by("parcel").output("csv", "file://plantas.csv")     # sum (extensive)
+gd.plant_density = gd.plants.by(space="10m")                   # plants per 10 m pixel
 gd.plants.output("geojson", "file://plantas.geojson")
 ```
 
-### 11.3 Mapa de fertilización con NDVI + cosecha
+### 11.3 Fertilization map with NDVI + harvest
 
 ```python
 from agrotwin.ops import management_zones
@@ -914,7 +915,7 @@ gd.n_dose.output("isoxml", "file://rx_n_2026.zip", product="UAN-32", machine="ab
 gd.n_dose.output("shapefile", "file://rx_n_2026.shp")
 ```
 
-### 11.4 IA: predecir analíticas de suelo desde satélite
+### 11.4 AI: predicting soil analyses from satellite
 
 ```python
 from agrotwin import train
@@ -935,59 +936,59 @@ m = train(target=gd.lab.om, inputs=features, algo="lightgbm", cv="spatial")
 m.report()
 # R² = 0.61 · RMSE = 0.32 % · top: ndvi_mean, twi, B11, vv
 
-gd.om = m(*features)                       # mapa continuo de materia orgánica
-gd.om_unc = m.uncertainty(*features)       # mapa de incertidumbre
+gd.om = m(*features)                       # continuous organic matter map
+gd.om_unc = m.uncertainty(*features)       # uncertainty map
 
 gd.om.output("cog", "file://om_2026.tif")
 m.push("hf://paco/om-olivar-andalucia")
 ```
 
-### 11.5 NDVI + red de riego (EPANET): del cultivo a la red y vuelta
+### 11.5 NDVI + irrigation network (EPANET): from the crop to the network and back
 
-El NDVI **no se conecta directamente** con EPANET. Se relacionan a través de dos puentes físicos: **el agua que necesita la planta** y **el área que riega cada elemento de la red**.
+NDVI is **not connected directly** to EPANET. They are related through two physical bridges: **the water the plant needs** and **the area each network element irrigates**.
 
 ```
-NDVI (píxel 10 m)
-  │  el cultivo está más o menos desarrollado
+NDVI (10 m pixel)
+  │  the crop is more or less developed
   ▼
-Kc  →  ETc = Kc · ET0          mm/día por píxel = litros/m²/día
+Kc  →  ETc = Kc · ET0          mm/day per pixel = liters/m²/day
   │
-  │  PUENTE 1: ¿qué superficie riega cada emisor o sector?   (.on / .by)
+  │  BRIDGE 1: what area does each emitter or sector irrigate?   (.on / .by)
   ▼
-Necesidad por emisor/sector    litros/día
+Need per emitter/sector        liters/day
   │
-  │  PUENTE 2: no se fija un caudal, se abren válvulas X horas
+  │  BRIDGE 2: no flow rate is set, valves are opened for X hours
   ▼
-Programa de riego              sector 3: abrir 9 h
-  │
-  ▼
-EPANET                         con esas válvulas abiertas, ¿qué presión y caudal hay en cada punto?
+Irrigation schedule            sector 3: open 9 h
   │
   ▼
-Caudal real por emisor         depende de la presión (q = C·Pˣ)
+EPANET                         with those valves open, what pressure and flow is there at each point?
   │
-  │  PUENTE 1 al revés: repartir ese caudal sobre su superficie
   ▼
-Riego aplicado (raster)        mm/día por píxel → vuelve al balance de agua
+Actual flow per emitter        depends on pressure (q = C·Pˣ)
+  │
+  │  BRIDGE 1 in reverse: spread that flow over its area
+  ▼
+Applied irrigation (raster)    mm/day per pixel → goes back into the water balance
 ```
 
-**Con números.** Olivar en goteo, laterales cada 7 m y emisores de 4 l/h cada 1 m, así que **cada emisor riega 7 m²**:
+**With numbers.** Drip-irrigated olive grove, laterals every 7 m and 4 l/h emitters every 1 m, so **each emitter irrigates 7 m²**:
 
-| Paso | Cálculo | Resultado |
+| Step | Calculation | Result |
 |---|---|---|
-| NDVI del píxel | Sentinel-2 | 0,60 |
-| Kc | 1,44 · 0,60 − 0,1 | 0,76 |
-| ETc | 0,76 · 6 mm (ET0 de SIAR) | 4,6 mm/día = 4,6 l/m²/día |
-| Necesidad bruta | 4,6 / 0,9 de eficiencia | 5,1 l/m²/día |
-| **Puente 1**: por emisor | 5,1 l/m² · 7 m² | **36 l/día por emisor** |
-| **Puente 2**: tiempo de riego | 36 l / 4 l/h | **9 h de riego** en ese sector |
+| Pixel NDVI | Sentinel-2 | 0.60 |
+| Kc | 1.44 · 0.60 − 0.1 | 0.76 |
+| ETc | 0.76 · 6 mm (ET0 from SIAR) | 4.6 mm/day = 4.6 l/m²/day |
+| Gross need | 4.6 / 0.9 efficiency | 5.1 l/m²/day |
+| **Bridge 1**: per emitter | 5.1 l/m² · 7 m² | **36 l/day per emitter** |
+| **Bridge 2**: irrigation time | 36 l / 4 l/h | **9 h of irrigation** in that sector |
 
-EPANET simula "abro el sector 3 durante 9 h (a la vez que el 4 y el 5)" y devuelve, por ejemplo:
+EPANET simulates "I open sector 3 for 9 h (at the same time as 4 and 5)" and returns, for example:
 
-- Emisor al principio del lateral: 1,2 bar → 4,1 l/h.
-- Emisor al final, cuesta arriba: 0,6 bar → 2,9 l/h → **aplica un 30 % menos de lo que pedía el NDVI**.
+- Emitter at the start of the lateral: 1.2 bar → 4.1 l/h.
+- Emitter at the end, uphill: 0.6 bar → 2.9 l/h → **applies 30 % less than NDVI asked for**.
 
-Al repartir el caudal real sobre sus 7 m² y llevarlo al raster, el balance de agua muestra que esa zona se queda corta. Se puede contrastar con el NDVI de las semanas siguientes.
+By spreading the actual flow over its 7 m² and taking it to the raster, the water balance shows that this zone falls short. It can be checked against the NDVI of the following weeks.
 
 ```python
 from agrotwin import GemeloDigital, model
@@ -997,315 +998,315 @@ gd.connect("siar", station="auto")
 gd.connect("sentinel2", api_key=CDSE_KEY)
 gd.connect("dem")
 
-# La red como dominio (generada o importada)
+# The network as a domain (generated or imported)
 gd.red = gd.generate("drip_network", hydrant=(345120, 4189300),
                      lateral_spacing="7m", emitter_spacing="1m", emitter_q="4l/h")
-gd.red.elevation = gd.dem.elevation.on(gd.red.nodes)              # Grid → nodos (muestreo)
+gd.red.elevation = gd.dem.elevation.on(gd.red.nodes)              # Grid → nodes (sampling)
 
-# 1. Agronomía: necesidad por píxel
-gd.etc = (1.44 * gd.sentinel2.ndvi - 0.1) * gd.siar.et0           # mm/día
+# 1. Agronomy: need per pixel
+gd.etc = (1.44 * gd.sentinel2.ndvi - 0.1) * gd.siar.et0           # mm/day
 
-# Puente 1: de píxeles a sectores (suma sobre su área: mm·m² → litros)
-gd.necesidad = (gd.etc / 0.9).by(gd.red.sectors)                  # litros/día por sector
+# Bridge 1: from pixels to sectors (sum over their area: mm·m² → liters)
+gd.necesidad = (gd.etc / 0.9).by(gd.red.sectors)                  # liters/day per sector
 
-# Puente 2: de litros a horas de válvula abierta
-gd.programa = gd.necesidad / gd.red.sectors.caudal_nominal        # horas por sector
+# Bridge 2: from liters to hours of open valve
+gd.programa = gd.necesidad / gd.red.sectors.caudal_nominal        # hours per sector
 
-# 2. Hidráulica: EPANET es un modelo más (task: network_simulation)
-gd.presion = sim.pressure                                         # Layer sobre Network.nodes
-gd.caudal_emisor = sim.emitter_flow                               # l/h real por emisor
+# 2. Hydraulics: EPANET is just another model (task: network_simulation)
+gd.presion = sim.pressure                                         # Layer over Network.nodes
+gd.caudal_emisor = sim.emitter_flow                               # actual l/h per emitter
 
-# 3. De vuelta: caudal real por emisor → mm sobre su superficie
-gd.riego_real = (gd.caudal_emisor * gd.programa).on(gd.grid)      # mm/día por píxel
+# 3. Back again: actual flow per emitter → mm over its area
+gd.riego_real = (gd.caudal_emisor * gd.programa).on(gd.grid)      # mm/day per pixel
 
-# 4. Cerrar el balance con el riego real, no con el teórico
+# 4. Close the balance with the actual irrigation, not the theoretical one
 gd.depletion = water_balance(etc=gd.etc, rain=gd.siar.rain,
                              irrigation=gd.riego_real, taw=gd.soil.taw * 0.6)
 
-# Análisis y salidas
+# Analysis and outputs
 gd.presion.by("sector").min()                                     # Network → Polygons
-gd.presion.along(gd.red.path("H-01", "E-0841")).plot()            # perfil de presiones
+gd.presion.along(gd.red.path("H-01", "E-0841")).plot()            # pressure profile
 gd.scenario(emitter_clogging=0.15).riego_real.by("sector") \
-    .compare(gd.riego_real.by("sector"))                          # ¿qué pasa si se obtura un 15 %?
+    .compare(gd.riego_real.by("sector"))                          # what happens if 15 % clogs?
 gd.on(gd.presion.by("sector").min() < 1.0).output("modbus", "192.168.1.50:4002", value=0)
 gd.presion.output("geojson", "file://presiones.geojson")
 ```
 
-Las dos direcciones de la relación:
+The two directions of the relationship:
 
-1. **Agronomía → hidráulica (cuánto y cuánto tiempo).** El NDVI decide la necesidad, la necesidad decide el tiempo de riego por sector, y EPANET comprueba si la red puede darlo.
-2. **Hidráulica → agronomía (cuánto ha llegado de verdad).** EPANET dice cuánta agua sale de cada emisor, y eso vuelve al terreno en mm. Así se ve dónde la red no es uniforme y qué impacto tiene en el cultivo.
+1. **Agronomy → hydraulics (how much and for how long).** NDVI decides the need, the need decides the irrigation time per sector, and EPANET checks whether the network can deliver it.
+2. **Hydraulics → agronomy (how much actually arrived).** EPANET says how much water comes out of each emitter, and that goes back to the field in mm. This shows where the network is not uniform and what impact that has on the crop.
 
-### 11.6 Otros dominios en acción
+### 11.6 Other domains in action
 
 ```python
-# Dosis realmente aplicada por la abonadora (Tracks → Grid) frente a la prescrita
+# Dose actually applied by the fertilizer spreader (Tracks → Grid) versus the prescribed one
 gd.connect("isobus", "tareas_2026-03.zip", as_="abonadora")
 gd.dosis_real = gd.abonadora.rate.on(gd.grid, width="24m")
 (gd.dosis_real - gd.n_dose).by("zone").plot()
 
-# Volumen de copa desde LiDAR de dron (PointCloud → Points por árbol)
+# Canopy volume from drone LiDAR (PointCloud → Points per tree)
 gd.connect("file", "vuelo_lidar.laz", as_="lidar")
-gd.volumen_copa = gd.lidar.canopy_volume.on(gd.plants)          # un valor por árbol
+gd.volumen_copa = gd.lidar.canopy_volume.on(gd.plants)          # one value per tree
 
-# Humedad por profundidad (dimensión depth)
+# Moisture by depth (depth dimension)
 gd.finquet.soil_moisture.by(depth="0-60cm").to("mm")
 
-# Programar riego en las horas baratas (Scalar en el tiempo)
-gd.connect("ree", as_="luz")                                    # tarifa eléctrica horaria
+# Schedule irrigation during cheap hours (Scalar over time)
+gd.connect("ree", as_="luz")                                    # hourly electricity tariff
 gd.programa_optimo = optimize_schedule(gd.programa, cost=gd.luz.price, network=gd.red)
 ```
 
 ---
 
-## 12. Arquitectura interna
+## 12. Internal architecture
 
-### 12.1 Visión general
+### 12.1 Overview
 
 ```
-   SDKs: Python · JS · Rust · CLI · MCP · editor web   (solo azúcar sintáctico)
+   SDKs: Python · JS · Rust · CLI · MCP · web editor   (syntactic sugar only)
                                    │
                                    ▼
-        Twin IR: grafo lazy de layers (DAG: conector · regla · modelo · salida)
+        Twin IR: lazy graph of layers (DAG: connector · rule · model · sink)
                                    │
                                    ▼
-          Motor (Rust): catálogo · unidades · inferencia de spec · explain
+          Engine (Rust): catalog · units · spec inference · explain
                                    │
                                    ▼
-          Optimizador  ──  pushdown · fusión · subexpresiones comunes · grid de trabajo
+          Optimizer  ──  pushdown · fusion · common subexpressions · working grid
                                    │
                                    ▼
-          Plan físico  ──  tareas = (nodo, tile espacial, bloque temporal)
+          Physical plan  ──  tasks = (node, spatial tile, time block)
                                    │
                     ┌──────────────┼──────────────────┐
                     ▼              ▼                  ▼
-                 threads       procesos         Dask / Ray / GPU
+                 threads       processes         Dask / Ray / GPU
                     │              │                  │
-                    └───────► caché por contenido ◄───┘
+                    └───────► content-addressed cache ◄───┘
                            (Zarr · COG · GeoParquet)
 ```
 
-Es el mismo patrón que una base de datos: **consulta → plan lógico → optimización → plan físico → ejecución**.
+It is the same pattern as a database: **query → logical plan → optimization → physical plan → execution**.
 
-**La API es el IR, no una librería.** Toda la semántica (unidades, alineación, validación, optimización) vive en un único motor en Rust. Los SDKs solo construyen el grafo, así que añadir JS, Rust u otro lenguaje no duplica lógica. Detalle en [§12.8](#128-motor-independiente-del-lenguaje) y [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+**The API is the IR, not a library.** All the semantics (units, alignment, validation, optimization) live in a single engine written in Rust. The SDKs only build the graph, so adding JS, Rust or another language does not duplicate logic. Details in [§12.8](#128-language-independent-engine) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-### 12.2 El grafo
+### 12.2 The graph
 
-Cada `Layer` es un nodo de un DAG. En el IR un nodo es solo `{id, op, inputs, params}`; el motor le añade el `spec`, el `kind` y la clave:
+Each `Layer` is a node of a DAG. In the IR a node is just `{id, op, inputs, params}`; the engine adds the `spec`, the `kind` and the key:
 
 ```rust
 struct Node {
     op: OpId,                   // "sentinel2/ndvi@1", "core/mul@1", "core/expr@1", "hf/water-net@1"
     inputs: Vec<NodeRef>,
     params: Params,
-    spec: LayerSpec,            // variable, units, domain, res, freq, crs, resample (inferido)
+    spec: LayerSpec,            // variable, units, domain, res, freq, crs, resample (inferred)
     kind: Kind,                 // pointwise | focal | temporal | zonal | global | network | source | sink
 }
 
 impl Node {
-    fn key(&self) -> Hash {     // hash estable → clave de caché
+    fn key(&self) -> Hash {     // stable hash → cache key
         blake3(&self.op, &self.params, self.inputs.iter().map(|i| i.key()))
     }
 }
 ```
 
-Al crear el nodo (`graph.add`, que cada SDK llama en el momento) se hace la **inferencia de spec**: unidades del resultado (`mm/d · 1 = mm/d`), resolución y frecuencia de trabajo y validación de compatibilidad. Los errores de unidades salen aquí, antes de descargar nada.
+When the node is created (`graph.add`, which each SDK calls on the spot) **spec inference** takes place: units of the result (`mm/d · 1 = mm/d`), working resolution and frequency, and compatibility validation. Unit errors surface here, before anything is downloaded.
 
-### 12.3 Tipos de nodo y cómo se paralelizan
+### 12.3 Node types and how they are parallelized
 
-| `kind` | Ejemplo | Cómo se trocea |
+| `kind` | Example | How it is split |
 |---|---|---|
-| `source` | `sentinel2.ndvi` | por escena × tile (lectura parcial de COG) |
-| `pointwise` | `kc * et0` | cualquier tile × bloque de tiempo, totalmente en paralelo |
-| `focal(halo)` | pendiente, CNN | tiles con solape (halo) que se recorta al final |
-| `temporal` | balance acumulado, LSTM | rechunk: tiles espaciales pequeños con toda la serie |
-| `zonal` | `by("parcel")` | map (parcial por tile) → reduce (combinar) |
-| `global` | kriging, k-means | muestreo → ajuste global → aplicación pointwise por tiles |
-| `network` | EPANET, upstream/downstream | la red entera de una vez; en paralelo entre escenarios, fincas o pasos de tiempo independientes |
-| `sink` | `output(...)` | escritura por tile (COG/Zarr) o al final (GeoJSON) |
+| `source` | `sentinel2.ndvi` | by scene × tile (partial COG read) |
+| `pointwise` | `kc * et0` | any tile × time block, fully in parallel |
+| `focal(halo)` | slope, CNN | tiles with overlap (halo) that is trimmed at the end |
+| `temporal` | cumulative balance, LSTM | rechunk: small spatial tiles with the whole series |
+| `zonal` | `by("parcel")` | map (partial per tile) → reduce (combine) |
+| `global` | kriging, k-means | sampling → global fit → pointwise application by tiles |
+| `network` | EPANET, upstream/downstream | the whole network at once; in parallel across scenarios, farms or independent time steps |
+| `sink` | `output(...)` | per-tile write (COG/Zarr) or at the end (GeoJSON) |
 
-### 12.4 El optimizador
+### 12.4 The optimizer
 
-Reglas de reescritura sobre el DAG:
+Rewrite rules over the DAG:
 
-1. **Pushdown espacial**: recortar al contorno (bbox + máscara) en la propia lectura.
-2. **Pushdown de bandas y fechas**: pedir solo las bandas que usa la fórmula y solo las fechas del periodo (más el margen que necesite la interpolación).
-3. **Pushdown de agregación**: si la salida es `by("parcel")` y todo es `pointwise` + `intensive`, a veces se puede agregar antes y calcular sobre muchos menos valores.
-4. **Fusión**: una cadena de nodos `pointwise` (`1.44*ndvi - 0.1`, luego `* et0`, luego `- rain`) se compila en **un único kernel** (al principio numexpr desde el plugin Python; después, nativo en Rust). Una pasada por bloque y sin arrays intermedios.
-5. **Subexpresiones comunes**: nodos con la misma `key` se calculan una vez.
-6. **Elección del grid de trabajo**: la resolución mínima que satisface la salida.
-7. **Inserción de adaptadores**: resample, reproyección, conversión de unidades y broadcast punto→grid, como nodos explícitos (son los que muestra `explain()`).
+1. **Spatial pushdown**: clip to the boundary (bbox + mask) in the read itself.
+2. **Band and date pushdown**: request only the bands the formula uses and only the dates in the period (plus the margin the interpolation needs).
+3. **Aggregation pushdown**: if the output is `by("parcel")` and everything is `pointwise` + `intensive`, it can sometimes be aggregated first and computed over far fewer values.
+4. **Fusion**: a chain of `pointwise` nodes (`1.44*ndvi - 0.1`, then `* et0`, then `- rain`) is compiled into **a single kernel** (numexpr from the Python plugin at first; native in Rust later). One pass per block and no intermediate arrays.
+5. **Common subexpressions**: nodes with the same `key` are computed once.
+6. **Working grid choice**: the minimum resolution that satisfies the output.
+7. **Adapter insertion**: resample, reprojection, unit conversion and point→grid broadcast, as explicit nodes (these are what `explain()` shows).
 
-### 12.5 Tiles y grid global
+### 12.5 Tiles and global grid
 
-- Se usa un **grid global fijo** por CRS (origen y tamaño de tile constantes, p. ej. 512×512 px a 10 m en UTM).
-- Cada tarea es `(node.key, tile_id, time_block)`.
-- Como el grid es fijo, fincas vecinas, escenarios y plantillas **comparten tiles en caché**.
+- A **fixed global grid** is used per CRS (constant origin and tile size, e.g. 512×512 px at 10 m in UTM).
+- Each task is `(node.key, tile_id, time_block)`.
+- Since the grid is fixed, neighboring farms, scenarios and templates **share tiles in the cache**.
 
-### 12.6 Caché por contenido y recálculo incremental
+### 12.6 Content-addressed cache and incremental recomputation
 
-- Clave: `hash(nodo + entradas) + tile + bloque temporal`.
-- Almacenamiento: **Zarr** para cubos raster-tiempo, **COG** para salidas raster y **GeoParquet** para puntos y vectores.
-- **Incremental**: si llega una escena nueva de Sentinel-2, solo se invalidan las tareas cuyo bloque temporal la incluye, y su propagación aguas abajo. El resto sale de caché.
-- Escenarios: solo se recalculan los nodos que dependen de la layer sustituida.
+- Key: `hash(node + inputs) + tile + time block`.
+- Storage: **Zarr** for raster-time cubes, **COG** for raster outputs and **GeoParquet** for points and vectors.
+- **Incremental**: if a new Sentinel-2 scene arrives, only the tasks whose time block includes it are invalidated, along with their downstream propagation. The rest comes from the cache.
+- Scenarios: only the nodes that depend on the substituted layer are recomputed.
 
-### 12.7 Ejecutores
+### 12.7 Executors
 
 ```python
-gd.compute(gd.balance, executor="local")                 # threads (GDAL/numpy sueltan el GIL)
+gd.compute(gd.balance, executor="local")                 # threads (GDAL/numpy release the GIL)
 gd.compute(gd.balance, executor="processes:8")
 gd.compute(gd.balance, executor="dask://scheduler:8786")
-gd.compute(gd.plants,  executor="gpu", batch=16)         # batching automático de modelos
+gd.compute(gd.plants,  executor="gpu", batch=16)         # automatic model batching
 
 GemeloDigital.batch(["finca1.geojson", "finca2.geojson"], template="olivar.twin.yaml") \
-    .compute("balance", executor="ray://cluster")        # paralelismo entre gemelos
+    .compute("balance", executor="ray://cluster")        # parallelism across twins
 ```
 
-El ejecutor solo recibe una lista de tareas con dependencias, así que es intercambiable.
+The executor only receives a list of tasks with dependencies, so it is interchangeable.
 
-### 12.8 Motor independiente del lenguaje
+### 12.8 Language-independent engine
 
-Para poder conectar Python, JS, Rust u otro lenguaje sin reescribir nada, el sistema se parte en cuatro contratos:
+To be able to plug in Python, JS, Rust or another language without rewriting anything, the system is split into four contracts:
 
-| Contrato | Qué es | Formato |
+| Contract | What it is | Format |
 |---|---|---|
-| **Twin IR** | el grafo: nodos `{id, op@versión, inputs, params}` | protobuf + JSON Schema; el `.twin.yaml` es su serialización |
-| **API del motor** | `session.open`, `graph.add`, `explain`, `plan`, `run`, `describe`, `plugins.register`, `cache.invalidate` | igual en todos los bindings (PyO3, napi-rs, WASM, gRPC) |
-| **Plugins** | `Operator { manifest, infer, compute }`; conector, modelo y salida son casos particulares | runtime nativo Rust, in-process (Python/JS), componente WASM o remoto |
-| **Datos** | chunks `(datos, spec, tile, time_block)` | Arrow/GeoArrow para tablas y vector, DLPack para ndarrays, sin copias |
+| **Twin IR** | the graph: nodes `{id, op@version, inputs, params}` | protobuf + JSON Schema; the `.twin.yaml` is its serialization |
+| **Engine API** | `session.open`, `graph.add`, `explain`, `plan`, `run`, `describe`, `plugins.register`, `cache.invalidate` | the same in every binding (PyO3, napi-rs, WASM, gRPC) |
+| **Plugins** | `Operator { manifest, infer, compute }`; connector, model and sink are particular cases | native Rust runtime, in-process (Python/JS), WASM component or remote |
+| **Data** | chunks `(data, spec, tile, time_block)` | Arrow/GeoArrow for tables and vector, DLPack for ndarrays, zero-copy |
 
-Reglas:
+Rules:
 
-- **Toda la semántica vive en el motor.** Un SDK nunca infiere unidades ni valida por su cuenta.
-- **Portabilidad declarada.** Cada plugin declara lo que necesita (`requires: python>=3.11`). Un gemelo con una `@layerfn` de Python abierto desde JS falla en `plan()` con un `fix`, no a mitad de ejecución. El camino portable por defecto son las reglas en texto y los modelos ONNX.
-- **Paridad comprobada.** Una suite común (`tests/conformance/`: IR + entradas + salida esperada) que pasan todos los bindings en CI.
+- **All the semantics live in the engine.** An SDK never infers units or validates on its own.
+- **Declared portability.** Each plugin declares what it needs (`requires: python>=3.11`). A twin with a Python `@layerfn` opened from JS fails in `plan()` with a `fix`, not halfway through execution. The default portable path is text rules and ONNX models.
+- **Verified parity.** A common suite (`tests/conformance/`: IR + inputs + expected output) that every binding passes in CI.
 
-Más detalle en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+More detail in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
 
-## 13. Pila tecnológica y lenguajes
+## 13. Technology stack and languages
 
-### 13.1 Principio
+### 13.1 Principle
 
-**No reescribir el núcleo geoespacial.** La reproyección, las herramientas raster y las vectoriales ya existen en C/C++ (GDAL, PROJ, GEOS), llevan décadas optimizándose y son la base de QGIS, PostGIS, rasterio o GeoPandas.
+**Do not rewrite the geospatial core.** Reprojection, raster tools and vector tools already exist in C/C++ (GDAL, PROJ, GEOS), have been optimized for decades and are the foundation of QGIS, PostGIS, rasterio or GeoPandas.
 
-Lo propio es la **orquestación**: IR, grafo, optimizador, planificador, caché y fusión de expresiones.
+What is ours is the **orchestration**: IR, graph, optimizer, planner, cache and expression fusion.
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│  SDKs: Python · JS · Rust · CLI · MCP · editor web          │  ← usuario / agente
+│  SDKs: Python · JS · Rust · CLI · MCP · web editor          │  ← user / agent
 ├─────────────────────────────────────────────────────────────┤
-│  Twin IR (protobuf / JSON Schema, .twin.yaml)               │  ← contrato común
+│  Twin IR (protobuf / JSON Schema, .twin.yaml)               │  ← common contract
 ├─────────────────────────────────────────────────────────────┤
-│  Motor propio en Rust desde la fase 1: catálogo, unidades,  │  ← código propio
-│  inferencia, optimizador, planificador, caché, scheduler    │
+│  Own engine in Rust from phase 1: catalog, units,           │  ← own code
+│  inference, optimizer, planner, cache, scheduler            │
 ├─────────────────────────────────────────────────────────────┤
-│  Plugins / kernels: Rust nativo · Python (xarray, numexpr,  │  ← al principio Python,
-│  torch) · WASM · remotos                                    │    luego Rust lo caliente
+│  Plugins / kernels: native Rust · Python (xarray, numexpr,  │  ← Python at first,
+│  torch) · WASM · remote                                     │    then hot paths in Rust
 ├─────────────────────────────────────────────────────────────┤
-│  Motores existentes (C/C++)                                 │  ← no reescribir
+│  Existing engines (C/C++)                                   │  ← do not rewrite
 │  GDAL · PROJ · GEOS · Arrow/GeoArrow · DuckDB spatial       │
 └─────────────────────────────────────────────────────────────┘
 ```
 
-### 13.2 Qué usar para cada cosa
+### 13.2 What to use for each thing
 
-| Tarea | Motor | Desde Python |
+| Task | Engine | From Python |
 |---|---|---|
-| Reproyección | PROJ (C++) | `pyproj` |
-| Warp / resampling raster | GDAL (C++) | `rasterio`, `odc-geo`, `rioxarray` |
-| Lectura COG / STAC | GDAL + HTTP range requests | `rasterio`, `odc-stac`, `pystac-client` |
-| Cubos raster-tiempo | Zarr | `xarray`, `zarr` |
-| Geometría vectorial | GEOS (C++) | `shapely 2` (vectorizado), `geopandas` |
-| Vector en columnas | Arrow / GeoArrow | `pyarrow`, `geoarrow`, GeoParquet |
-| SQL espacial | DuckDB spatial | `duckdb` |
-| Zonal stats / rasterizar | `exactextract`, GDAL | `exactextract`, `rasterio.features` |
-| Interpolación (kriging, IDW) | — | `pykrige`, `scipy`, `gstools` |
-| Fórmulas por píxel | numexpr / LLVM | `numexpr`, `numba`, `jax` |
-| Unidades | UCUM en el motor (Rust) | expuesto por el binding |
-| Modelos | ONNX Runtime, PyTorch | `onnxruntime`, `torch`, `lightgbm`, `huggingface_hub` |
+| Reprojection | PROJ (C++) | `pyproj` |
+| Raster warp / resampling | GDAL (C++) | `rasterio`, `odc-geo`, `rioxarray` |
+| COG / STAC reading | GDAL + HTTP range requests | `rasterio`, `odc-stac`, `pystac-client` |
+| Raster-time cubes | Zarr | `xarray`, `zarr` |
+| Vector geometry | GEOS (C++) | `shapely 2` (vectorized), `geopandas` |
+| Columnar vector | Arrow / GeoArrow | `pyarrow`, `geoarrow`, GeoParquet |
+| Spatial SQL | DuckDB spatial | `duckdb` |
+| Zonal stats / rasterize | `exactextract`, GDAL | `exactextract`, `rasterio.features` |
+| Interpolation (kriging, IDW) | — | `pykrige`, `scipy`, `gstools` |
+| Per-pixel formulas | numexpr / LLVM | `numexpr`, `numba`, `jax` |
+| Units | UCUM in the engine (Rust) | exposed by the binding |
+| Models | ONNX Runtime, PyTorch | `onnxruntime`, `torch`, `lightgbm`, `huggingface_hub` |
 | GPU | CUDA | `cupy`, RAPIDS `cuspatial` |
-| Paralelismo | — | `dask`, `ray` o scheduler propio |
+| Parallelism | — | `dask`, `ray` or own scheduler |
 
-### 13.3 Por qué Rust (y no C/C++) para la parte propia
+### 13.3 Why Rust (and not C/C++) for our own part
 
-- **Concurrencia segura**: el planificador de tiles es muy paralelo, y Rust evita en compilación los errores de memoria y las condiciones de carrera.
-- **Ecosistema**: `arrow-rs`, `DataFusion`, `Polars`, `zarrs`, `geo` y `rstar` (GeoRust), `rayon`, y bindings de `gdal` y `proj`.
-- **Integración**: con **PyO3 + maturin** se compila un módulo que se importa como un paquete Python normal (así lo hacen Polars, Ruff o pydantic-core).
-- **WebAssembly**: el mismo núcleo puede compilarse para el navegador (editor de nodos) o el móvil.
+- **Safe concurrency**: the tile planner is highly parallel, and Rust prevents memory errors and race conditions at compile time.
+- **Ecosystem**: `arrow-rs`, `DataFusion`, `Polars`, `zarrs`, `geo` and `rstar` (GeoRust), `rayon`, and `gdal` and `proj` bindings.
+- **Integration**: with **PyO3 + maturin** a module is compiled that is imported like a normal Python package (this is how Polars, Ruff or pydantic-core do it).
+- **WebAssembly**: the same core can be compiled for the browser (node editor) or mobile.
 
-Qué es Rust **desde el principio**: el plano de control (IR, catálogo, unidades, inferencia, optimizador, planificador, claves de caché). Es lógica pura y pequeña, y es lo que tienen que compartir todos los lenguajes.
+What is Rust **from the start**: the control plane (IR, catalog, units, inference, optimizer, planner, cache keys). It is pure, small logic, and it is what all the languages have to share.
 
-Qué pasa a Rust **solo después de medir** (empieza como plugin Python):
+What moves to Rust **only after measuring** (it starts as a Python plugin):
 
-1. Fusión de expresiones: compilar el subgrafo pointwise a un kernel.
-2. Lectura y alineación raster que hoy hace rasterio/xarray.
-3. Operadores temporales por píxel (balance hídrico acumulado sobre millones de píxeles).
-4. Índices espaciales de muchos puntos (`rstar`) para sensores, plantas y monitor de cosecha.
+1. Expression fusion: compiling the pointwise subgraph into a kernel.
+2. Raster reading and alignment that rasterio/xarray do today.
+3. Per-pixel temporal operators (cumulative water balance over millions of pixels).
+4. Spatial indexes of many points (`rstar`) for sensors, plants and yield monitor.
 
 ---
 
-## 14. Estructura del paquete
+## 14. Package structure
 
-El motor y los contratos son neutros; Python es un binding más (ver [§12.8](#128-motor-independiente-del-lenguaje)).
+The engine and the contracts are neutral; Python is just another binding (see [§12.8](#128-language-independent-engine)).
 
 ```
 agrotwin/
 ├── README.md
 ├── docs/                         # ARCHITECTURE.md, ROADMAP.md, EXAMPLES.md, SHARING.md
-├── ir/                           # Twin IR: protobuf + JSON Schema (fuente de verdad)
+├── ir/                           # Twin IR: protobuf + JSON Schema (source of truth)
 │   ├── twin.proto
 │   └── twin.schema.json
 ├── catalog/
-│   ├── variables.yaml            # índice: alias → id estándar (CF, ICASA, AGROVOC…), UCUM, cell_methods
-│   ├── variables.schema.json     # JSON Schema del catálogo (validación en CI)
-│   ├── crops.yaml                # alias de cultivo → EPPO
-│   └── context.jsonld            # generado desde variables.yaml (no se edita a mano)
-├── engine/                       # crate Rust: toda la semántica
+│   ├── variables.yaml            # index: alias → standard id (CF, ICASA, AGROVOC…), UCUM, cell_methods
+│   ├── variables.schema.json     # JSON Schema of the catalog (validated in CI)
+│   ├── crops.yaml                # crop alias → EPPO
+│   └── context.jsonld            # generated from variables.yaml (not edited by hand)
+├── engine/                       # Rust crate: all the semantics
 │   ├── Cargo.toml
 │   └── src/
-│       ├── session.rs            # API del motor: open, add, explain, plan, run, describe
-│       ├── catalog.rs            # carga de variables.yaml, reglas space/time
+│       ├── session.rs            # engine API: open, add, explain, plan, run, describe
+│       ├── catalog.rs            # loading of variables.yaml, space/time rules
 │       ├── units.rs              # UCUM
-│       ├── expr.rs               # parser de fórmulas en texto → AST seguro
+│       ├── expr.rs               # formula parser from text → safe AST
 │       ├── graph/                # node, kinds, keys (hash), infer (spec), explain
 │       ├── domains/              # grid, points, lines, polygons, network, tracks, pointcloud, scalar
-│       ├── transfer.rs           # .on(): reglas de cambio de dominio
-│       ├── optimizer/            # pushdown, fusion, cse, adapters (resample, reproyección, broadcast)
-│       ├── planner/              # grid global, tiles, tareas (node, tile, time_block), coste
-│       ├── cache/                # Zarr / COG / GeoParquet por clave, invalidación incremental
-│       ├── scheduler/            # ejecutor local (rayon/tokio), protocolo de tareas remotas
-│       ├── models/               # tarjeta twin-model.yaml (STAC MLM), adaptadores por task
-│       └── plugins/              # trait Operator, manifest, runtimes (native, inproc, wasm, remote)
+│       ├── transfer.rs           # .on(): domain-change rules
+│       ├── optimizer/            # pushdown, fusion, cse, adapters (resample, reprojection, broadcast)
+│       ├── planner/              # global grid, tiles, tasks (node, tile, time_block), cost
+│       ├── cache/                # Zarr / COG / GeoParquet by key, incremental invalidation
+│       ├── scheduler/            # local executor (rayon/tokio), remote task protocol
+│       ├── models/               # twin-model.yaml card (STAC MLM), adapters by task
+│       └── plugins/              # Operator trait, manifest, runtimes (native, inproc, wasm, remote)
 ├── plugins/
-│   ├── core/                     # Rust: aritmética, where/clip, índices (ndvi, ndre…), FAO-56
-│   ├── onnx/                     # Rust: modelos ONNX (ort)
+│   ├── core/                     # Rust: arithmetic, where/clip, indices (ndvi, ndre…), FAO-56
+│   ├── onnx/                     # Rust: ONNX models (ort)
 │   ├── sinks/                    # Rust: geojson, cog, csv, isoxml, modbus, http, ngsi_ld
-│   └── python/                   # plugins in-process iniciales
+│   └── python/                   # initial in-process plugins
 │       ├── connectors/           # sentinel1, sentinel2, aemet, siar, finquet, dem, file, yield_monitor
 │       ├── interpolate.py        # idw, kriging
 │       └── zones.py              # management_zones
 ├── bindings/
-│   ├── python/                   # paquete `agrotwin` (PyO3 + maturin)
+│   ├── python/                   # `agrotwin` package (PyO3 + maturin)
 │   │   ├── pyproject.toml
 │   │   └── agrotwin/
 │   │       ├── __init__.py       # GemeloDigital, Layer, model, train, layerfn, v
-│   │       ├── twin.py           # GemeloDigital: azúcar sobre Session
-│   │       ├── layer.py          # Layer: operadores → graph.add
-│   │       ├── layerfn.py        # @layerfn → plugin in-process
+│   │       ├── twin.py           # GemeloDigital: sugar over Session
+│   │       ├── layer.py          # Layer: operators → graph.add
+│   │       ├── layerfn.py        # @layerfn → in-process plugin
 │   │       ├── connector.py      # Connector, connector(), spec(), Option, ApiKey
-│   │       ├── train.py          # train(), cv espacial, push() (exporta ONNX + tarjeta)
+│   │       ├── train.py          # train(), spatial cv, push() (exports ONNX + card)
 │   │       ├── executors.py      # dask://, ray://
 │   │       └── interop.py        # Arrow / DLPack ⇄ xarray, geopandas
 │   ├── js/                       # napi-rs (Node)
-│   └── wasm/                     # wasm-bindgen (navegador: validación, explain, plan)
-├── server/                       # opcional: IR por HTTP/gRPC, resultados por Arrow Flight
-├── cli/                          # agrotwin search · info · run · publish · review · mcp (MCP local)
-├── .github/workflows/index.yml   # índice nocturno del catálogo (HF → index.parquet → Pages)
-├── web/                          # editor de nodos (lee/escribe .twin.yaml)
+│   └── wasm/                     # wasm-bindgen (browser: validation, explain, plan)
+├── server/                       # optional: IR over HTTP/gRPC, results via Arrow Flight
+├── cli/                          # agrotwin search · info · run · publish · review · mcp (local MCP)
+├── .github/workflows/index.yml   # nightly catalog index (HF → index.parquet → Pages)
+├── web/                          # node editor (reads/writes .twin.yaml)
 ├── tests/
-│   └── conformance/              # IR + entradas + salida esperada, común a todos los bindings
+│   └── conformance/              # IR + inputs + expected output, common to all bindings
 └── examples/
     ├── 01_balance_agua.py
     ├── 02_conteo_plantas.py
@@ -1316,75 +1317,75 @@ agrotwin/
 
 ---
 
-## 15. Hoja de ruta
+## 15. Roadmap
 
-Cada fase termina con un caso real funcionando. El plano de control es Rust desde la fase 1; lo que empieza en Python son los kernels pesados, como plugins. Detalle en [docs/ROADMAP.md](docs/ROADMAP.md).
+Each phase ends with a real case working. The control plane is Rust from phase 1; what starts in Python are the heavy kernels, as plugins. Details in [docs/ROADMAP.md](docs/ROADMAP.md).
 
-| Fase | Objetivo | Contenido |
+| Phase | Goal | Content |
 |---|---|---|
-| **0 · Vocabulario y contrato** | Que todo hable el mismo idioma | `variables.yaml` como índice sobre CF / STAC / ISOBUS DDI / EPPO / UCUM, con `cell_methods`, partiendo de los alias de Finquet; mapeos verificados uno a uno, `@context` JSON-LD generado. **Twin IR v0** y esqueleto de la suite de conformidad |
-| **1 · Motor mínimo + Python** | Validar el modelo de layers con el motor real | `engine/` en Rust (catálogo, UCUM, inferencia, `explain`, `plan`, ejecutor local), `plugins/core`, conectores `sentinel2`/`aemet`/`file` como plugins Python, binding PyO3, salidas `geojson`/`cog`. **Caso 11.1 funcionando** |
-| **2 · Modelos** | IA plug-and-play | tarjeta `twin-model.yaml` compatible con STAC MLM, plugin ONNX nativo, adaptadores `pixel`/`detection`/`points`, `train()` con CV espacial, `push()` a HF. **Casos 11.2 y 11.4** |
-| **3 · Gemelo vivo** | De script a sistema | `.twin.yaml` ⇄ IR, caché por contenido, recálculo incremental, escenarios, triggers, `modbus`/`isoxml`. **Caso 11.3** |
-| **4 · Compartir** | Subir, valorar y reutilizar sin servidor | flujos con firma tipada, CLI `search`/`run`/`publish`/`review`, HuggingFace como registro, catálogo estático, `agrotwin mcp` local. Ver [docs/SHARING.md](docs/SHARING.md) |
-| **5 · Multilenguaje y agentes** | El mismo gemelo desde cualquier sitio | bindings JS y WASM, servidor opcional gRPC/Arrow Flight, plugins WASM, editor de nodos web. **Conformidad en Python, JS y WASM** |
-| **6 · Rendimiento** | Escalar | perfilar casos reales; kernels calientes, fusión y operadores temporales a Rust; ejecutores distribuidos; GPU |
+| **0 · Vocabulary and contract** | Make everything speak the same language | `variables.yaml` as an index over CF / STAC / ISOBUS DDI / EPPO / UCUM, with `cell_methods`, starting from the Finquet aliases; mappings verified one by one, generated JSON-LD `@context`. **Twin IR v0** and skeleton of the conformance suite |
+| **1 · Minimal engine + Python** | Validate the layer model with the real engine | `engine/` in Rust (catalog, UCUM, inference, `explain`, `plan`, local executor), `plugins/core`, `sentinel2`/`aemet`/`file` connectors as Python plugins, PyO3 binding, `geojson`/`cog` outputs. **Case 11.1 working** |
+| **2 · Models** | Plug-and-play AI | `twin-model.yaml` card compatible with STAC MLM, native ONNX plugin, `pixel`/`detection`/`points` adapters, `train()` with spatial CV, `push()` to HF. **Cases 11.2 and 11.4** |
+| **3 · Live twin** | From script to system | `.twin.yaml` ⇄ IR, content-addressed cache, incremental recomputation, scenarios, triggers, `modbus`/`isoxml`. **Case 11.3** |
+| **4 · Sharing** | Upload, rate and reuse without a server | flows with a typed signature, `search`/`run`/`publish`/`review` CLI, HuggingFace as registry, static catalog, local `agrotwin mcp`. See [docs/SHARING.md](docs/SHARING.md) |
+| **5 · Multilanguage and agents** | The same twin from anywhere | JS and WASM bindings, optional gRPC/Arrow Flight server, WASM plugins, web node editor. **Conformance in Python, JS and WASM** |
+| **6 · Performance** | Scale | profile real cases; hot kernels, fusion and temporal operators to Rust; distributed executors; GPU |
 
 ---
 
-## 16. Qué existe ya y en qué se diferencia
+## 16. What already exists and how it differs
 
-| Proyecto | Qué aporta | Qué le falta respecto a agrotwin |
+| Project | What it provides | What it lacks compared to agrotwin |
 |---|---|---|
-| [openEO](https://openeo.org/) | API estándar de procesos sobre data cubes, editor web visual, UDFs | orientado a teledetección a gran escala, sin sensores IoT, sin semántica agronómica ni actuadores |
-| [FIWARE / NGSI-LD + Smart Data Models AgriFood](https://smartdatamodels.org/) | normalización de entidades IoT y agrícolas | no está pensado para rasters ni cubos multirresolución |
-| [Fused.io](https://www.fused.io/) | UDFs geoespaciales serverless, agentes LLM | comercial y genérico, sin variables agronómicas ni salidas industriales |
-| [GeoLibre](https://github.com/opengeos/GeoLibre), [Geoflow](https://geoflow.dev/) | editores de nodos para GIS | ETL de procesado, no un gemelo vivo |
-| [TerraTorch](https://github.com/IBM/terratorch) | modelos fundacionales geoespaciales (Prithvi…) | solo modelos, sin capa de datos ni gemelo |
-| [ADAPT (AgGateway)](https://adaptframework.org/) | modelo común de datos de maquinaria | intercambio de ficheros, no cálculo espacial |
+| [openEO](https://openeo.org/) | standard process API over data cubes, visual web editor, UDFs | oriented to large-scale remote sensing, no IoT sensors, no agronomic semantics or actuators |
+| [FIWARE / NGSI-LD + Smart Data Models AgriFood](https://smartdatamodels.org/) | normalization of IoT and agricultural entities | not designed for rasters or multi-resolution cubes |
+| [Fused.io](https://www.fused.io/) | serverless geospatial UDFs, LLM agents | commercial and generic, no agronomic variables or industrial outputs |
+| [GeoLibre](https://github.com/opengeos/GeoLibre), [Geoflow](https://geoflow.dev/) | node editors for GIS | processing ETL, not a live twin |
+| [TerraTorch](https://github.com/IBM/terratorch) | geospatial foundation models (Prithvi…) | models only, no data layer or twin |
+| [ADAPT (AgGateway)](https://adaptframework.org/) | common data model for machinery | file exchange, not spatial computation |
 
-Lo que aporta agrotwin es la combinación:
+What agrotwin brings is the combination:
 
-1. **Variables agronómicas con reglas de escala**, para que cualquier layer encaje con cualquier otra.
-2. **Layers lazy con fórmulas**, de modo que el usuario escribe agronomía y no GIS.
-3. **Modelos con tarjeta**, que se adaptan solos a los datos.
-4. **Gemelo vivo** con salidas a campo (Modbus, ISOXML) y escenarios.
-5. **Diseñado para agentes**: autodescrito, validable y con plan antes de ejecutar.
+1. **Agronomic variables with scale rules**, so that any layer fits with any other.
+2. **Lazy layers with formulas**, so the user writes agronomy and not GIS.
+3. **Models with a card**, which adapt themselves to the data.
+4. **Live twin** with field outputs (Modbus, ISOXML) and scenarios.
+5. **Designed for agents**: self-describing, validatable and with a plan before executing.
 
 ---
 
 
 
-### 17.1 Correspondencia de piezas
+### 17.1 Mapping of pieces
 
 |---|---|
-| `Weather_Conexion` (SIAR, EAA, Open-Meteo, factory por país) | **Conectores** `siar`, `eaa`, `open_meteo` |
-| `Sensors_devices` | **Conector** de sensores con variables canónicas |
-| `Soils/Soil_model` (textura) | **Layer** de textura + **regla** de pedotransferencia → `taw` |
-| `Irrigation_systems` (generadores de goteo y pívot) | **Dominio `Network`** generado (`gd.generate("drip_network", …)`) |
-| `Epanet_lib` | **Modelo** con `task: network_simulation` |
-| Programación de riego | `hydraulics/scheduling.py`: necesidad por sector → horas de riego |
-| Escenarios | `gd.scenario(...)` |
+| `Weather_Conexion` (SIAR, EAA, Open-Meteo, per-country factory) | **Connectors** `siar`, `eaa`, `open_meteo` |
+| `Sensors_devices` | Sensor **connector** with canonical variables |
+| `Soils/Soil_model` (texture) | Texture **layer** + pedotransfer **rule** → `taw` |
+| `Irrigation_systems` (drip and pivot generators) | Generated **`Network` domain** (`gd.generate("drip_network", …)`) |
+| `Epanet_lib` | **Model** with `task: network_simulation` |
+| Irrigation scheduling | `hydraulics/scheduling.py`: need per sector → irrigation hours |
+| Scenarios | `gd.scenario(...)` |
 | `Charts`, `Time_series_analysis` | `.history()`, `.plot()` |
-| `Chat_llm` | capa de agentes (MCP) |
-| Interfaz QGIS | **un frontend más**, junto al editor web |
+| `Chat_llm` | agent layer (MCP) |
+| QGIS interface | **one more frontend**, alongside the web editor |
 
 
 
-1. **Programación con el cultivo real**: un Kc por sector a partir de NDVI en lugar de la tabla mensual.
-2. **Riego y diseño según la variabilidad**: tiempos distintos por sector según vigor y suelo, y sectorización que agrupe zonas homogéneas.
-3. **Cerrar el ciclo**: convertir la falta de uniformidad hidráulica (presión baja al final del lateral) en déficit agronómico medible (mm que faltan), y contrastarlo con el NDVI posterior.
-4. **Escenarios combinados**: obturación, olas de calor, sectores simultáneos, tarifa eléctrica.
-5. **Independencia de QGIS**: ejecutarlo en servidor, de forma programada con la previsión, e integrarlo con Finquet o con agentes.
-6. **Conectores compartidos**: clima, sensores y suelo comunes con el resto de gemelos.
+1. **Scheduling with the real crop**: a Kc per sector from NDVI instead of the monthly table.
+2. **Irrigation and design according to variability**: different times per sector depending on vigor and soil, and sectorization that groups homogeneous zones.
+3. **Closing the loop**: turning hydraulic non-uniformity (low pressure at the end of the lateral) into a measurable agronomic deficit (missing mm), and checking it against later NDVI.
+4. **Combined scenarios**: clogging, heat waves, simultaneous sectors, electricity tariff.
+5. **Independence from QGIS**: running it on a server, on a schedule with the forecast, and integrating it with Finquet or with agents.
+6. **Shared connectors**: weather, sensors and soil common with the rest of the twins.
 
 
-### 17.3 Costes y riesgos
+### 17.3 Costs and risks
 
-- **Refactorizar**: la lógica de programación está mezclada con la interfaz (`guis/dock/drip_irrigation/Tab_irrigation_scheduling.py`) y unos 48 ficheros dependen de QGIS.
-- **Calibración**: la relación NDVI → Kc hay que validarla por cultivo (olivo, viña, maíz). Ver, por ejemplo, Bellvert et al. (2023), *Water* 15(14):2506, doi:10.3390/w15142506.
-- **Datos**: en fincas pequeñas, con nubes o con copas que no cubren el píxel (olivar en goteo), Sentinel-2 a 10 m aporta menos.
+- **Refactoring**: the scheduling logic is mixed with the interface (`guis/dock/drip_irrigation/Tab_irrigation_scheduling.py`) and about 48 files depend on QGIS.
+- **Calibration**: the NDVI → Kc relationship has to be validated per crop (olive, vine, maize). See, for example, Bellvert et al. (2023), *Water* 15(14):2506, doi:10.3390/w15142506.
+- **Data**: on small farms, with clouds or with canopies that do not cover the pixel (drip-irrigated olive grove), Sentinel-2 at 10 m contributes less.
 
-### 17.4 Camino propuesto
+### 17.4 Proposed path
 
-2. **Después**: Kc por sector a partir de NDVI como fuente opcional.
+2. **Afterwards**: Kc per sector from NDVI as an optional source.

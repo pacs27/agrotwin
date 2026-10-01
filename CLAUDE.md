@@ -4,7 +4,7 @@ Declarative agronomic digital twin. Data are **layers** (variable + units + doma
 
 > Everything is a variable, at a place and a time. You ask for variables; the system works out how to get, align and compute them.
 
-**Status: design phase.** The design is in `README.md` (long, Spanish, being edited by other sessions) and `docs/`. Code is built following `docs/EXECUTION_PLAN.md`; read it first to know the current step.
+**Status: design phase.** The design is in `README.md` (long, being edited by other sessions) and `docs/`. Code is built following `docs/EXECUTION_PLAN.md`; read it first to know the current step.
 
 ## Design invariants (do not break without discussing)
 
@@ -35,7 +35,7 @@ Individual recipes: `just fmt | lint | deny | test | conformance`; `just catalog
 
 ## Conventions
 
-- **Everything in the repo is written in English**: code, comments, docs, commit messages, issues, PRs. (Chat with the user is in Spanish. Existing README/docs are still Spanish; do not rewrite them unasked.)
+- **Everything in the repo is written in English**: code, comments, docs, commit messages, issues, PRs. (Chat with the user is in Spanish.) README and docs were translated to English on 2026-10-01.
 - Rust: `rustfmt` + `clippy -D warnings`. Python: `ruff` + `pytest`, managed with `uv`. Python pinned to 3.12 (not the system 3.14).
 - One plan step = one commit or short PR, with its check pasted in the description. Never advance past a failing check.
 - Small synthetic fixtures only; never real farm data, keys or credentials. Data formats (`*.tif`, `*.parquet`, `*.onnx`, `*.zarr`) are gitignored except under `tests/`.

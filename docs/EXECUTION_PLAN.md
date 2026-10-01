@@ -74,6 +74,13 @@ Builds on what the README already covers (JSON-LD catalog, CF/SDM/UCUM/EPPO mapp
 
 ---
 
+## Decisions after phase 0
+
+- **License: Apache-2.0**, confirmed by the owner (patent grant; compatible with CF/STAC/HF). `LICENSE` is the official unedited text.
+- **Language:** README and `docs/*.md` translated to English (owner-approved), so the repo is ready to go public. Section numbers are unchanged; anchors were regenerated and checked.
+
+---
+
 ## Working rules
 
 - Everything in the repo is written in **English** (code, comments, docs, commits, issues, PRs).
