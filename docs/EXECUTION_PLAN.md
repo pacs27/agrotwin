@@ -29,8 +29,8 @@ Status: `[ ]` pending · `[x]` done and checked.
 
 ### A5 · Empty structure and GitHub
 - [x] Folders from README §14, each with a one-line `README.md` (`ir/`, `catalog/`, `engine/`, `plugins/`, `bindings/`, `cli/`, `tests/conformance/`, `examples/`). No code yet.
-- [x] Create the GitHub repo (`gh repo create`), protect `main`, first commit and push.
-- **Check:** the tree matches §14; `gh repo view` shows the repo; CI runs.
+- [x] Create the GitHub repo (`gh repo create`, private), first commit and push. Branch protection is **not available** on a private repo on the free plan (HTTP 403); revisit if the repo goes public or the plan changes.
+- **Check:** the tree matches §14; `gh repo view` shows the repo; CI runs green (run 36876600835).
 
 ---
 
