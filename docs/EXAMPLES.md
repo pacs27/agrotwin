@@ -22,7 +22,7 @@ gd.connect("sentinel2", api_key=os.environ["CDSE_KEY"])
 gd.kc  = 1.44 * gd.sentinel2.ndvi - 0.1
 gd.etc = gd.kc * gd.aemet.et0
 
-gd.etc.by("parcel", "week").plot()
+gd.etc.per_zone("parcel").per_time("week").plot()
 ```
 
 `crop="olive"` resolves to the EPPO code `OLVEU`.
@@ -78,7 +78,7 @@ The error appears when you **write** the line, not when you run it.
 ## 5. Plan and cost
 
 ```python
->>> gd.plan(gd.balance.by("parcel", "week"))
+>>> gd.plan(gd.balance.per_zone("parcel").per_time("week"))
 Plan: balance · 2026-01-01 → 2026-09-30 · 42 ha · 10 m
   download   sentinel2.ndvi   38 scenes (12 cached)     ~180 MB
   download   aemet.et0        273 days                  ~40 KB
@@ -96,8 +96,8 @@ Plan: balance · 2026-01-01 → 2026-09-30 · 42 ha · 10 m
 ndvi = gd.sentinel2.ndvi(cloud_max=20)            # connector options
 
 ndvi.load()                                       # xarray.DataArray (grid × time)
-ndvi.by("parcel").load()                          # GeoDataFrame: one row per parcel
-ndvi.by("parcel", "week").load().to_pandas()      # weekly series per parcel
+ndvi.per_zone("parcel").load()                          # GeoDataFrame: one row per parcel
+ndvi.per_zone("parcel").per_time("week").load().to_pandas()      # weekly series per parcel
 ndvi.at("2026-07-15").plot()
 ndvi.configure(res="20m", resample="average")     # same layer, different scale
 ```
@@ -113,7 +113,7 @@ gd.define("kc",     "1.44 * ndvi - 0.1")
 gd.define("etc",    "kc * et0")
 gd.define("estres", "where(balance < 0.5 * taw, 1, 0)")
 
-gd.define_lookup("kc_fenologico", by="phenology",
+gd.define_lookup("kc_fenologico", key="phenology",
                  table={"brotacion": 0.50, "floracion": 0.65, "envero": 0.55, "reposo": 0.40})
 ```
 
@@ -158,8 +158,8 @@ gd.depletion = water_balance(
     taw=gd.soil.taw * 0.6,                         # root depth 0.6 m
 )
 
-gd.depletion.by("parcel").plot()
-gd.depletion.by("parcel", "week").output("geojson", "file://agotamiento.geojson")
+gd.depletion.per_zone("parcel").plot()
+gd.depletion.per_zone("parcel").per_time("week").output("geojson", "file://agotamiento.geojson")
 ```
 
 ---
@@ -189,7 +189,7 @@ class MiEstacion(Connector):
         return points_table(rows, x="lon", y="lat", t="ts", value="v")
 
 gd.connect("mi_estacion", station="EST-12")
-gd.lluvia = gd.mi_estacion.rain.by(time="day")               # hours → day with time: sum
+gd.lluvia = gd.mi_estacion.rain.per_time("day")               # hours → day with time: sum
 ```
 
 ---
@@ -204,7 +204,7 @@ models.search(output="plants", crop="olive")
 gd.connect("file", "vuelo_2026-09-12.tif", as_="drone", variable="rgb")     # 3 cm
 gd.plants = model("hf://paco/olive-tree-detector")(gd.drone.rgb)
 
-gd.plants.by("parcel").output("csv", "file://plantas.csv")                  # sum (extensive)
+gd.plants.per_zone("parcel").output("csv", "file://plantas.csv")                  # sum (extensive)
 gd.plants.output("geojson", "file://plantas.geojson")
 ```
 
@@ -227,8 +227,8 @@ gd.connect("sentinel1", api_key=os.environ["CDSE_KEY"])
 gd.connect("dem")
 
 features = [
-    gd.sentinel1.vv.by(time="season", stat="median"),
-    gd.sentinel2.ndvi.by(time="season", stat=["mean", "std"]),
+    gd.sentinel1.vv.per_time("season", stat="median"),
+    gd.sentinel2.ndvi.per_time("season", stat=["mean", "std"]),
     gd.dem.slope,
     gd.dem.twi,
 ]
@@ -247,12 +247,12 @@ m.push("hf://paco/om-olivar-andalucia")      # ONNX + card: usable from any lang
 
 ```python
 gd.n_dose.output("isoxml", "file://rx_n.zip", product="UAN-32", machine="abonadora_01")
-gd.balance.today().by("sector").output("modbus", "192.168.1.50:4001", scale=10)
+gd.balance.today().per_zone("sector").output("modbus", "192.168.1.50:4001", scale=10)
 gd.balance.output("ngsi-ld", "http://orion:1026", entity_type="AgriParcel")
 
-gd.on(gd.balance.by("sector") < 20).output("modbus", "192.168.1.50:4001", value=1)
-gd.every("monday 07:00").output(gd.etc.by("parcel", "week"), "geojson", "s3://informes/")
-gd.on_new("sentinel2").output(gd.kc.by("parcel"), "http", "https://api.finquet.es/kc")
+gd.on(gd.balance.per_zone("sector") < 20).output("modbus", "192.168.1.50:4001", value=1)
+gd.every("monday 07:00").output(gd.etc.per_zone("parcel").per_time("week"), "geojson", "s3://informes/")
+gd.on_new("sentinel2").output(gd.kc.per_zone("parcel"), "http", "https://api.finquet.es/kc")
 
 gd.run(every="1h")                           # refreshes and recomputes only what is affected
 ```
@@ -263,7 +263,7 @@ gd.run(every="1h")                           # refreshes and recomputes only wha
 
 ```python
 sin_riego = gd.scenario(irrigation=0)
-sin_riego.depletion.by("parcel").compare(gd.depletion.by("parcel"))
+sin_riego.depletion.per_zone("parcel").compare(gd.depletion.per_zone("parcel"))
 ```
 
 A scenario only recomputes what depends on the replaced layer; the rest comes from cache.
@@ -279,13 +279,13 @@ gd.red = gd.generate("drip_network", hydrant=(345120, 4189300),
                      lateral_spacing="7m", emitter_spacing="1m", emitter_q="4l/h")
 gd.red.elevation = gd.dem.elevation.on(gd.red.nodes)
 
-gd.necesidad = (gd.etc / 0.9).by(gd.red.sectors)                  # liters/day per sector
+gd.necesidad = (gd.etc / 0.9).per_zone(gd.red.sectors)                  # liters/day per sector
 gd.programa  = gd.necesidad / gd.red.sectors.caudal_nominal       # hours per sector
 
 gd.riego_real = (sim.emitter_flow * gd.programa).on(gd.grid)      # mm/day per pixel
 
 gd.presion = sim.pressure
-gd.presion.by("sector").min()
+gd.presion.per_zone("sector", stat="min")
 ```
 
 ---

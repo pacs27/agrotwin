@@ -53,7 +53,7 @@ A node is `{id, op, inputs, params}`. The `spec` (variable, units, domain, res, 
     { "id": "et0",  "op": "aemet/et0@1",          "params": { "station": "auto" } },
     { "id": "kc",   "op": "core/expr@1",          "inputs": ["ndvi"], "params": { "expr": "1.44 * ndvi - 0.1" } },
     { "id": "etc",  "op": "core/mul@1",           "inputs": ["kc", "et0"] },
-    { "id": "out",  "op": "geojson/write@1",      "inputs": ["etc"], "params": { "by": ["parcel"], "uri": "file://etc.geojson" } }
+    { "id": "out",  "op": "geojson/write@1",      "inputs": ["etc"], "params": { "per_zone": ["parcel"], "uri": "file://etc.geojson" } }
   ]
 }
 ```

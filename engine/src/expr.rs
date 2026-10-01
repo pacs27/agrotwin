@@ -12,7 +12,7 @@
 //! atom    := number | name | name '(' compare (',' compare)* ')' | '(' compare ')'
 //! ```
 //!
-//! Names are the ids of the node's inputs. Functions: `abs`, `sqrt`, `exp`, `ln`, `min`, `max`.
+//! Names are the ids of the node's inputs. Functions: `abs`, `sqrt`, `exp`, `ln`, `min`, `max`, `where(cond, a, b)`.
 //! A comparison gives 1 or 0 (dimensionless). Units are checked here, so a formula that adds
 //! `mm` to `K` is rejected at `graph.add` with a fix, like any other op.
 
@@ -40,6 +40,7 @@ pub enum Func {
     Ln,
     Min,
     Max,
+    Where,
 }
 
 impl Func {
@@ -51,6 +52,7 @@ impl Func {
             "ln" => (Func::Ln, 1),
             "min" => (Func::Min, 2),
             "max" => (Func::Max, 2),
+            "where" => (Func::Where, 3),
             _ => return None,
         })
     }
@@ -281,7 +283,7 @@ impl Parser<'_> {
                         return Err(ParseError {
                             column,
                             detail: format!("unknown function `{name}`"),
-                            fix: "functions: abs, sqrt, exp, ln, min, max".to_string(),
+                            fix: "functions: abs, sqrt, exp, ln, min, max, where".to_string(),
                         });
                     };
                     let mut args = vec![self.compare()?];
@@ -371,6 +373,19 @@ impl Expr {
                     .collect::<Result<_, _>>()?;
                 match f {
                     Func::Abs => Ok(u[0].clone()),
+                    Func::Where => {
+                        if !u[0].is_one() {
+                            return Err(UnitIssue {
+                                same_dimension: false,
+                                detail: format!(
+                                    "the condition of `where` must be dimensionless, got [{}]",
+                                    u[0].render()
+                                ),
+                                fix: "use a comparison, e.g. `where(ndvi > 0.3, a, b)`".to_string(),
+                            });
+                        }
+                        same(&u[1], &u[2], &args[1], &args[2]).map(|()| u[1].clone())
+                    }
                     Func::Min | Func::Max => {
                         same(&u[0], &u[1], &args[0], &args[1]).map(|()| u[0].clone())
                     }
@@ -430,9 +445,19 @@ impl Expr {
                     BinOp::Ne => flag(x != y),
                 }
             }
+            Expr::Call(Func::Where, args) => {
+                let c = args[0].eval(vars);
+                // Only the chosen branch is read, but both are valid layers: evaluate lazily.
+                match c {
+                    c if c.is_nan() => f64::NAN,
+                    c if c != 0.0 => args[1].eval(vars),
+                    _ => args[2].eval(vars),
+                }
+            }
             Expr::Call(f, args) => {
                 let x = args[0].eval(vars);
                 match f {
+                    Func::Where => unreachable!("handled above"),
                     Func::Abs => x.abs(),
                     Func::Sqrt => x.sqrt(),
                     Func::Exp => x.exp(),
@@ -523,6 +548,11 @@ mod tests {
         assert_eq!(eval("sqrt(abs(a))", &["a"], &[-9.0]), 3.0);
         assert_eq!(eval("a >= b", &["a", "b"], &[3.0, 3.0]), 1.0);
         assert_eq!(eval("a != b", &["a", "b"], &[3.0, 3.0]), 0.0);
+        assert_eq!(
+            eval("where(a < 0.5 * b, 1, 0)", &["a", "b"], &[1.0, 4.0]),
+            1.0
+        );
+        assert!(eval("where(a < 1, 1, 0)", &["a"], &[f64::NAN]).is_nan());
     }
 
     #[test]
@@ -589,5 +619,8 @@ mod tests {
         assert!(units("sqrt(a)", &io).is_err()); // mm has an odd exponent
         assert!(units("exp(a)", &io).is_err());
         assert_eq!(units("exp(a / a)", &io).unwrap(), "1");
+        assert_eq!(units("where(a > 1 * a, a, 2 * a)", &io).unwrap(), "mm");
+        assert!(units("where(a, a, a)", &io).is_err()); // condition has units
+        assert!(units("where(a > a, a, b)", &io).is_err()); // branches differ
     }
 }

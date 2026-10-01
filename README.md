@@ -57,8 +57,8 @@ gd.balance = gd.finquet.soil_moisture.to("mm", depth="60cm") - gd.etc + gd.aemet
 gd.pred = model("hf://paco/water-net")(gd.finquet.soil_moisture, gd.aemet.et0, gd.sentinel2.ndvi)
 
 # Outputs
-gd.balance.by("parcel").output("geojson", "file://balance.geojson")
-gd.balance.today().by("sector").output("modbus", "192.168.1.50:4001")
+gd.balance.per_zone("parcel").output("geojson", "file://balance.geojson")
+gd.balance.today().per_zone("sector").output("modbus", "192.168.1.50:4001")
 ```
 
 What you did **not** have to do:
@@ -228,7 +228,11 @@ class Layer:
     def load(self, where=None, when=None) -> Data      # executes (lazy up to here)
     def configure(self, **kw) -> "Layer"               # copy with a different configuration
     def to(self, units, **kw) -> "Layer"               # unit conversion
-    def by(self, space=None, time=None) -> "Layer"     # aggregation
+    def per_zone(self, zones, stat=None) -> "Layer"    # aggregate over zones (parcel, sector…)
+    def per_cell(self, res, stat=None) -> "Layer"      # aggregate to a coarser grid
+    def per_time(self, period, stat=None) -> "Layer"   # aggregate over time (day, week, season…)
+    def over_depth(self, range, stat=None) -> "Layer"  # integrate a profile
+    def select(self, **dim) -> "Layer"                 # pick a member / quantile (no aggregation)
     def on(self, domain) -> "Layer"                    # domain change (raster → network, network → raster…)
     def output(self, fmt, uri, **kw)                   # output
     def explain(self) -> Tree                          # how it is computed
@@ -261,9 +265,11 @@ When two different layers are combined, the alignment rules apply:
 ```python
 ndvi    = gd.sentinel2.ndvi(cloud_max=20)                    # connector options
 ndvi_20 = ndvi.configure(res="20m", resample="average")      # same layer, another scale
-ndvi_w  = ndvi.by(time="week")                               # aggregated to weeks
-ndvi_p  = ndvi.by(space="parcel")                            # mean per parcel (intensive)
+ndvi_w  = ndvi.per_time("week")                               # aggregated to weeks
+ndvi_p  = ndvi.per_zone("parcel")                            # mean per parcel (intensive)
 ```
+
+Each verb names the dimension it aggregates, so a line says what is lost: `per_zone` (space → zones), `per_cell` (finer grid → coarser grid), `per_time` (time → periods), `over_depth` (a profile → one value). The statistic comes from the variable's `cell_methods` (rain sums, NDVI averages) unless you pass `stat=`. In the graph each one is an explicit node, `core/aggregate@1` with `{dim, to, stat}`, and the `stat` is written even when the catalog chose it, so `explain()` shows it.
 
 ### 4.4 Seeing how it is computed
 
@@ -313,8 +319,8 @@ Some variables need another dimension besides space and time. They are not domai
 gd.finquet.soil_moisture
 # Layer(soil_moisture · m3/m3 · Points(4 probes) · dims={depth: [10, 30, 60] cm} · 15min)
 
-gd.finquet.soil_moisture.by(depth="0-60cm")      # integrates the profile (per the variable's rules)
-gd.aemet.rain_forecast.by(member="p90")          # pessimistic forecast scenario
+gd.finquet.soil_moisture.over_depth("0-60cm")      # integrates the profile (per the variable's rules)
+gd.aemet.rain_forecast.select(member="p90")          # pessimistic forecast scenario
 ```
 
 #### The network as a domain
@@ -478,7 +484,7 @@ gd.define("etc", "kc * et0")
 gd.define("estres", "where(balance < 0.5 * taw, 1, 0)")
 
 # Lookup tables
-gd.define_lookup("kc_fenologico", by="phenology",
+gd.define_lookup("kc_fenologico", key="phenology",
                  table={"brotacion": 0.50, "floracion": 0.65, "envero": 0.55, "reposo": 0.40})
 ```
 
@@ -646,12 +652,12 @@ prithvi = model.wrap(
 # Train: the card is generated automatically from the layers used
 m = train(
     target=gd.lab.om,                                   # points with lab analyses
-    inputs=[gd.sentinel1.vv, gd.sentinel2.ndvi.by(time="season"), gd.dem.slope],
+    inputs=[gd.sentinel1.vv, gd.sentinel2.ndvi.per_time("season"), gd.dem.slope],
     algo="lightgbm",
     cv="spatial",                                       # spatial cross-validation (blocks)
 )
 m.report()            # R², RMSE, variable importance, residual map
-gd.om = m(gd.sentinel1.vv, gd.sentinel2.ndvi.by(time="season"), gd.dem.slope)
+gd.om = m(gd.sentinel1.vv, gd.sentinel2.ndvi.per_time("season"), gd.dem.slope)
 
 m.push("hf://paco/om-olivar-andalucia")                 # publish with its card
 ```
@@ -665,12 +671,12 @@ m.push("hf://paco/om-olivar-andalucia")                 # publish with its card
 All outputs follow the same form: `layer.output(format, uri, **options)`.
 
 ```python
-gd.balance.by("parcel").output("geojson", "file://balance.geojson")
+gd.balance.per_zone("parcel").output("geojson", "file://balance.geojson")
 gd.om.output("cog", "s3://finquet/om_2026.tif")
 gd.n_dose.output("isoxml", "file://rx_n.zip", product="UAN-32", machine="abonadora_01")
-gd.plants.by("parcel").output("csv", "file://plantas.csv")
-gd.balance.today().by("sector").output("modbus", "192.168.1.50:4001", scale=10)
-gd.etc.by("parcel", "day").output("http", "https://api.finquet.es/etc", method="POST")
+gd.plants.per_zone("parcel").output("csv", "file://plantas.csv")
+gd.balance.today().per_zone("sector").output("modbus", "192.168.1.50:4001", scale=10)
+gd.etc.per_zone("parcel").per_time("day").output("http", "https://api.finquet.es/etc", method="POST")
 gd.balance.output("ngsi-ld", "http://orion:1026", entity_type="AgriParcel")
 ```
 
@@ -681,9 +687,9 @@ To create a new output format, implement `Sink.write(data, uri, **opts)`.
 ### 8.2 Triggers
 
 ```python
-gd.on(gd.balance.by("sector") < 20).output("modbus", "192.168.1.50:4001", value=1)
-gd.every("monday 07:00").output(gd.etc.by("parcel", "week"), "geojson", "s3://informes/")
-gd.on_new("sentinel2").output(gd.ndvi.by("parcel"), "http", "https://api.finquet.es/ndvi")
+gd.on(gd.balance.per_zone("sector") < 20).output("modbus", "192.168.1.50:4001", value=1)
+gd.every("monday 07:00").output(gd.etc.per_zone("parcel").per_time("week"), "geojson", "s3://informes/")
+gd.on_new("sentinel2").output(gd.ndvi.per_zone("parcel"), "http", "https://api.finquet.es/ndvi")
 ```
 
 ---
@@ -710,7 +716,7 @@ class GemeloDigital:
 gd.run(every="1h")                   # refreshes sources and recomputes only what is affected
 gd.balance.now()
 gd.balance.at("2026-07-15")
-gd.balance.by("parcel").history().plot()
+gd.balance.per_zone("parcel").history().plot()
 ```
 
 ### 9.3 Scenarios
@@ -720,7 +726,7 @@ sin_riego = gd.scenario(irrigation=0)
 mas_n     = gd.scenario(n_dose=gd.n_dose * 1.2)
 otro_kc   = gd.scenario(kc=gd.define_lookup("kc_fenologico", ...))
 
-sin_riego.balance.by("parcel").compare(gd.balance)
+sin_riego.balance.per_zone("parcel").compare(gd.balance)
 ```
 
 A scenario is a lightweight copy of the twin with some layers replaced. It shares the cache of everything that does not change.
@@ -750,11 +756,11 @@ nodes:
   - { id: sm_mm,         op: core/convert@1, inputs: [soil_moisture], params: { units: mm, depth: 60 cm } }
   - { id: balance,       op: core/expr@1, inputs: [sm_mm, etc, rain], params: { expr: "sm_mm - etc + rain" } }
   - { id: pred,          op: hf/water-net@1, inputs: [soil_moisture, et0, ndvi] }
-  - { id: out_geojson,   op: geojson/write@1, inputs: [balance], params: { by: [parcel], uri: "file://balance.geojson" } }
+  - { id: out_geojson,   op: geojson/write@1, inputs: [balance], params: { per_zone: [parcel], uri: "file://balance.geojson" } }
   - id: out_valve
     op: modbus/write@1
     inputs: [balance]
-    params: { when: "balance.by('sector') < 20", uri: "192.168.1.50:4001", value: 1 }
+    params: { when: "balance.per_zone('sector') < 20", uri: "192.168.1.50:4001", value: 1 }
 ```
 
 Each node is `{id, op@version, inputs, params}`; the `spec` (units, resolution, frequency…) is returned by the engine and is not written. Text formulas (`core/expr`) are the same ones written in Python (`gd.etc = gd.kc * gd.aemet.et0`): the SDKs and the editor build these nodes with `graph.add`, and that is why they produce the same file. Another complete example, case 11.1, is in [`ir/examples/water_balance.twin.yaml`](ir/examples/water_balance.twin.yaml).
@@ -796,7 +802,7 @@ model("hf://paco/water-net").describe()
 ### 10.2 Plan before running
 
 ```python
-gd.plan(gd.balance.by("parcel", "week"))
+gd.plan(gd.balance.per_zone("parcel").per_time("week"))
 ```
 
 ```
@@ -840,7 +846,7 @@ Example conversation:
 
 > *"Which parcel has the most deficit this week and how much would need to be irrigated?"*
 >
-> → `get("balance", by="parcel", when="last 7d")` → `get("etc - rain", by="parcel", when="next 7d")` → answer
+> → `get("balance", per_zone="parcel", when="last 7d")` → `get("etc - rain", per_zone="parcel", when="next 7d")` → answer
 
 ---
 
@@ -867,8 +873,8 @@ gd.depletion = water_balance(                      # @layerfn(kind="temporal") f
     taw=gd.soil.taw * 0.6,                         # root depth 0.6 m
 )
 
-gd.depletion.by("parcel").plot()
-gd.depletion.by("parcel", "week").output("geojson", "file://agotamiento.geojson")
+gd.depletion.per_zone("parcel").plot()
+gd.depletion.per_zone("parcel").per_time("week").output("geojson", "file://agotamiento.geojson")
 ```
 
 What the system does under the hood:
@@ -886,8 +892,8 @@ gd.connect("file", "vuelo_2026-09-12.tif", as_="drone", variable="rgb")    # 3 c
 
 gd.plants = model("hf://paco/olive-tree-detector")(gd.drone.rgb)
 
-gd.plants.by("parcel").output("csv", "file://plantas.csv")     # sum (extensive)
-gd.plant_density = gd.plants.by(space="10m")                   # plants per 10 m pixel
+gd.plants.per_zone("parcel").output("csv", "file://plantas.csv")     # sum (extensive)
+gd.plant_density = gd.plants.per_cell("10m")                   # plants per 10 m pixel
 gd.plants.output("geojson", "file://plantas.geojson")
 ```
 
@@ -900,13 +906,13 @@ gd.connect("yield_monitor", "cosecha_2025.shp", as_="cosecha")
 gd.connect("file", "analiticas.csv", as_="lab", x="lon", y="lat", crs=4326)
 
 gd.yield_map = gd.cosecha.yield_.clean(outliers="iqr", headland="15m").interpolate("kriging")
-gd.ndvi_max  = gd.sentinel2.ndvi.by(time="season", stat="max")
+gd.ndvi_max  = gd.sentinel2.ndvi.per_time("season", stat="max")
 
 gd.zones = management_zones(gd.ndvi_max, gd.yield_map, n=3)          # kind="global"
 
 gd.n_dose = model("agrotwin/n-balance")(
     zones=gd.zones,
-    target_yield=gd.yield_map.by(gd.zones, stat="p75"),
+    target_yield=gd.yield_map.per_zone(gd.zones, stat="p75"),
     soil_n=gd.lab.n_min,
     crop="olive",
 )
@@ -924,10 +930,10 @@ gd.connect("sentinel1", api_key=CDSE_KEY)
 gd.connect("dem")
 
 features = [
-    gd.sentinel1.vv.by(time="season", stat="median"),
-    gd.sentinel1.vh.by(time="season", stat="median"),
-    gd.sentinel2.bands("all").by(time="season", stat="median"),
-    gd.sentinel2.ndvi.by(time="season", stat=["mean", "std"]),
+    gd.sentinel1.vv.per_time("season", stat="median"),
+    gd.sentinel1.vh.per_time("season", stat="median"),
+    gd.sentinel2.bands("all").per_time("season", stat="median"),
+    gd.sentinel2.ndvi.per_time("season", stat=["mean", "std"]),
     gd.dem.slope,
     gd.dem.twi,
 ]
@@ -953,7 +959,7 @@ NDVI (10 m pixel)
   ▼
 Kc  →  ETc = Kc · ET0          mm/day per pixel = liters/m²/day
   │
-  │  BRIDGE 1: what area does each emitter or sector irrigate?   (.on / .by)
+  │  BRIDGE 1: what area does each emitter or sector irrigate?   (.on / .per_zone)
   ▼
 Need per emitter/sector        liters/day
   │
@@ -1007,7 +1013,7 @@ gd.red.elevation = gd.dem.elevation.on(gd.red.nodes)              # Grid → nod
 gd.etc = (1.44 * gd.sentinel2.ndvi - 0.1) * gd.siar.et0           # mm/day
 
 # Bridge 1: from pixels to sectors (sum over their area: mm·m² → liters)
-gd.necesidad = (gd.etc / 0.9).by(gd.red.sectors)                  # liters/day per sector
+gd.necesidad = (gd.etc / 0.9).per_zone(gd.red.sectors)                  # liters/day per sector
 
 # Bridge 2: from liters to hours of open valve
 gd.programa = gd.necesidad / gd.red.sectors.caudal_nominal        # hours per sector
@@ -1024,11 +1030,11 @@ gd.depletion = water_balance(etc=gd.etc, rain=gd.siar.rain,
                              irrigation=gd.riego_real, taw=gd.soil.taw * 0.6)
 
 # Analysis and outputs
-gd.presion.by("sector").min()                                     # Network → Polygons
+gd.presion.per_zone("sector", stat="min")                                     # Network → Polygons
 gd.presion.along(gd.red.path("H-01", "E-0841")).plot()            # pressure profile
-gd.scenario(emitter_clogging=0.15).riego_real.by("sector") \
-    .compare(gd.riego_real.by("sector"))                          # what happens if 15 % clogs?
-gd.on(gd.presion.by("sector").min() < 1.0).output("modbus", "192.168.1.50:4002", value=0)
+gd.scenario(emitter_clogging=0.15).riego_real.per_zone("sector") \
+    .compare(gd.riego_real.per_zone("sector"))                          # what happens if 15 % clogs?
+gd.on(gd.presion.per_zone("sector", stat="min") < 1.0).output("modbus", "192.168.1.50:4002", value=0)
 gd.presion.output("geojson", "file://presiones.geojson")
 ```
 
@@ -1043,14 +1049,14 @@ The two directions of the relationship:
 # Dose actually applied by the fertilizer spreader (Tracks → Grid) versus the prescribed one
 gd.connect("isobus", "tareas_2026-03.zip", as_="abonadora")
 gd.dosis_real = gd.abonadora.rate.on(gd.grid, width="24m")
-(gd.dosis_real - gd.n_dose).by("zone").plot()
+(gd.dosis_real - gd.n_dose).per_zone("zone").plot()
 
 # Canopy volume from drone LiDAR (PointCloud → Points per tree)
 gd.connect("file", "vuelo_lidar.laz", as_="lidar")
 gd.volumen_copa = gd.lidar.canopy_volume.on(gd.plants)          # one value per tree
 
 # Moisture by depth (depth dimension)
-gd.finquet.soil_moisture.by(depth="0-60cm").to("mm")
+gd.finquet.soil_moisture.over_depth("0-60cm").to("mm")
 
 # Schedule irrigation during cheap hours (Scalar over time)
 gd.connect("ree", as_="luz")                                    # hourly electricity tariff
@@ -1120,7 +1126,7 @@ When the node is created (`graph.add`, which each SDK calls on the spot) **spec 
 | `pointwise` | `kc * et0` | any tile × time block, fully in parallel |
 | `focal(halo)` | slope, CNN | tiles with overlap (halo) that is trimmed at the end |
 | `temporal` | cumulative balance, LSTM | rechunk: small spatial tiles with the whole series |
-| `zonal` | `by("parcel")` | map (partial per tile) → reduce (combine) |
+| `zonal` | `per_zone("parcel")` | map (partial per tile) → reduce (combine) |
 | `global` | kriging, k-means | sampling → global fit → pointwise application by tiles |
 | `network` | EPANET, upstream/downstream | the whole network at once; in parallel across scenarios, farms or independent time steps |
 | `sink` | `output(...)` | per-tile write (COG/Zarr) or at the end (GeoJSON) |
@@ -1131,7 +1137,7 @@ Rewrite rules over the DAG:
 
 1. **Spatial pushdown**: clip to the boundary (bbox + mask) in the read itself.
 2. **Band and date pushdown**: request only the bands the formula uses and only the dates in the period (plus the margin the interpolation needs).
-3. **Aggregation pushdown**: if the output is `by("parcel")` and everything is `pointwise` + `intensive`, it can sometimes be aggregated first and computed over far fewer values.
+3. **Aggregation pushdown**: if the output is `per_zone("parcel")` and everything is `pointwise` + `intensive`, it can sometimes be aggregated first and computed over far fewer values.
 4. **Fusion**: a chain of `pointwise` nodes (`1.44*ndvi - 0.1`, then `* et0`, then `- rain`) is compiled into **a single kernel** (numexpr from the Python plugin at first; native in Rust later). One pass per block and no intermediate arrays.
 5. **Common subexpressions**: nodes with the same `key` are computed once.
 6. **Working grid choice**: the minimum resolution that satisfies the output.

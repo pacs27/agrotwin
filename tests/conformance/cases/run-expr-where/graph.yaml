@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: balance, op: core/input@1, params: { units: mm } }
+  - { id: taw, op: core/input@1, params: { units: mm } }
+  - { id: stress, op: core/expr@1, inputs: [balance, taw], params: { expr: "where(balance < 0.5 * taw, 1, 0)" } }

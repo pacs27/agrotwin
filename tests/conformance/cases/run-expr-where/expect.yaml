@@ -1,0 +1,9 @@
+# The text rule from docs/EXAMPLES.md section 7: where(...) inside a formula.
+run: true
+inputs:
+  balance: { width: 3, height: 1, data: [10, 60, null] }
+  taw: { width: 3, height: 1, data: [100, 100, 100] }
+tiles: [1, 256]
+tolerance: 1.0e-9
+outputs:
+  stress: { data: [1, 0, null] }
