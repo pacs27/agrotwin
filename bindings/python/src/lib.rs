@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use agrotwin_engine::adapter;
 use agrotwin_engine::catalog;
 use agrotwin_engine::connector;
 use agrotwin_engine::exec::{self, Raster};
@@ -245,6 +246,79 @@ impl Operator for PyOperator {
     }
 }
 
+/// An ONNX model from its card text and weights file.
+fn onnx_model(py: Python<'_>, card: &str, weights: &str) -> PyResult<Arc<adapter::CardModel>> {
+    #[cfg(feature = "onnx")]
+    {
+        let catalog = catalog::Catalog::builtin();
+        let card = model::ModelCard::parse(card, &catalog).map_err(|e| engine_error(py, &e))?;
+        let op =
+            agrotwin_engine::onnx::OnnxModel::load(card, std::path::Path::new(weights), &catalog)
+                .map_err(|e| engine_error(py, &e))?;
+        Ok(op)
+    }
+    #[cfg(not(feature = "onnx"))]
+    {
+        let _ = (card, weights);
+        let _ = py;
+        Err(AgrotwinError::new_err(
+            "this build has no ONNX support; reinstall agrotwin with the `onnx` feature, or pass `predict`",
+        ))
+    }
+}
+
+/// A model whose numbers a Python callable runs (PyTorch, scikit-learn, JAX...): it gets a
+/// `numpy.float32` array of the shape the card's input says and returns an array (or anything
+/// `numpy.asarray` reads) of the shape its output says.
+struct PyRuntime {
+    predict: Py<PyAny>,
+}
+
+impl adapter::Runtime for PyRuntime {
+    fn run(&self, shape: Vec<usize>, data: Vec<f32>) -> Result<(Vec<i64>, Vec<f32>), PluginError> {
+        Python::attach(|py| {
+            let failed = |e: PyErr| {
+                let (detail, fix, _) = describe(py, &e, "predict");
+                PluginError::new(detail, fix)
+            };
+            let np = py.import("numpy").map_err(|_| {
+                PluginError::new(
+                    "a model run from Python needs numpy",
+                    "install it: `pip install numpy`",
+                )
+            })?;
+            let bytes: Vec<u8> = data.iter().flat_map(|v| v.to_ne_bytes()).collect();
+            let x = np
+                .call_method1(
+                    "frombuffer",
+                    (pyo3::types::PyBytes::new(py, &bytes), "float32"),
+                )
+                .and_then(|a| a.call_method1("reshape", (shape,)))
+                .map_err(failed)?;
+            let out = self.predict.bind(py).call1((x,)).map_err(failed)?;
+            let out = np.call_method1("asarray", (out, "float32")).map_err(|e| {
+                PluginError::new(
+                    format!("predict returned something that is not an array: {e}"),
+                    "return a numpy array (a torch tensor: `.detach().numpy()`)",
+                )
+            })?;
+            let dims: Vec<i64> = out
+                .getattr("shape")
+                .and_then(|s| s.extract())
+                .map_err(failed)?;
+            let raw: Vec<u8> = out
+                .call_method0("tobytes")
+                .and_then(|b| b.extract())
+                .map_err(failed)?;
+            let values = raw
+                .chunks_exact(4)
+                .map(|c| f32::from_ne_bytes([c[0], c[1], c[2], c[3]]))
+                .collect();
+            Ok((dims, values))
+        })
+    }
+}
+
 /// Plugin ops registered from Python.
 #[pyclass]
 #[derive(Default)]
@@ -298,33 +372,38 @@ impl Plugins {
             .map_err(|e| Python::attach(|py| engine_error(py, &e)))
     }
 
-    /// Registers an ONNX model from its card (`twin-model.yaml` text) and its weights file.
-    /// Returns the op id, e.g. `model/om_grove@1`; its inputs are the card's variables in order.
-    fn register_model(&mut self, py: Python<'_>, card: &str, weights: &str) -> PyResult<String> {
-        #[cfg(feature = "onnx")]
-        {
-            let catalog = catalog::Catalog::builtin();
-            let card = model::ModelCard::parse(card, &catalog).map_err(|e| engine_error(py, &e))?;
-            let op = agrotwin_engine::onnx::OnnxModel::load(
-                card,
-                std::path::Path::new(weights),
-                &catalog,
-            )
+    /// Registers a model from its card (`twin-model.yaml` text) and either its ONNX weights file
+    /// or `predict`, a Python callable that runs it (a numpy array in, an array out; any
+    /// framework). The engine's adapters do the rest either way. Returns the op id, e.g.
+    /// `model/om_grove@1`; its inputs are the card's variables (or bands) in order.
+    #[pyo3(signature = (card, weights=None, predict=None))]
+    fn register_model(
+        &mut self,
+        py: Python<'_>,
+        card: &str,
+        weights: Option<&str>,
+        predict: Option<Py<PyAny>>,
+    ) -> PyResult<String> {
+        let catalog = catalog::Catalog::builtin();
+        let op = match (weights, predict) {
+            (None, Some(predict)) => {
+                let card =
+                    model::ModelCard::parse(card, &catalog).map_err(|e| engine_error(py, &e))?;
+                adapter::CardModel::new(card, &catalog, Box::new(PyRuntime { predict }))
+                    .map_err(|e| engine_error(py, &e))?
+            }
+            (Some(weights), None) => onnx_model(py, card, weights)?,
+            _ => {
+                return Err(AgrotwinError::new_err(
+                    "pass the ONNX `weights` or a `predict` callable, one of them",
+                ))
+            }
+        };
+        let id = op.manifest().op.clone();
+        self.registry
+            .register(op)
             .map_err(|e| engine_error(py, &e))?;
-            let id = op.manifest().op.clone();
-            self.registry
-                .register(op)
-                .map_err(|e| engine_error(py, &e))?;
-            Ok(id)
-        }
-        #[cfg(not(feature = "onnx"))]
-        {
-            let _ = (card, weights);
-            let _ = py;
-            Err(AgrotwinError::new_err(
-                "this build has no ONNX support; reinstall agrotwin with the `onnx` feature",
-            ))
-        }
+        Ok(id)
     }
 
     /// Registered op ids, sorted.

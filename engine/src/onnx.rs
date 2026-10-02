@@ -1,15 +1,5 @@
-//! An ONNX model as an [`Operator`] (README section 7.2). The card says what the model reads and
-//! writes in the catalog's language; the engine checks that against the graph at `graph.add` and
-//! the runtime only sees numbers. The card's shape picks the adapter:
-//!
-//! - `pixel`: one input `[batch, N]` whose `variables` are N catalog variables, one output
-//!   `[batch, 1]` with one variable. Each graph input feeds one column, in the card's order; each
-//!   pixel is one row. Nodata (`NaN`) in any input is nodata in the output.
-//! - `detection`: one image input `[batch, B, T, T]` whose `bands` are B graph inputs, one output
-//!   `[boxes, 6]` (`x1, y1, x2, y2, score, class`) with one variable. The adapter cuts the window
-//!   into `T x T` tiles with overlap, scales each band with the card's `value_scaling`, runs the
-//!   model, merges the boxes with non-maximum suppression and counts one per box centre: the
-//!   result is a raster of counts (plants per pixel) that sums over any zone.
+//! ONNX models (feature `onnx`): the weights run in ONNX Runtime, through `ort`, behind the
+//! adapters of [`crate::adapter`].
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -17,246 +7,57 @@ use std::sync::{Arc, Mutex};
 use ort::session::Session;
 use ort::value::Tensor;
 
+use crate::adapter::{err, CardModel, Runtime};
 use crate::catalog::Catalog;
-use crate::graph::{unify_inputs, Code, Error, Kind, Spec};
-use crate::model::{ModelCard, Tensor as CardTensor};
-use crate::plugin::{Manifest, Operator, Params, PluginError, Window};
-use crate::units::{Terms, Unit};
+use crate::graph::{Code, Error};
+use crate::model::ModelCard;
+use crate::plugin::PluginError;
 
-struct Column {
-    alias: String,
-    units: String,
-}
-
-struct Detection {
-    bands: Vec<String>,
-    tile: usize,
-    overlap: usize,
-    /// `(offset, scale)` per band: `(value - offset) / scale`.
-    scaling: Vec<(f32, f32)>,
-}
-
-enum Adapter {
-    Pixel(Vec<Column>),
-    Detection(Detection),
-}
-
-pub struct OnnxModel {
-    manifest: Manifest,
-    card: ModelCard,
-    adapter: Adapter,
-    out_alias: String,
-    out_units: String,
+struct OnnxRuntime {
     session: Mutex<Session>,
 }
 
-fn err(code: Code, at: &str, detail: String, fix: impl Into<String>) -> Error {
-    Error {
-        code,
-        r#where: at.to_string(),
-        detail,
-        fix: vec![fix.into()],
+fn failure(what: &str, e: &dyn std::fmt::Display) -> PluginError {
+    PluginError::new(
+        format!("{what}: {e}"),
+        "check that the weights match the card (shapes and data types)",
+    )
+}
+
+impl Runtime for OnnxRuntime {
+    fn run(&self, shape: Vec<usize>, data: Vec<f32>) -> Result<(Vec<i64>, Vec<f32>), PluginError> {
+        let tensor =
+            Tensor::from_array((shape, data)).map_err(|e| failure("cannot feed it", &e))?;
+        let mut session = self.session.lock().expect("session lock");
+        let name = session.inputs()[0].name().to_string();
+        let outputs = session
+            .run(ort::inputs![name => tensor])
+            .map_err(|e| failure("failed running", &e))?;
+        let (shape, values) = outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| failure("cannot read its output", &e))?;
+        Ok((shape.to_vec(), values.to_vec()))
     }
 }
 
-/// `olive-tree-detector` -> `model/olive_tree_detector@1`.
-fn op_id(name: &str) -> Result<String, Error> {
-    let word: String = name
-        .trim()
-        .to_ascii_lowercase()
-        .chars()
-        .map(|c| if c == '-' || c == ' ' { '_' } else { c })
-        .collect();
-    if word.is_empty()
-        || !word
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-    {
-        return Err(err(
-            Code::InvalidParam,
-            "/properties/mlm:name",
-            format!("`{name}` cannot become an op id"),
-            "use lowercase letters, digits and `-`, e.g. `om-grove`",
-        ));
-    }
-    Ok(format!("model/{word}@1"))
-}
-
-fn variable(catalog: &Catalog, id: &str, at: &str) -> Result<Column, Error> {
-    catalog
-        .iter()
-        .find(|v| v.id == id)
-        .map(|v| Column {
-            alias: v.alias.clone(),
-            units: v.units.clone(),
-        })
-        .ok_or_else(|| {
-            err(
-                Code::UnknownVariable,
-                at,
-                format!("`{id}` is not in this catalog"),
-                "use a variable of the catalog the engine ships",
-            )
-        })
-}
-
-/// `(offset, scale)` for each band from the card's `value_scaling` (z-score or min-max).
-fn scaling(card: &ModelCard, bands: usize) -> Result<Vec<(f32, f32)>, Error> {
-    let list = card.stac()["properties"]["mlm:input"][0]["value_scaling"].as_array();
-    let Some(list) = list else {
-        return Ok(vec![(0.0, 1.0); bands]);
-    };
-    let bad = |i: usize, why: &str| {
-        err(
-            Code::InvalidParam,
-            &format!("/properties/mlm:input/0/value_scaling/{i}"),
-            why.to_string(),
-            "use `{ type: z-score, mean: .., stddev: .. }` or `{ type: min-max, minimum: .., maximum: .. }`, one per band",
-        )
-    };
-    if list.len() != bands {
-        return Err(bad(
-            0,
-            &format!("{} scalings for {bands} bands", list.len()),
-        ));
-    }
-    list.iter()
-        .enumerate()
-        .map(|(i, s)| {
-            let num = |k: &str| s[k].as_f64().map(|v| v as f32);
-            match s["type"].as_str() {
-                Some("z-score") => match (num("mean"), num("stddev")) {
-                    (Some(m), Some(sd)) if sd > 0.0 => Ok((m, sd)),
-                    _ => Err(bad(i, "z-score needs `mean` and a positive `stddev`")),
-                },
-                Some("min-max") => match (num("minimum"), num("maximum")) {
-                    (Some(lo), Some(hi)) if hi > lo => Ok((lo, hi - lo)),
-                    _ => Err(bad(i, "min-max needs `minimum` below `maximum`")),
-                },
-                other => Err(bad(i, &format!("scaling type {other:?} is not supported"))),
-            }
-        })
-        .collect()
-}
-
-fn detection(card: &ModelCard, input: &CardTensor) -> Result<Detection, Error> {
-    let t = &input.shape;
-    let ok = t.len() == 4
-        && t[0] == -1
-        && t[1] == input.bands.len() as i64
-        && t[2] == t[3]
-        && t[2] > 0
-        && input.dim_order == ["batch", "bands", "height", "width"];
-    if !ok {
-        return Err(err(
-            Code::InvalidParam,
-            "/properties/mlm:input/0/input",
-            "the `detection` adapter needs `shape: [-1, B, T, T]` with `dim_order: [batch, bands, height, width]` and B `bands`".to_string(),
-            "give the model a fixed square tile, e.g. `shape: [-1, 3, 1024, 1024]`",
-        ));
-    }
-    let tile = t[2] as usize;
-    let tiling = &card.stac()["properties"]["agrotwin:tiling"];
-    let overlap = tiling["overlap"].as_u64().map_or(tile / 8, |o| o as usize);
-    if overlap >= tile {
-        return Err(err(
-            Code::InvalidParam,
-            "/properties/agrotwin:tiling/overlap",
-            format!("overlap {overlap} is not below the tile size {tile}"),
-            "use an overlap smaller than the patch, e.g. a eighth of it",
-        ));
-    }
-    if tiling["patch"].as_u64().is_some_and(|p| p as usize != tile) {
-        return Err(err(
-            Code::InvalidParam,
-            "/properties/agrotwin:tiling/patch",
-            format!("`patch` differs from the tile of the input shape ({tile})"),
-            format!("set `patch: {tile}` or drop it"),
-        ));
-    }
-    if tiling["merge"].as_str().is_some_and(|m| m != "nms") {
-        return Err(err(
-            Code::InvalidParam,
-            "/properties/agrotwin:tiling/merge",
-            "only `merge: nms` is supported".to_string(),
-            "set `merge: nms`",
-        ));
-    }
-    Ok(Detection {
-        bands: input.bands.clone(),
-        tile,
-        overlap,
-        scaling: scaling(card, input.bands.len())?,
-    })
-}
+pub struct OnnxModel;
 
 impl OnnxModel {
-    /// Loads the weights next to a card. The card must fit the `pixel` or `detection` adapter.
-    pub fn load(card: ModelCard, weights: &Path, catalog: &Catalog) -> Result<Arc<Self>, Error> {
+    /// Loads the weights next to a card. The card must be an ONNX model that fits the `pixel` or
+    /// `detection` adapter.
+    pub fn load(
+        card: ModelCard,
+        weights: &Path,
+        catalog: &Catalog,
+    ) -> Result<Arc<CardModel>, Error> {
         if card.framework != "onnxruntime" && card.framework != "onnx" {
             return Err(err(
                 Code::InvalidParam,
                 "/properties/mlm:framework",
                 format!("framework `{}` is not ONNX", card.framework),
-                "set `mlm:framework: onnxruntime`, or load it with a Python plugin",
+                "set `mlm:framework: onnxruntime`, or run it from Python: `tw.model(card, predict=fn)`",
             ));
         }
-        let (Some(input), Some(output)) = (card.inputs.first(), card.outputs.first()) else {
-            unreachable!("ModelCard::parse guarantees an input and an output");
-        };
-        let one_each = card.inputs.len() == 1 && card.outputs.len() == 1;
-        let rows =
-            |t: &CardTensor, n: i64| t.shape.len() == 2 && t.shape[0] == -1 && t.shape[1] == n;
-        let is_detector = card
-            .tasks
-            .iter()
-            .any(|t| t == "object-detection" || t == "detection");
-        let (adapter, n_inputs) = if one_each
-            && !is_detector
-            && rows(input, input.variables.len() as i64)
-            && !input.variables.is_empty()
-            && rows(output, 1)
-        {
-            let columns = input
-                .variables
-                .iter()
-                .enumerate()
-                .map(|(i, id)| {
-                    variable(
-                        catalog,
-                        id,
-                        &format!("/properties/mlm:input/0/variables/{i}"),
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let n = columns.len();
-            (Adapter::Pixel(columns), n)
-        } else if one_each && is_detector && !input.bands.is_empty() && rows(output, 6) {
-            let d = detection(&card, input)?;
-            let n = d.bands.len();
-            (Adapter::Detection(d), n)
-        } else {
-            return Err(err(
-                Code::InvalidParam,
-                "/properties/mlm:input",
-                "no adapter fits this card: `pixel` needs an input `[-1, N]` with N `variables` and an output `[-1, 1]`; `detection` needs `bands`, an image input and an output `[-1, 6]` with task `object-detection`".to_string(),
-                "reshape the model to one of those, or load it with a Python plugin",
-            ));
-        };
-        if output.variables.len() != 1 {
-            return Err(err(
-                Code::InvalidParam,
-                "/properties/mlm:output/0/variables",
-                "the output must name exactly one variable".to_string(),
-                "list one catalog variable, e.g. `variables: [om]`",
-            ));
-        }
-        let out = variable(
-            catalog,
-            &output.variables[0],
-            "/properties/mlm:output/0/variables/0",
-        )?;
-
         let session = Session::builder()
             .and_then(|mut b| b.commit_from_file(weights))
             .map_err(|e| {
@@ -267,341 +68,9 @@ impl OnnxModel {
                     "check that the file is an ONNX model and that it sits where the card says",
                 )
             })?;
-        let params = if matches!(adapter, Adapter::Detection(_)) {
-            vec!["min_score".to_string()]
-        } else {
-            vec![]
-        };
-        Ok(Arc::new(Self {
-            manifest: Manifest {
-                op: op_id(&card.name)?,
-                inputs: (n_inputs, n_inputs),
-                params,
-                requires: vec![],
-            },
-            out_alias: out.alias,
-            out_units: out.units,
-            adapter,
-            card,
+        let runtime = OnnxRuntime {
             session: Mutex::new(session),
-        }))
-    }
-
-    fn check_pixel_input(&self, columns: &[Column], j: usize, spec: &Spec) -> Result<(), Error> {
-        let col = &columns[j];
-        let at = format!("/inputs/{j}");
-        if let Some(v) = &spec.variable {
-            if *v != col.alias {
-                let order = columns.iter().map(|c| c.alias.as_str()).collect::<Vec<_>>();
-                return Err(err(
-                    Code::UnknownVariable,
-                    &at,
-                    format!("the model expects `{}` here, got `{v}`", col.alias),
-                    format!(
-                        "feed `{}` as input {j} (order: {})",
-                        col.alias,
-                        order.join(", ")
-                    ),
-                ));
-            }
-        }
-        let want = Unit::parse(&col.units).expect("catalog units are valid");
-        let have =
-            Unit::parse(&spec.units).map_err(|e| err(Code::InvalidUnit, &at, e.detail, e.fix))?;
-        let mismatch = |fix: String| {
-            err(
-                Code::UnitMismatch,
-                &at,
-                format!(
-                    "the model reads `{}` in {}, input {j} is in {}",
-                    col.alias, col.units, spec.units
-                ),
-                fix,
-            )
         };
-        if !want.compatible(&have) {
-            return Err(mismatch(format!(
-                "feed a layer of `{}` in {}",
-                col.alias, col.units
-            )));
-        }
-        if Terms::parse(&col.units).map(|t| t.render())
-            != Terms::parse(&spec.units).map(|t| t.render())
-        {
-            return Err(mismatch(format!(
-                "convert it first: `.to(\"{0}\")` or `core/convert@1` with `units: {0}`",
-                col.units
-            )));
-        }
-        Ok(())
-    }
-
-    fn check_image_input(&self, d: &Detection, j: usize, spec: &Spec) -> Result<(), Error> {
-        let at = format!("/inputs/{j}");
-        let unit =
-            Unit::parse(&spec.units).map_err(|e| err(Code::InvalidUnit, &at, e.detail, e.fix))?;
-        if !unit.is_dimensionless() {
-            return Err(err(
-                Code::UnitMismatch,
-                &at,
-                format!(
-                    "band `{}` is in {}, the model reads plain numbers",
-                    d.bands[j], spec.units
-                ),
-                "feed the band as a dimensionless layer (`units: 1`)",
-            ));
-        }
-        Ok(())
-    }
-
-    /// The training range of `agrotwin:valid_for.res_range`, in the unit of `resolution`.
-    fn check_resolution(&self, resolution: Option<&str>) -> Result<(), Error> {
-        let Some(res) = resolution else { return Ok(()) };
-        let range = self.card.stac()["properties"]["agrotwin:valid_for"]["res_range"].as_array();
-        let Some([lo, hi]) = range.map(Vec::as_slice) else {
-            return Ok(());
-        };
-        let split = |s: &str| {
-            let i = s
-                .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-                .unwrap_or(s.len());
-            (
-                s[..i].parse::<f64>().unwrap_or(f64::NAN),
-                s[i..].to_string(),
-            )
-        };
-        let (n, unit) = split(res);
-        let (lo_n, lo_unit) = split(lo.as_str().unwrap_or(""));
-        let (hi_n, _) = split(hi.as_str().unwrap_or(""));
-        if unit == lo_unit && (n < lo_n || n > hi_n) {
-            let range = format!(
-                "{}..{}",
-                lo.as_str().unwrap_or(""),
-                hi.as_str().unwrap_or("")
-            );
-            return Err(err(
-                Code::Misaligned,
-                "/inputs",
-                format!(
-                    "`{}` is valid for {range}, the inputs are at {res}",
-                    self.card.name
-                ),
-                format!("resample the inputs into {range}"),
-            ));
-        }
-        Ok(())
-    }
-
-    fn min_score(&self, params: &Params) -> Result<f32, Error> {
-        match params.get("min_score") {
-            None => Ok(0.25),
-            Some(v) => v
-                .as_f64()
-                .filter(|s| (0.0..=1.0).contains(s))
-                .map(|s| s as f32)
-                .ok_or_else(|| {
-                    err(
-                        Code::InvalidParam,
-                        "/params/min_score",
-                        format!("`min_score` must be a number from 0 to 1, got {v}"),
-                        "e.g. `min_score: 0.25`",
-                    )
-                }),
-        }
-    }
-
-    fn failure(&self, what: &str, e: &dyn std::fmt::Display) -> PluginError {
-        PluginError::new(
-            format!("{what} `{}`: {e}", self.card.name),
-            "check that the weights match the card (shapes and data types)",
-        )
-    }
-
-    /// Runs the session on one `f32` tensor and returns the first output.
-    fn run(&self, shape: Vec<usize>, data: Vec<f32>) -> Result<(Vec<i64>, Vec<f32>), PluginError> {
-        let tensor =
-            Tensor::from_array((shape, data)).map_err(|e| self.failure("cannot feed", &e))?;
-        let mut session = self.session.lock().expect("session lock");
-        let name = session.inputs()[0].name().to_string();
-        let outputs = session
-            .run(ort::inputs![name => tensor])
-            .map_err(|e| self.failure("failed running", &e))?;
-        let (shape, values) = outputs[0]
-            .try_extract_tensor::<f32>()
-            .map_err(|e| self.failure("cannot read the output of", &e))?;
-        Ok((shape.to_vec(), values.to_vec()))
-    }
-
-    fn compute_pixels(&self, inputs: &[&[f64]], window: Window) -> Result<Vec<f64>, PluginError> {
-        let (n, f) = (window.width * window.height, inputs.len());
-        let mut rows = Vec::with_capacity(n * f);
-        for p in 0..n {
-            rows.extend(inputs.iter().map(|col| col[p] as f32));
-        }
-        let (_, values) = self.run(vec![n, f], rows)?;
-        if values.len() != n {
-            return Err(PluginError::new(
-                format!(
-                    "`{}` returned {} values for {n} pixels",
-                    self.card.name,
-                    values.len()
-                ),
-                "the output of a `pixel` model has one value per row",
-            ));
-        }
-        Ok((0..n)
-            .map(|p| {
-                if inputs.iter().any(|col| col[p].is_nan()) {
-                    f64::NAN
-                } else {
-                    f64::from(values[p])
-                }
-            })
-            .collect())
-    }
-
-    fn compute_detections(
-        &self,
-        d: &Detection,
-        inputs: &[&[f64]],
-        window: Window,
-        min_score: f32,
-    ) -> Result<Vec<f64>, PluginError> {
-        let (w, h, t) = (window.width, window.height, d.tile);
-        let stride = t - d.overlap;
-        let starts = |len: usize| -> Vec<usize> {
-            let mut s = vec![0];
-            while s.last().copied().unwrap_or(0) + t < len {
-                s.push(s.last().copied().unwrap_or(0) + stride);
-            }
-            s
-        };
-        let mut found: Vec<[f32; 5]> = Vec::new(); // x1, y1, x2, y2, score in window pixels
-        for &ty in &starts(h) {
-            for &tx in &starts(w) {
-                let mut data = vec![0.0f32; d.bands.len() * t * t];
-                for (b, band) in inputs.iter().enumerate() {
-                    let (offset, scale) = d.scaling[b];
-                    for y in 0..t.min(h - ty) {
-                        for x in 0..t.min(w - tx) {
-                            let v = band[(ty + y) * w + tx + x];
-                            if !v.is_nan() {
-                                data[(b * t + y) * t + x] = (v as f32 - offset) / scale;
-                            }
-                        }
-                    }
-                }
-                let (shape, values) = self.run(vec![1, d.bands.len(), t, t], data)?;
-                if shape.len() != 2 || shape[1] != 6 {
-                    return Err(PluginError::new(
-                        format!("`{}` returned boxes of shape {shape:?}", self.card.name),
-                        "a detector returns `[boxes, 6]`: x1, y1, x2, y2, score, class",
-                    ));
-                }
-                for b in values.chunks_exact(6) {
-                    if b[4] >= min_score {
-                        let (ox, oy) = (tx as f32, ty as f32);
-                        found.push([b[0] + ox, b[1] + oy, b[2] + ox, b[3] + oy, b[4]]);
-                    }
-                }
-            }
-        }
-        let mut counts = vec![0.0; w * h];
-        for b in nms(found, 0.5) {
-            let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
-            // Padding past the window can produce boxes that are not in the image.
-            if cx >= 0.0 && cy >= 0.0 && (cx as usize) < w && (cy as usize) < h {
-                counts[cy as usize * w + cx as usize] += 1.0;
-            }
-        }
-        for (p, c) in counts.iter_mut().enumerate() {
-            if inputs.iter().any(|band| band[p].is_nan()) {
-                *c = f64::NAN;
-            }
-        }
-        Ok(counts)
-    }
-}
-
-/// Greedy non-maximum suppression: keep the best box, drop those that overlap it by more than
-/// `iou`, repeat.
-fn nms(mut boxes: Vec<[f32; 5]>, iou: f32) -> Vec<[f32; 5]> {
-    boxes.sort_by(|a, b| b[4].total_cmp(&a[4]));
-    let area = |b: &[f32; 5]| (b[2] - b[0]).max(0.0) * (b[3] - b[1]).max(0.0);
-    let mut kept: Vec<[f32; 5]> = Vec::new();
-    for b in boxes {
-        let overlaps = kept.iter().any(|k| {
-            let w = (b[2].min(k[2]) - b[0].max(k[0])).max(0.0);
-            let h = (b[3].min(k[3]) - b[1].max(k[1])).max(0.0);
-            let inter = w * h;
-            let union = area(&b) + area(k) - inter;
-            union > 0.0 && inter / union > iou
-        });
-        if !overlaps {
-            kept.push(b);
-        }
-    }
-    kept
-}
-
-impl Operator for OnnxModel {
-    fn manifest(&self) -> &Manifest {
-        &self.manifest
-    }
-
-    fn halo(&self, _: &Params) -> usize {
-        match &self.adapter {
-            Adapter::Pixel(_) => 0,
-            Adapter::Detection(d) => d.overlap,
-        }
-    }
-
-    fn infer(&self, inputs: &[&Spec], params: &Params) -> Result<Spec, Error> {
-        for (j, spec) in inputs.iter().enumerate() {
-            if spec.kind == Kind::Temporal {
-                return Err(err(
-                    Code::InvalidParam,
-                    &format!("/inputs/{j}"),
-                    "the model reads one time at a time, this input is a series".to_string(),
-                    "pick a time first with `core/aggregate@1` or `per_time`",
-                ));
-            }
-            match &self.adapter {
-                Adapter::Pixel(columns) => self.check_pixel_input(columns, j, spec)?,
-                Adapter::Detection(d) => self.check_image_input(d, j, spec)?,
-            }
-        }
-        if matches!(self.adapter, Adapter::Detection(_)) {
-            self.min_score(params)?;
-        }
-        let shared = unify_inputs(inputs)?;
-        self.check_resolution(shared.resolution.as_deref())?;
-        Ok(Spec {
-            variable: Some(self.out_alias.clone()),
-            units: self.out_units.clone(),
-            kind: Kind::Pointwise,
-            freq: shared.freq,
-            crs: shared.crs,
-            resolution: shared.resolution,
-            bbox: shared.bbox,
-            points: shared.points,
-        })
-    }
-
-    fn compute(
-        &self,
-        inputs: &[&[f64]],
-        params: &Params,
-        window: Window,
-    ) -> Result<Vec<f64>, PluginError> {
-        match &self.adapter {
-            Adapter::Pixel(_) => self.compute_pixels(inputs, window),
-            Adapter::Detection(d) => {
-                let min_score = self
-                    .min_score(params)
-                    .map_err(|e| PluginError::new(e.detail, e.fix.join("; ")))?;
-                self.compute_detections(d, inputs, window, min_score)
-            }
-        }
+        CardModel::new(card, catalog, Box::new(runtime))
     }
 }

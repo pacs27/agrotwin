@@ -84,13 +84,21 @@ class Twin:
         """Any op by its id, core or plugin: `tw.op("agrotwin/aemet@1", station="5402", ...)`."""
         return self._new(op, inputs, name, **params)
 
-    def model(self, card, weights: str | Path | None = None):
-        """An ONNX model as a function of layers: `om = tw.model("card.yaml", "w.onnx")(ndvi, et0, sm)`.
+    def model(self, card, weights: str | Path | None = None, predict: Callable | None = None):
+        """A model as a function of layers: `om = tw.model("card.yaml", "w.onnx")(ndvi, et0, sm)`.
 
         `card` is a `twin-model.yaml` path or its text, with `weights` its ONNX file; a `Model`
         `agrotwin.train` returned; or, with no `weights`, a shared model:
-        `tw.model("hf://owner/repo@<commit>")`, fetched from `self.store`. The function's `.ref` is then the pinned reference (`hf://...@<sha>`) that
-        was used. The engine checks the layers against the card (variables, order, units,
+        `tw.model("hf://owner/repo@<commit>")`, fetched from `self.store`; the function's `.ref`
+        is then the pinned reference (`hf://...@<sha>`) that was used.
+
+        A model that is not ONNX (PyTorch, scikit-learn, JAX...) runs from Python:
+        `tw.model(card, predict=fn)`, where `fn` takes a `numpy.float32` array shaped as the
+        card's input and returns an array shaped as its output (a torch module:
+        `lambda x: net(torch.from_numpy(x)).detach().numpy()`). The engine's adapters still do
+        the tiling, scaling and merging.
+
+        Either way the engine checks the layers against the card (variables, order, units,
         resolution) when the call builds the graph.
         """
         ref = None
@@ -98,16 +106,18 @@ class Twin:
             with tempfile.TemporaryDirectory() as tmp:
                 saved, weights = card.save(tmp)
                 return self.model(saved.read_text(), weights)
+        if predict is not None:
+            op = self.plugins.register_model(_card_text(card), predict=predict)
+            return self._model_fn(op, None)
         if weights is None:
             from . import hub
 
             store = self.store if self.store is not None else hub.HubStore()
             card, weights, ref = hub.fetch(str(card), store)
-        text = card.read_text() if isinstance(card, Path) else str(card)
-        if "\n" not in text and Path(text).is_file():
-            text = Path(text).read_text()
-        op = self.plugins.register_model(text, str(weights))
+        op = self.plugins.register_model(_card_text(card), str(weights))
+        return self._model_fn(op, ref)
 
+    def _model_fn(self, op: str, ref: str | None):
         def call(*layers: Layer, name: str | None = None) -> Layer:
             return self.op(op, *layers, name=name)
 
@@ -217,6 +227,14 @@ class Twin:
         bound = {k: _raster(v) for k, v in (inputs or {}).items()}
         want = [layer.id for layer in layers] or None
         return _native.run(graph, bound, want, self.plugins, tile)
+
+
+def _card_text(card) -> str:
+    """A card given as a path or as its text."""
+    text = card.read_text() if isinstance(card, Path) else str(card)
+    if "\n" not in text and Path(text).is_file():
+        text = Path(text).read_text()
+    return text
 
 
 def _raster(value) -> tuple[int, int, list[float]]:
