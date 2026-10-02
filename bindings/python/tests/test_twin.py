@@ -97,6 +97,31 @@ def test_layers_on_different_grids_meet_through_regrid():
     assert plants.spec["bbox"] == [0, 0, 40, 20] and plants.spec["kind"] == "regrid"
 
 
+def test_a_layer_in_another_crs_meets_the_grid_through_reproject():
+    tw = Twin()
+    utm = tw.input(
+        "utm", "mm", crs=25830, resolution="10m", bbox=[500000, 4200000, 500040, 4200020]
+    )
+    wgs = tw.input(
+        "wgs", "mm", crs=32630, resolution="20m", bbox=[500000, 4200000, 500040, 4200020]
+    )
+    with pytest.raises(agrotwin.AgrotwinError) as e:
+        utm + wgs
+    assert e.value.code == "Misaligned" and "core/reproject@1" in e.value.fix[0]
+    # ETRS89 and WGS 84 are within a millimetre here: the 20 m pixels take four 10 m ones each.
+    total = utm.reproject(like=wgs, method="sum") + wgs
+    assert total.spec["crs"] == "EPSG:32630"
+    w, h, data = total.load({"utm": [[1, 2, 3, 4], [5, 6, 7, 8]], "wgs": [[10, 20]]})
+    assert (w, h) == (2, 1) and data == pytest.approx([24, 42], abs=1e-4)
+    lonlat = utm.reproject(
+        crs="epsg:4326",
+        resolution="0.0001deg",
+        bbox=[-3.0, 37.9476, -2.9996, 37.9478],
+        method="nearest",
+    )
+    assert lonlat.spec["bbox"] == [-3.0, 37.9476, -2.9996, 37.9478]
+
+
 def test_stations_from_a_geojson_land_on_the_grid(tmp_path):
     stations = tmp_path / "stations.geojson"
     stations.write_text(

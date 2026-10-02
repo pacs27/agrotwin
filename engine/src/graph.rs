@@ -36,8 +36,8 @@ pub enum Kind {
     /// Changes the time axis (`core/aggregate@1` with `dim: time`, `core/resample@1`): reads
     /// steps of a different period than it writes, so it runs over whole series.
     Temporal,
-    /// Changes the grid or the domain (`core/regrid@1`, `core/on@1`): reads pixels of another grid,
-    /// or points, than it writes.
+    /// Changes the grid or the domain (`core/regrid@1`, `core/reproject@1`, `core/on@1`): reads
+    /// pixels of another grid, or points, than it writes.
     Regrid,
 }
 
@@ -179,6 +179,7 @@ const OPS: &[(&str, Arity)] = &[
     ("core/resample@1", Arity::Exactly(1)),
     ("core/regrid@1", Arity::OneOrTwo),
     ("core/on@1", Arity::OneOrTwo),
+    ("core/reproject@1", Arity::OneOrTwo),
 ];
 
 /// An open graph being built node by node.
@@ -302,6 +303,7 @@ impl Session {
             "core/resample@1" => self.infer_resample(node, inputs[0])?,
             "core/regrid@1" => self.infer_regrid(node, &inputs)?,
             "core/on@1" => self.infer_on(node, &inputs)?,
+            "core/reproject@1" => self.infer_reproject(node, &inputs)?,
             "core/add@1" => infer_add(node, &inputs)?,
             "core/mul@1" => infer_mul(node, &inputs)?,
             _ => infer_convert(node, inputs[0])?,
@@ -596,7 +598,14 @@ pub fn normalize_node(
                 set(&mut out, "resolution", resolution_canonical(&t)?);
             }
         }
-        "core/regrid@1" => {
+        "core/regrid@1" | "core/reproject@1" => {
+            if let Some(Value::Number(n)) = out.params.get("crs") {
+                let code = n.to_string();
+                out.params.insert("crs".to_string(), Value::String(code));
+            }
+            if let Some(t) = text(&out, "crs") {
+                set(&mut out, "crs", crs_canonical(&t)?);
+            }
             if let Some(t) = text(&out, "resolution") {
                 set(&mut out, "resolution", resolution_canonical(&t)?);
             }
@@ -642,7 +651,7 @@ pub fn normalize_node(
     }
     if matches!(
         node.op.as_str(),
-        "core/const@1" | "core/input@1" | "core/regrid@1" | "core/on@1"
+        "core/const@1" | "core/input@1" | "core/regrid@1" | "core/on@1" | "core/reproject@1"
     ) {
         if let Some(value) = out.params.get("bbox") {
             let bbox = grid::bbox_canonical(value).map_err(|why| {
@@ -779,6 +788,8 @@ pub(crate) fn unify_inputs(inputs: &[&Spec]) -> Result<Shared, Error> {
     let misaligned = |j: usize, what: &str, x: &str, y: &str| {
         let fix = if what == "frequency" {
             format!("bring all inputs to the same {what} first (core/resample@1 or core/aggregate@1 with `dim: time`)")
+        } else if what == "crs" {
+            format!("move input {j} to the CRS and grid of the others with a core/reproject@1 node (inputs `[layer, template]`)")
         } else {
             format!("put input {j} on the grid of the others with a core/regrid@1 node (inputs `[layer, template]`)")
         };
@@ -1269,7 +1280,7 @@ impl Session {
                 Code::Misaligned,
                 "/inputs/1",
                 format!("the layer is in `{crs}` and the template in `{to_crs}`; regrid does not reproject"),
-                format!("reproject one of them with GDAL first (`gdalwarp -t_srs {crs}`), or use a template in `{crs}`"),
+                "use core/reproject@1 (inputs `[layer, template]`), which changes the CRS and the grid at once",
             ));
         }
         check_grid(Some(&crs), Some(&res), Some(&bbox), at)?;
@@ -1316,7 +1327,11 @@ pub(crate) fn regrid_method(
             )
         });
     }
-    let size = |r: &str| grid::resolution_parts(r).map_or(0.0, |(n, _)| n);
+    // Sizes compared in metres, a degree taken as the 111 km of a degree of latitude, so a
+    // reprojection from degrees to metres knows which way it goes.
+    let size = |r: &str| {
+        grid::resolution_parts(r).map_or(0.0, |(n, u)| if u == "deg" { n * 111_320.0 } else { n })
+    };
     let coarser = size(to) > size(src.resolution.as_deref().unwrap_or_default());
     let known = src
         .variable
@@ -1400,7 +1415,7 @@ impl Session {
                 Code::Misaligned,
                 "/inputs/1",
                 format!("the points are in `{crs}` and the grid in `{to_crs}`"),
-                format!("give the points in `{to_crs}` (transform them with GDAL/PROJ, e.g. `ogr2ogr -t_srs {to_crs}`)"),
+                format!("put the points on a grid of `{crs}` with core/on@1 and move that to `{to_crs}` with core/reproject@1, or give the points in `{to_crs}` (`ogr2ogr -t_srs {to_crs}`)"),
             ));
         }
         check_grid(Some(crs), Some(&res), Some(&bbox), at)?;
@@ -1411,6 +1426,100 @@ impl Session {
             kind: Kind::Regrid,
             freq: src.freq.clone(),
             crs: Some(crs.clone()),
+            resolution: Some(res),
+            bbox: Some(bbox),
+            points: None,
+        })
+    }
+}
+
+impl Session {
+    /// `core/reproject@1`: the same layer on a grid of another CRS, a template's (`[layer,
+    /// template]`) or the one `crs`, `resolution` and `bbox` give (all three: the new grid is
+    /// known before anything is read, without asking PROJ). Pixels are filled by GDAL's warper
+    /// with the methods and catalog defaults of `core/regrid@1`.
+    fn infer_reproject(&self, node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
+        check_params(node, &["crs", "resolution", "bbox", "method"])?;
+        let src = inputs[0];
+        if src.kind == Kind::Reduce {
+            return Err(error(
+                Code::InvalidParam,
+                "/inputs/0",
+                "an aggregate result has no grid to reproject",
+                "reproject before aggregating",
+            ));
+        }
+        if src.points.is_some() {
+            return Err(error(
+                Code::Misaligned,
+                "/inputs/0",
+                "core/reproject@1 moves pixels and this layer is points",
+                "put the points on a grid of their CRS with core/on@1 first, or give them in the new CRS (`ogr2ogr -t_srs`)",
+            ));
+        }
+        let (Some(from_crs), Some(_), Some(_)) = (&src.crs, &src.resolution, src.bbox) else {
+            return Err(error(
+                Code::Misaligned,
+                "/inputs/0",
+                "the engine does not know where this layer's pixels are",
+                "give its source `crs`, `resolution` and `bbox` (a file read with `read_file` has them)",
+            ));
+        };
+        let (crs, res, bbox, at) = if let Some(template) = inputs.get(1) {
+            if let Some(key) = ["crs", "resolution", "bbox"]
+                .into_iter()
+                .find(|k| node.params.contains_key(*k))
+            {
+                return Err(error(
+                    Code::InvalidParam,
+                    &format!("/params/{key}"),
+                    "the template layer (second input) already sets the grid",
+                    format!("drop `{key}`, or drop the template"),
+                ));
+            }
+            let (Some(c), Some(r), Some(b)) = (&template.crs, &template.resolution, template.bbox)
+            else {
+                return Err(error(
+                    Code::Misaligned,
+                    "/inputs/1",
+                    "the template is not a grid the engine can place",
+                    "use a template with `crs`, `resolution` and `bbox` (a file read with `read_file` has them)",
+                ));
+            };
+            (c.clone(), r.clone(), b, "/inputs/1")
+        } else {
+            let crs = optional_str(node, "crs")?.map(str::to_string);
+            let res = optional_str(node, "resolution")?.map(str::to_string);
+            let bbox = node
+                .params
+                .get("bbox")
+                .map(|v| grid::bbox_canonical(v).expect("normalized by `add`"));
+            let (Some(crs), Some(res), Some(bbox)) = (crs, res, bbox) else {
+                return Err(error(
+                    Code::InvalidParam,
+                    "/params",
+                    "`core/reproject@1` needs the grid to go to",
+                    "set `crs`, `resolution` and `bbox` (in the new CRS), or pass a template layer as second input",
+                ));
+            };
+            (crs, res, bbox, "/params")
+        };
+        if crs == *from_crs {
+            return Err(error(
+                Code::InvalidParam,
+                if at == "/params" { "/params/crs" } else { at },
+                format!("the layer is already in `{crs}`"),
+                "to change only the pixel size or the extent use core/regrid@1",
+            ));
+        }
+        check_grid(Some(&crs), Some(&res), Some(&bbox), at)?;
+        regrid_method(&self.catalog, node, src, &res)?;
+        Ok(Spec {
+            variable: src.variable.clone(),
+            units: src.units.clone(),
+            kind: Kind::Regrid,
+            freq: src.freq.clone(),
+            crs: Some(crs),
             resolution: Some(res),
             bbox: Some(bbox),
             points: None,
@@ -2155,6 +2264,10 @@ mod tests {
         for (op, params) in [
             ("core/focal_mean@1", serde_json::json!({})),
             ("core/regrid@1", serde_json::json!({"resolution": "20m"})),
+            (
+                "core/reproject@1",
+                serde_json::json!({"crs": 4326, "resolution": "0.001deg", "bbox": [0, 0, 1, 1]}),
+            ),
         ] {
             let got = refused(&mut s, op, &["g"], params);
             assert_eq!(
@@ -2181,5 +2294,65 @@ mod tests {
             (e.code, e.r#where.as_str()),
             (Code::InvalidParam, "/params")
         );
+    }
+
+    #[test]
+    fn a_reprojection_needs_a_whole_grid_in_another_crs() {
+        let mut s = Session::builtin();
+        let utm = serde_json::json!({"units": "mm", "crs": 25830, "resolution": "10m", "bbox": [500000, 4200000, 500040, 4200020]});
+        s.add(&node("a", "core/input@1", &[], utm)).unwrap();
+        let lonlat = serde_json::json!({"units": "mm", "crs": 4326, "resolution": "0.0001deg", "bbox": [-3.0, 37.9476, -2.9996, 37.9478]});
+        s.add(&node("t", "core/input@1", &[], lonlat)).unwrap();
+        let where_ = |s: &mut Session, inputs: &[&str], params: Value| {
+            let e = s
+                .add(&node("x", "core/reproject@1", inputs, params))
+                .unwrap_err();
+            (e.code, e.r#where)
+        };
+        // Half a grid is not one: the new box is not known without all three.
+        assert_eq!(
+            where_(
+                &mut s,
+                &["a"],
+                serde_json::json!({"crs": 4326, "resolution": "0.0001deg"})
+            ),
+            (Code::InvalidParam, "/params".to_string())
+        );
+        // A pixel size in metres is not one in degrees.
+        let metres = serde_json::json!({"crs": 4326, "resolution": "10m", "bbox": [-3.0, 37.9476, -2.9996, 37.9478], "method": "mean"});
+        assert_eq!(
+            where_(&mut s, &["a"], metres),
+            (Code::InvalidParam, "/params/resolution".to_string())
+        );
+        // The template sets the grid; a param besides it is one too many.
+        assert_eq!(
+            where_(&mut s, &["a", "t"], serde_json::json!({"crs": 4326})),
+            (Code::InvalidParam, "/params/crs".to_string())
+        );
+        // Without `method` and without a catalog variable there is no way to tell how.
+        assert_eq!(
+            where_(&mut s, &["a", "t"], serde_json::json!({})),
+            (Code::InvalidParam, "/params/method".to_string())
+        );
+        let added = s
+            .add(&node(
+                "ok",
+                "core/reproject@1",
+                &["a", "t"],
+                serde_json::json!({"method": "bilinear"}),
+            ))
+            .unwrap();
+        assert_eq!(added.spec.crs.as_deref(), Some("EPSG:4326"));
+        assert_eq!(added.spec.kind, Kind::Regrid);
+        // A regrid across CRSs points here.
+        let e = s
+            .add(&node(
+                "r",
+                "core/regrid@1",
+                &["a", "t"],
+                serde_json::json!({"method": "mean"}),
+            ))
+            .unwrap_err();
+        assert!(e.fix[0].contains("core/reproject@1"), "{:?}", e.fix);
     }
 }

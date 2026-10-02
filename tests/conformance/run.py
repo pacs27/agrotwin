@@ -116,9 +116,10 @@ def add_mismatch(want: dict, got: dict) -> str | None:
 
 def rust_run(graph_file: Path, inputs: dict, tile: int) -> dict:
     """Run a graph through the engine's `twin-run` binary with `inputs` bound and tiles of `tile`."""
-    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-engine", "--bin", "twin-run"]
+    # `core/reproject@1` runs on GDAL.
+    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-engine", "--features", "gdal"]
     done = subprocess.run(
-        [*cmd, "--", str(graph_file), "--tile", str(tile)],
+        [*cmd, "--bin", "twin-run", "--", str(graph_file), "--tile", str(tile)],
         input=json.dumps(inputs),
         capture_output=True,
         text=True,

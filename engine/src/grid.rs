@@ -3,7 +3,7 @@
 //! A grid is a CRS, a north-up bounding box `[xmin, ymin, xmax, ymax]` in the units of that CRS and
 //! a square pixel size (`resolution`). Two layers on the same grid line up pixel by pixel; anything
 //! else goes through `core/regrid@1`, which changes the pixel size or the extent inside one CRS.
-//! Changing the CRS is reprojection, which belongs to GDAL (invariant 6) and is not done here.
+//! Changing the CRS is reprojection, which belongs to GDAL (invariant 6): see `reproject.rs`.
 
 use serde_json::Value;
 

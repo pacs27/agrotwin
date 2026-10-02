@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: a, op: core/input@1, params: { units: m, crs: 32630, resolution: 10m, bbox: [0, 0, 40, 20] } }
+  # same CRS: that is a regrid, not a reprojection
+  - { id: r, op: core/reproject@1, inputs: [a], params: { crs: 32630, resolution: 20m, bbox: [0, 0, 40, 20], method: mean } }

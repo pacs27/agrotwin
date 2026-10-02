@@ -1,0 +1,9 @@
+ir: agrotwin/1
+nodes:
+  - { id: ndvi, op: core/input@1, params: { units: "1", variable: ndvi, crs: 25830, resolution: 10m, bbox: [500000, 4200000, 500040, 4200020] } }
+  - { id: map, op: core/input@1, params: { units: mm, crs: 4326, resolution: 0.0001deg, bbox: [-3.0, 37.9476, -2.9996, 37.9478] } }
+  # to a template: its CRS and grid; the catalog says how (10 m pixels to slightly larger ones: mean)
+  - { id: on_map, op: core/reproject@1, inputs: [ndvi, map] }
+  # or written out: CRS, pixel size and box in the new CRS, all three
+  - { id: utm, op: core/reproject@1, inputs: [ndvi], params: { crs: "epsg:32630", resolution: "20 metres", bbox: "500000 4200000 500040 4200020", method: " Mean" } }
+  - { id: wet, op: core/expr@1, inputs: [on_map, map], params: { expr: "map * on_map" } }

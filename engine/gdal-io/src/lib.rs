@@ -297,58 +297,225 @@ pub fn is_cog(path: impl AsRef<Path>) -> Result<bool, Error> {
 /// Reprojects `points` (x, y in the CRS `from`, WKT or `EPSG:n`) to WGS 84 as `[lon, lat]`, in
 /// place. The maths is PROJ's, through GDAL.
 pub fn to_wgs84(from: &str, points: &mut [[f64; 2]]) -> Result<(), Error> {
-    init();
-    let bad = |detail: String| Error {
+    transform(from, "EPSG:4326", points)
+}
+
+/// Spatial reference handles, destroyed when dropped.
+struct Srs(sys::OGRSpatialReferenceH);
+
+impl Drop for Srs {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from OSRNewSpatialReference and is destroyed once, here.
+        unsafe { sys::OSRDestroySpatialReference(self.0) };
+    }
+}
+
+fn bad_crs(detail: String) -> Error {
+    Error {
         detail,
         fix: "give the raster a CRS GDAL understands, e.g. `EPSG:32630`".to_string(),
-    };
-    let from_c = CString::new(from).map_err(|_| bad("the CRS contains a NUL byte".to_string()))?;
-    // SAFETY: handles are created, used and destroyed in this block; coordinate arrays have
-    // `points.len()` entries each.
+    }
+}
+
+/// The CRS `text` (WKT or `EPSG:n`) as GDAL reads it, x before y (longitude first in degrees).
+fn srs(text: &str) -> Result<Srs, Error> {
+    init();
+    let c = CString::new(text).map_err(|_| bad_crs("the CRS contains a NUL byte".to_string()))?;
+    // SAFETY: `c` is valid for the call; the handle is owned by the guard from here on.
     unsafe {
-        let source = sys::OSRNewSpatialReference(ptr::null());
-        let target = sys::OSRNewSpatialReference(ptr::null());
-        let free = |a, b, t: sys::OGRCoordinateTransformationH| {
-            if !t.is_null() {
-                sys::OCTDestroyCoordinateTransformation(t);
-            }
-            sys::OSRDestroySpatialReference(a);
-            sys::OSRDestroySpatialReference(b);
-        };
-        let ok = sys::OSRSetFromUserInput(source, from_c.as_ptr()) == sys::OGRErr::OGRERR_NONE
-            && sys::OSRSetFromUserInput(target, c"EPSG:4326".as_ptr()) == sys::OGRErr::OGRERR_NONE;
-        if !ok {
-            free(source, target, ptr::null_mut());
-            return Err(bad(format!("GDAL cannot read the CRS `{from}`")));
+        let s = Srs(sys::OSRNewSpatialReference(ptr::null()));
+        if sys::OSRSetFromUserInput(s.0, c.as_ptr()) != sys::OGRErr::OGRERR_NONE {
+            return Err(bad_crs(format!("GDAL cannot read the CRS `{text}`")));
         }
-        for srs in [source, target] {
-            sys::OSRSetAxisMappingStrategy(
-                srs,
-                sys::OSRAxisMappingStrategy::OAMS_TRADITIONAL_GIS_ORDER,
-            );
+        sys::OSRSetAxisMappingStrategy(
+            s.0,
+            sys::OSRAxisMappingStrategy::OAMS_TRADITIONAL_GIS_ORDER,
+        );
+        Ok(s)
+    }
+}
+
+/// The CRS `text` as WKT.
+fn wkt(text: &str) -> Result<CString, Error> {
+    let s = srs(text)?;
+    let mut out: *mut std::os::raw::c_char = ptr::null_mut();
+    // SAFETY: `s.0` is live; GDAL allocates `out`, which is copied and freed with CPLFree.
+    unsafe {
+        if sys::OSRExportToWkt(s.0, &mut out) != sys::OGRErr::OGRERR_NONE || out.is_null() {
+            return Err(bad_crs(format!(
+                "GDAL cannot write the CRS `{text}` as WKT"
+            )));
         }
-        let transform = sys::OCTNewCoordinateTransformation(source, target);
-        if transform.is_null() {
-            free(source, target, transform);
-            return Err(bad(format!("no transformation from `{from}` to WGS 84")));
+        let copy = CStr::from_ptr(out).to_owned();
+        sys::VSIFree(out.cast());
+        Ok(copy)
+    }
+}
+
+/// Reprojects `points` (x, y) from the CRS `from` to the CRS `to` (WKT or `EPSG:n`), in place. A
+/// point PROJ cannot carry over (outside the area of use of a projection) becomes `[NaN, NaN]`.
+pub fn transform(from: &str, to: &str, points: &mut [[f64; 2]]) -> Result<(), Error> {
+    let (source, target) = (srs(from)?, srs(to)?);
+    // SAFETY: the transformation is created, used and destroyed in this block; the coordinate
+    // and success arrays have `points.len()` entries each.
+    unsafe {
+        let t = sys::OCTNewCoordinateTransformation(source.0, target.0);
+        if t.is_null() {
+            return Err(bad_crs(format!(
+                "no transformation from `{from}` to `{to}`"
+            )));
         }
         let mut xs: Vec<f64> = points.iter().map(|p| p[0]).collect();
         let mut ys: Vec<f64> = points.iter().map(|p| p[1]).collect();
-        let done = sys::OCTTransform(
-            transform,
+        let mut ok: Vec<c_int> = vec![0; points.len()];
+        sys::OCTTransformEx(
+            t,
             points.len() as c_int,
             xs.as_mut_ptr(),
             ys.as_mut_ptr(),
             ptr::null_mut(),
+            ok.as_mut_ptr(),
         );
-        free(source, target, transform);
-        if done == 0 {
-            return Err(bad(format!("could not reproject from `{from}` to WGS 84")));
+        sys::OCTDestroyCoordinateTransformation(t);
+        if !points.is_empty() && ok.iter().all(|&k| k == 0) {
+            return Err(bad_crs(format!(
+                "could not reproject from `{from}` to `{to}`"
+            )));
         }
-        for (p, (x, y)) in points.iter_mut().zip(xs.into_iter().zip(ys)) {
-            *p = [x, y];
+        for ((p, (x, y)), k) in points.iter_mut().zip(xs.into_iter().zip(ys)).zip(ok) {
+            *p = if k != 0 { [x, y] } else { [f64::NAN; 2] };
         }
     }
+    Ok(())
+}
+
+/// How [`warp`] fills a new pixel: GDAL's resampling algorithms of the same names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resample {
+    Nearest,
+    Bilinear,
+    /// Mean of the old pixels under the new one, weighted by how much of each it covers.
+    Average,
+    /// Sum of the old pixels under the new one, weighted the same way (keeps totals).
+    Sum,
+    Min,
+    Max,
+}
+
+/// A single-band Float64 dataset in memory, filled with `data` and placed by `image`.
+fn mem_dataset(image: &Image, data: &mut [f64]) -> Result<Dataset, Error> {
+    init();
+    let projection = wkt(&image.projection_wkt)?;
+    // SAFETY: the driver name is a static literal; the dataset is closed by its guard; `data`
+    // holds width*height f64 for the window and type requested.
+    unsafe {
+        sys::CPLErrorReset();
+        let driver = sys::GDALGetDriverByName(c"MEM".as_ptr());
+        let handle = sys::GDALCreate(
+            driver,
+            c"".as_ptr(),
+            image.width as c_int,
+            image.height as c_int,
+            1,
+            sys::GDALDataType::GDT_Float64,
+            ptr::null_mut(),
+        );
+        if handle.is_null() {
+            return Err(fail("cannot create", Path::new("an in-memory raster")));
+        }
+        let ds = Dataset(handle);
+        sys::GDALSetGeoTransform(ds.0, image.geo_transform.as_ptr().cast_mut());
+        sys::GDALSetProjection(ds.0, projection.as_ptr());
+        let band = sys::GDALGetRasterBand(ds.0, 1);
+        sys::GDALSetRasterNoDataValue(band, f64::NAN);
+        let status = sys::GDALRasterIO(
+            band,
+            sys::GDALRWFlag::GF_Write,
+            0,
+            0,
+            image.width as c_int,
+            image.height as c_int,
+            data.as_mut_ptr().cast(),
+            image.width as c_int,
+            image.height as c_int,
+            sys::GDALDataType::GDT_Float64,
+            0,
+            0,
+        );
+        if status != sys::CPLErr::CE_None {
+            return Err(fail("cannot fill", Path::new("an in-memory raster")));
+        }
+        Ok(ds)
+    }
+}
+
+/// Reprojects `src` onto the grid of `dst` (its size, geotransform and CRS; its `data` is
+/// replaced) with GDAL's warper. Pixels of `src` that are `NaN` are left out; a new pixel with
+/// nothing under it is `NaN`. Coordinates are transformed exactly (no approximation), so a part
+/// of a grid gives the same pixels as the whole.
+pub fn warp(src: &Image, dst: &mut Image, method: Resample) -> Result<(), Error> {
+    if src.data.len() != src.width * src.height || src.width == 0 || src.height == 0 {
+        return Err(Error {
+            detail: format!(
+                "{}x{} image with {} values cannot be warped",
+                src.width,
+                src.height,
+                src.data.len()
+            ),
+            fix: "pass exactly width*height values".to_string(),
+        });
+    }
+    let mut src_data = src.data.clone();
+    let source = mem_dataset(src, &mut src_data)?;
+    let mut out = vec![f64::NAN; dst.width * dst.height];
+    let target = mem_dataset(dst, &mut out)?;
+    let alg = match method {
+        Resample::Nearest => sys::GDALResampleAlg::GRA_NearestNeighbour,
+        Resample::Bilinear => sys::GDALResampleAlg::GRA_Bilinear,
+        Resample::Average => sys::GDALResampleAlg::GRA_Average,
+        Resample::Sum => sys::GDALResampleAlg::GRA_Sum,
+        Resample::Min => sys::GDALResampleAlg::GRA_Min,
+        Resample::Max => sys::GDALResampleAlg::GRA_Max,
+    };
+    // SAFETY: both datasets are live for the call; null WKT means "the dataset's own CRS"; a
+    // zero error threshold asks for exact transforms. `out` holds width*height f64.
+    unsafe {
+        sys::CPLErrorReset();
+        let status = sys::GDALReprojectImage(
+            source.0,
+            ptr::null(),
+            target.0,
+            ptr::null(),
+            alg,
+            0.0,
+            0.0,
+            None,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        if status != sys::CPLErr::CE_None {
+            return Err(fail("cannot warp", Path::new("an in-memory raster")));
+        }
+        let band = sys::GDALGetRasterBand(target.0, 1);
+        let status = sys::GDALRasterIO(
+            band,
+            sys::GDALRWFlag::GF_Read,
+            0,
+            0,
+            dst.width as c_int,
+            dst.height as c_int,
+            out.as_mut_ptr().cast(),
+            dst.width as c_int,
+            dst.height as c_int,
+            sys::GDALDataType::GDT_Float64,
+            0,
+            0,
+        );
+        if status != sys::CPLErr::CE_None {
+            return Err(fail("cannot read back", Path::new("a warped raster")));
+        }
+    }
+    dst.data = out;
     Ok(())
 }
 
@@ -404,6 +571,76 @@ mod tests {
             "{p:?}"
         );
         assert!(to_wgs84("not a crs", &mut p).is_err());
+    }
+
+    #[test]
+    fn points_move_between_any_two_crss() {
+        // ETRS89 / UTM 30N and WGS 84 / UTM 30N differ by well under a metre.
+        let mut p = [[500_000.0, 4_200_000.0], [400_123.0, 4_300_456.0]];
+        let before = p;
+        transform("EPSG:25830", "EPSG:32630", &mut p).unwrap();
+        for (a, b) in p.iter().zip(before) {
+            assert!(
+                (a[0] - b[0]).abs() < 2.0 && (a[1] - b[1]).abs() < 2.0,
+                "{a:?}"
+            );
+        }
+        assert!(transform("EPSG:32630", "nope", &mut p).is_err());
+    }
+
+    #[test]
+    fn a_warp_to_the_same_grid_keeps_the_pixels() {
+        let src = image();
+        let mut dst = Image {
+            data: vec![],
+            ..image()
+        };
+        warp(&src, &mut dst, Resample::Nearest).unwrap();
+        assert_eq!(dst.data[..2], src.data[..2]);
+        assert!(dst.data[2].is_nan());
+        assert_eq!(dst.data[3..], src.data[3..]);
+    }
+
+    #[test]
+    fn a_warp_to_lon_lat_covers_the_same_ground() {
+        // 2x2 pixels of 1 km in UTM 30N around its central meridian, onto a coarse lon/lat grid
+        // that holds them whole: the sum is kept, the mean is the mean.
+        let src = Image {
+            width: 2,
+            height: 2,
+            data: vec![1.0, 2.0, 3.0, 4.0],
+            geo_transform: [499_000.0, 1000.0, 0.0, 4_201_000.0, 0.0, -1000.0],
+            projection_wkt: "EPSG:32630".to_string(),
+        };
+        let mut dst = Image {
+            width: 1,
+            height: 1,
+            data: vec![],
+            geo_transform: [-3.1, 0.2, 0.0, 38.05, 0.0, -0.2],
+            projection_wkt: "EPSG:4326".to_string(),
+        };
+        warp(&src, &mut dst, Resample::Sum).unwrap();
+        assert!((dst.data[0] - 10.0).abs() < 1e-6, "{:?}", dst.data);
+        // GDAL weights each old pixel by its share of the new one's footprint as it sees it, so
+        // a mean of different values is near, not at, 2.5; a constant field stays constant.
+        warp(&src, &mut dst, Resample::Average).unwrap();
+        assert!((dst.data[0] - 2.5).abs() < 0.1, "{:?}", dst.data);
+        let flat = Image {
+            data: vec![7.0; 4],
+            ..src.clone()
+        };
+        for method in [Resample::Average, Resample::Min, Resample::Max] {
+            warp(&flat, &mut dst, method).unwrap();
+            assert!(
+                (dst.data[0] - 7.0).abs() < 1e-9,
+                "{method:?}: {:?}",
+                dst.data
+            );
+        }
+        // Far from the data: nodata.
+        dst.geo_transform = [10.0, 0.2, 0.0, 50.0, 0.0, -0.2];
+        warp(&src, &mut dst, Resample::Nearest).unwrap();
+        assert!(dst.data[0].is_nan());
     }
 
     #[test]

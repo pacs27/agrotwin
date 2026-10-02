@@ -1,0 +1,10 @@
+ir: agrotwin/1
+nodes:
+  - { id: a, op: core/input@1, params: { units: mm, crs: 25830, resolution: 10m, bbox: [500000, 4200000, 500040, 4200020] } }
+  - { id: b, op: core/input@1, params: { units: mm, crs: 32630, resolution: 20m, bbox: [500000, 4200000, 500040, 4200020] } }
+  - { id: same, op: core/reproject@1, inputs: [a], params: { crs: 32630, resolution: 10m, bbox: [500000, 4200000, 500040, 4200020], method: nearest } }
+  - { id: sum_20, op: core/reproject@1, inputs: [a, b], params: { method: sum } }
+  - { id: mean_20, op: core/reproject@1, inputs: [a, b], params: { method: mean } }
+  - { id: diff, op: core/expr@1, inputs: [mean_20, b], params: { expr: "mean_20 - b" } }
+  # moved 20 m east: what falls outside the old grid is nodata
+  - { id: shifted, op: core/reproject@1, inputs: [a], params: { crs: 32630, resolution: 10m, bbox: [500020, 4200000, 500060, 4200020], method: nearest } }

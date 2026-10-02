@@ -1,11 +1,12 @@
 //! Local executor: runs a graph over rasters, one tile at a time.
 //!
-//! Every node has a grid: a bound input's raster, a `core/regrid@1` or `core/on@1` node's target,
-//! otherwise the one its inputs share (constants take the grid of whatever reads them). A points
-//! layer is a raster of `n` x 1, one value per point; `core/on@1` reads all of it for every tile. Each output's grid is
-//! cut into square tiles. For each tile the executor evaluates the graph over that window, widened
-//! by the `halo` of every neighborhood op on the way down and mapped through every regrid onto the
-//! pixels of the grid below, so a tile's result does not depend on where the cuts fall.
+//! Every node has a grid: a bound input's raster, a `core/regrid@1`, `core/reproject@1` or
+//! `core/on@1` node's target, otherwise the one its inputs share (constants take the grid of
+//! whatever reads them). A points layer is a raster of `n` x 1, one value per point; `core/on@1`
+//! reads all of it for every tile. Each output's grid is cut into square tiles. For each tile the
+//! executor evaluates the graph over that window, widened by the `halo` of every neighborhood op
+//! on the way down and mapped through every regrid and reprojection onto the pixels of the grid
+//! below, so a tile's result does not depend on where the cuts fall.
 //!
 //! Limits of this first executor: rasters live in memory (GDAL reads them whole, see
 //! `raster_io`), there is no fusion or caching between tiles, and nodata is `NaN`.
@@ -23,6 +24,7 @@ use crate::grid::{self, Grid, Method};
 use crate::ir::{Graph, Node};
 use crate::plugin::{Registry, Window};
 use crate::points::{Point, PointMethod};
+use crate::reproject::Reprojection;
 use crate::time::{Freq, FREQ_HELP};
 use crate::units::Unit;
 
@@ -210,6 +212,8 @@ struct Run<'a> {
     regrids: HashMap<usize, (Grid, Grid, Method)>,
     /// The points, the grid and the method of each `core/on@1` node, by node index.
     ons: HashMap<usize, (Vec<Point>, Grid, PointMethod)>,
+    /// The old and new grids, CRSs and method of each `core/reproject@1` node, by node index.
+    reprojections: HashMap<usize, Reprojection>,
     inputs: &'a HashMap<String, Raster>,
     /// The grid size of each node, `None` for those that take the size of their reader.
     shapes: Vec<Option<Shape>>,
@@ -272,8 +276,12 @@ pub fn execute(
     let catalog = crate::catalog::Catalog::builtin();
     let mut regrids = HashMap::new();
     let mut ons = HashMap::new();
+    let mut reprojections = HashMap::new();
     for (i, node) in graph.nodes.iter().enumerate() {
-        if node.op != "core/regrid@1" && node.op != "core/on@1" {
+        if !matches!(
+            node.op.as_str(),
+            "core/regrid@1" | "core/on@1" | "core/reproject@1"
+        ) {
             continue;
         }
         // `add_graph` accepted the node, so both domains exist and the method is known.
@@ -292,6 +300,30 @@ pub fn execute(
         }
         let to = dst.resolution.as_deref().unwrap_or_default();
         let method = graph::regrid_method(&catalog, node, src, to)?;
+        if node.op == "core/reproject@1" {
+            if !crate::reproject::AVAILABLE {
+                return Err(error(
+                    Code::BadInput,
+                    format!(
+                        "`{}` reprojects, and this engine was built without GDAL",
+                        node.id
+                    ),
+                    "build the engine with `--features gdal` (the Python wheel has it by default)",
+                ));
+            }
+            let crs = |s: &Spec| s.crs.clone().expect("checked by graph.add");
+            reprojections.insert(
+                i,
+                Reprojection {
+                    src: grid_of(src),
+                    src_crs: crs(src),
+                    dst: grid_of(dst),
+                    dst_crs: crs(dst),
+                    method,
+                },
+            );
+            continue;
+        }
         regrids.insert(i, (grid_of(src), grid_of(dst), method));
     }
 
@@ -339,6 +371,7 @@ pub fn execute(
         exprs,
         regrids,
         ons,
+        reprojections,
         inputs,
         shapes,
         fallback,
@@ -466,7 +499,7 @@ fn node_shapes(
                 }
                 Some((r.width, r.height))
             }
-            "core/regrid@1" | "core/on@1" => own_grid(spec),
+            "core/regrid@1" | "core/on@1" | "core/reproject@1" => own_grid(spec),
             op if node.inputs.is_empty() && plugins.get(op).is_some() => own_grid(spec),
             _ => {
                 let mut shared: Option<(Shape, &str)> = None;
@@ -1159,6 +1192,24 @@ impl Run<'_> {
                     }
                 }
             }
+            "core/reproject@1" => {
+                let r = &self.reprojections[&i];
+                let failed = |e: crate::reproject::Failure| {
+                    error(
+                        Code::BadInput,
+                        format!("reprojecting `{}` failed: {}", node.id, e.detail),
+                        e.fix,
+                    )
+                };
+                match r.source_window(region.into()).map_err(failed)? {
+                    None => vec![f64::NAN; w * h],
+                    Some(window) => {
+                        let input = self.index[node.inputs[0].as_str()];
+                        let values = self.eval(input, window.into(), cache)?;
+                        r.warp(&values, window, region.into()).map_err(failed)?
+                    }
+                }
+            }
             "core/on@1" => {
                 let (points, dst, method) = &self.ons[&i];
                 let all = Region {
@@ -1227,7 +1278,7 @@ impl Run<'_> {
             other => return Err(error(
                 Code::Invalid,
                 format!("the executor does not run `{other}`"),
-                "use core/const, input, add, mul, convert, focal_mean, expr, where, clip, regrid or on",
+                "use core/const, input, add, mul, convert, focal_mean, expr, where, clip, regrid, reproject or on",
             )),
         };
         let values = std::rc::Rc::new(values);

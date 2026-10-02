@@ -1,0 +1,6 @@
+ir: agrotwin/1
+nodes:
+  - { id: a, op: core/input@1, params: { units: mm, crs: 25830, resolution: 10m, bbox: [500000, 4200000, 500040, 4200020] } }
+  - { id: b, op: core/input@1, params: { units: mm, crs: 32630, resolution: 10m, bbox: [500000, 4200000, 500040, 4200020] } }
+  # different CRSs never meet in a pixel op; the fix names core/reproject@1
+  - { id: s, op: core/add@1, inputs: [a, b] }

@@ -1,0 +1,7 @@
+add: true
+specs:
+  on_map: {kind: regrid, variable: ndvi, units: "1", crs: "EPSG:4326", resolution: 0.0001deg, bbox: [-3.0, 37.9476, -2.9996, 37.9478]}
+  utm: {crs: "EPSG:32630", resolution: 20m, bbox: [500000, 4200000, 500040, 4200020]}
+  wet: {units: mm, crs: "EPSG:4326"}
+normalized:
+  utm: {crs: "EPSG:32630", resolution: 20m, bbox: "[500000, 4200000, 500040, 4200020]", method: mean}

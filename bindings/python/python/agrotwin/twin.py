@@ -359,6 +359,23 @@ class Layer:
         inputs = [self] if like is None else [self, like]
         return self.twin._new("core/regrid@1", inputs, **params)
 
+    def reproject(
+        self,
+        like: Layer | None = None,
+        crs=None,
+        resolution: str | None = None,
+        bbox=None,
+        method: str | None = None,
+    ) -> Layer:
+        """The same layer on a grid of another CRS: `like`'s, or the one `crs`, `resolution` and
+        `bbox` give (all three, in the new CRS). GDAL warps the pixels; `method` (nearest,
+        bilinear, mean, sum, min, max) defaults from the catalog.
+        """
+        given = (("crs", crs), ("resolution", resolution), ("bbox", bbox), ("method", method))
+        params = {k: v for k, v in given if v is not None}
+        inputs = [self] if like is None else [self, like]
+        return self.twin._new("core/reproject@1", inputs, **params)
+
     def on(
         self,
         like: Layer | None = None,
