@@ -542,6 +542,31 @@ fn model_card<'py>(py: Python<'py>, yaml: &str) -> PyResult<Bound<'py, PyAny>> {
     )
 }
 
+/// An `hf://` model reference read by the engine: `{ref, repo, revision, pinned}`, `ref` being
+/// the one canonical spelling (`hf://owner/repo@rev`). Anything else is an `AgrotwinError`.
+#[pyfunction]
+fn model_ref<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
+    let r = agrotwin_engine::hub::ModelRef::parse(text).map_err(|e| engine_error(py, &e))?;
+    from_json(
+        py,
+        &serde_json::json!({
+            "ref": r.canonical(),
+            "repo": r.repo,
+            "revision": r.revision,
+            "pinned": r.pinned(),
+        }),
+    )
+}
+
+/// The `README.md` a model repo is published with (HuggingFace front matter and tags from the
+/// card).
+#[pyfunction]
+fn model_readme(py: Python<'_>, yaml: &str) -> PyResult<String> {
+    let card = model::ModelCard::parse(yaml, &catalog::Catalog::builtin())
+        .map_err(|e| engine_error(py, &e))?;
+    Ok(agrotwin_engine::hub::readme(&card))
+}
+
 /// Reads a GeoTIFF, a CSV grid or a GeoJSON of points (values from `property`) with the `file`
 /// connector: `{width, height, data, spec}`, NaN for nodata. The caller says the `units`; the spec
 /// is the one the engine would infer for the layer (a points layer lists its `points`).
@@ -621,6 +646,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(read_file, m)?)?;
     m.add_function(wrap_pyfunction!(model_card, m)?)?;
+    m.add_function(wrap_pyfunction!(model_ref, m)?)?;
+    m.add_function(wrap_pyfunction!(model_readme, m)?)?;
     m.add_function(wrap_pyfunction!(validate, m)?)?;
     m.add_function(wrap_pyfunction!(write, m)?)?;
     m.add_function(wrap_pyfunction!(normalized, m)?)?;

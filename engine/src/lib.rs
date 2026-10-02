@@ -6,6 +6,7 @@ pub mod exec;
 pub mod expr;
 pub mod graph;
 pub mod grid;
+pub mod hub;
 pub mod ir;
 pub mod model;
 #[cfg(feature = "onnx")]

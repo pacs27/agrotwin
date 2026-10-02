@@ -50,3 +50,10 @@ raster per period, labelled with the period's start. `core/resample@1` goes the 
 finer frequency and each source step becomes the steps of `to` inside its own period, filled by
 `method` (`linear`, `ffill`, `uniform`, `constant`; default from the catalog's `upsample.time`).
 Times in expectations use the one canonical form, `2026-03-02T06:00:00Z`; times in inputs may be any ISO 8601 spelling. An `add` expectation may also list `normalized: {node: {param: canonical}}`, the params the engine rewrote (a frequency written `12min` reads back as `PT12M`).
+
+### Models and references
+
+`models/` holds model card cases (see its README). `refs/cases.yaml` lists `hf://` model
+references: each accepted spelling with the canonical reference the engine returns and whether it
+is `pinned` (a full commit id), and each refused one with its error code. Both are run by the
+engine's tests (`engine/tests/model.rs`, `engine/tests/hub.rs`) and the Python binding's.

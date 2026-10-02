@@ -72,6 +72,17 @@ class Model:
         (out / "model.stac.json").write_text(json.dumps(stac, indent=2))
         return card, weights
 
+    def push(self, ref: str, store=None, message: str | None = None) -> str:
+        """Publishes the model to the repo `ref` names (`hf://owner/repo`, or `@branch`) with its
+        card, `model.stac.json` and a README whose tags come from the card. Returns the pinned
+        reference of the new commit, which `Twin.model` loads. `store` defaults to huggingface.co
+        (`agrotwin.hub.HubStore`, with the token from `hf auth login`)."""
+        from . import hub
+
+        return hub.push(
+            self.card, self.onnx, ref, store if store is not None else hub.HubStore(), message
+        )
+
 
 def train(
     name: str,

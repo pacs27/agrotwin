@@ -4,6 +4,7 @@
 alignment, validation, planning) lives in the engine and comes back as an `AgrotwinError`.
 """
 
+from . import hub
 from ._native import (
     AgrotwinError,
     PluginFailure,
@@ -11,6 +12,8 @@ from ._native import (
     add,
     explain,
     model_card,
+    model_readme,
+    model_ref,
     normalized,
     plan,
     read_file,
@@ -31,7 +34,10 @@ __all__ = [
     "Twin",
     "add",
     "explain",
+    "hub",
     "model_card",
+    "model_readme",
+    "model_ref",
     "normalized",
     "plan",
     "read_file",

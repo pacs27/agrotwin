@@ -8,12 +8,13 @@ source = { directory = "../../bindings/python" }
 
 [package.metadata]
 requires-dist = [
+    { name = "huggingface-hub", marker = "extra == 'hub'", specifier = ">=0.24" },
     { name = "numpy", marker = "extra == 'train'", specifier = ">=1.26" },
     { name = "onnx", marker = "extra == 'train'", specifier = ">=1.16" },
     { name = "scikit-learn", marker = "extra == 'train'", specifier = ">=1.5" },
     { name = "skl2onnx", marker = "extra == 'train'", specifier = ">=1.17" },
 ]
-provides-extras = ["train"]
+provides-extras = ["hub", "train"]
 
 [package.metadata.requires-dev]
 dev = [

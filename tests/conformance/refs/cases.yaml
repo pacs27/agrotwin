@@ -1,0 +1,19 @@
+# Model references (`hf://`): how each spelling is read. `out` is the canonical reference the
+# engine returns and `pinned` whether it names a full commit; `error` is the code of a refused one
+# (its `fix` must be present, its wording is not compared). Run by `engine/tests/hub.rs` and
+# `bindings/python/tests/test_hub.py`.
+- {in: "hf://paco/om-grove", out: "hf://paco/om-grove", pinned: false}
+- {in: " HF://paco/om-grove/ ", out: "hf://paco/om-grove", pinned: false}
+- {in: "hf://paco/om-grove@3F9A2C1", out: "hf://paco/om-grove@3f9a2c1", pinned: false}
+- in: "hf://paco/om-grove@3F9A2C1D0E3F9A2C1D0E3F9A2C1D0E3F9A2C1D0E"
+  out: "hf://paco/om-grove@3f9a2c1d0e3f9a2c1d0e3f9a2c1d0e3f9a2c1d0e"
+  pinned: true
+- {in: "hf://paco/om-grove@v1.2", out: "hf://paco/om-grove@v1.2", pinned: false}
+- {in: "https://huggingface.co/paco/om-grove", out: "hf://paco/om-grove", pinned: false}
+- {in: "huggingface.co/paco/om-grove/tree/v1", out: "hf://paco/om-grove@v1", pinned: false}
+- {in: "paco/om-grove", error: InvalidParam}
+- {in: "hf://om-grove", error: InvalidParam}
+- {in: "hf://paco/om-grove/model.onnx", error: InvalidParam}
+- {in: "hf://paco/om--grove", error: InvalidParam}
+- {in: "hf://paco/om-grove@", error: InvalidParam}
+- {in: "https://huggingface.co/paco/om-grove@v1", error: InvalidParam}

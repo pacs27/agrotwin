@@ -26,9 +26,18 @@ def _literal(x: float) -> str:
 class Twin:
     """A graph under construction, the plugins it can call, and the context it runs in."""
 
-    def __init__(self, area=None, period=None, crop=None, plugins: _native.Plugins | None = None):
+    def __init__(
+        self,
+        area=None,
+        period=None,
+        crop=None,
+        plugins: _native.Plugins | None = None,
+        store=None,
+    ):
         self.context = {k: v for k, v in (("area", area), ("period", period), ("crop", crop)) if v}
         self.plugins = plugins if plugins is not None else _native.Plugins()
+        # Where `hf://` models come from (`agrotwin.hub`); huggingface.co when `None`.
+        self.store = store
         self._nodes: dict[str, dict] = {}
         self._count = 0
 
@@ -74,17 +83,31 @@ class Twin:
         """Any op by its id, core or plugin: `tw.op("agrotwin/aemet@1", station="5402", ...)`."""
         return self._new(op, inputs, name, **params)
 
-    def model(self, card: str | Path, weights: str | Path):
+    def model(self, card: str | Path, weights: str | Path | None = None):
         """An ONNX model as a function of layers: `om = tw.model("card.yaml", "w.onnx")(ndvi, et0, sm)`.
 
-        `card` is a `twin-model.yaml` path or its text. The engine checks the layers against the
-        card (variables, order, units, resolution) when the call builds the graph.
+        `card` is a `twin-model.yaml` path or its text, with `weights` its ONNX file; or, with no
+        `weights`, a shared model: `tw.model("hf://owner/repo@<commit>")`, fetched from
+        `self.store`. The function's `.ref` is then the pinned reference (`hf://...@<sha>`) that
+        was used. The engine checks the layers against the card (variables, order, units,
+        resolution) when the call builds the graph.
         """
+        ref = None
+        if weights is None:
+            from . import hub
+
+            store = self.store if self.store is not None else hub.HubStore()
+            card, weights, ref = hub.fetch(str(card), store)
         text = card.read_text() if isinstance(card, Path) else str(card)
         if "\n" not in text and Path(text).is_file():
             text = Path(text).read_text()
         op = self.plugins.register_model(text, str(weights))
-        return lambda *layers, name=None: self.op(op, *layers, name=name)
+
+        def call(*layers: Layer, name: str | None = None) -> Layer:
+            return self.op(op, *layers, name=name)
+
+        call.op, call.ref = op, ref
+        return call
 
     def layerfn(
         self,
