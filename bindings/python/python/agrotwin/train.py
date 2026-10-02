@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -56,10 +57,36 @@ class Model:
     card: str
     onnx: bytes
     metrics: dict = field(default_factory=dict)
+    _ops: dict = field(default_factory=dict, repr=False, compare=False)
 
     def report(self) -> str:
         m = self.metrics
-        return f"R² = {m['r2']:.2f} · RMSE = {m['rmse']:.3g} · {m['cv']} CV, {m['folds']} folds"
+        text = f"R² = {m['r2']:.2f} · RMSE = {m['rmse']:.3g} · {m['cv']} CV, {m['folds']} folds"
+        if "uncertainty" in m:
+            u = m["uncertainty"]
+            text += f" · ±{u['mean']:.3g} holds {u['coverage']:.0%} of held-out errors"
+        return text
+
+    def _fn(self, twin):
+        """The model as an op of `twin`, registered once per twin."""
+        key = id(twin)
+        if key not in self._ops:
+            with tempfile.TemporaryDirectory() as tmp:
+                card, weights = self.save(tmp)
+                self._ops[key] = (twin, twin.model(card.read_text(), weights))
+        return self._ops[key][1]
+
+    def __call__(self, *layers, name: str | None = None):
+        """The prediction from layers, in the card's order: `tw.om = m(ndvi, sm)`."""
+        return self._fn(layers[0].twin)(*layers, name=name)
+
+    def uncertainty(self, *layers, name: str | None = None):
+        """How far the prediction may be off at each pixel (or point), in the target's units: the
+        half-width of an interval that held `metrics["uncertainty"]["coverage"]` of the errors
+        on held-out blocks. Larger where the features resemble places the model did badly on."""
+        if "uncertainty" not in self.metrics:
+            raise ValueError("this model was trained without it; pass `uncertainty=0.9` to train()")
+        return self._fn(layers[0].twin)(*layers, name=name, output="y_uncertainty")
 
     def save(self, directory: str | Path) -> tuple[Path, Path]:
         """Writes `twin-model.yaml`, `model.onnx` and `model.stac.json`; returns the first two."""
@@ -99,6 +126,7 @@ def train(
     res: str | None = None,
     license: str = "CC0-1.0",
     seed: int = 0,
+    uncertainty: float | None = 0.9,
 ) -> Model:
     """Fits `target ~ features`, all catalog aliases with one list of values each in `table`.
 
@@ -111,6 +139,11 @@ def train(
     `cv="spatial"` (the default) needs `xy`, the coordinates of each row, and holds out whole
     square blocks of `block` units (a tenth of the extent by default). `cv="random"` is there to
     compare against, and to show how optimistic it is.
+
+    With `uncertainty` (a share, 0.9 by default; `None` to skip), the model gets a second output,
+    `y_uncertainty`: a random forest fitted to the absolute held-out errors, scaled so that the
+    interval it gives held that share of them (cross-fitted on the same folds). `Model.uncertainty`
+    maps it.
     """
     dropped = None
     if hasattr(target, "twin"):  # a Layer
@@ -132,9 +165,9 @@ def train(
             raise ValueError('`cv="spatial"` needs `xy`, one (x, y) per row; or pass `cv="random"`')
         extent = max(max(p[i] for p in xy) - min(p[i] for p in xy) for i in (0, 1))
         groups = _blocks(xy, block or extent / 10 or 1.0)
-        splits = model_selection.GroupKFold(n_splits=folds).split(x, y, groups)
+        splits = list(model_selection.GroupKFold(n_splits=folds).split(x, y, groups))
     elif cv == "random":
-        splits = model_selection.KFold(folds, shuffle=True, random_state=seed).split(x)
+        splits = list(model_selection.KFold(folds, shuffle=True, random_state=seed).split(x))
     else:
         raise ValueError(f"unknown cv `{cv}`; use `spatial` or `random`")
 
@@ -151,16 +184,68 @@ def train(
     if dropped is not None:
         scores["dropped"] = dropped
 
-    final = _estimator(algo, seed).fit(x, y)
-    onnx = skl2onnx.convert_sklearn(
-        final,
-        initial_types=[("x", types.FloatTensorType([None, len(features)]))],
-        target_opset={"": 13, "ai.onnx.ml": 3},
-    ).SerializeToString()
+    def export(estimator, output):
+        return skl2onnx.convert_sklearn(
+            estimator,
+            initial_types=[("x", types.FloatTensorType([None, len(features)]))],
+            final_types=[(output, types.FloatTensorType([None, 1]))],
+            target_opset={"": 13, "ai.onnx.ml": 3},
+        )
+
+    onnx = export(_estimator(algo, seed).fit(x, y), "y")
+    if uncertainty is not None:
+        if not 0 < uncertainty < 1:
+            raise ValueError(f"`uncertainty={uncertainty}` is not a share between 0 and 1")
+        errors = np.abs(y - held)
+        spread_held = np.full(len(y), np.nan)
+        for fit, test in splits:
+            spread_held[test] = _spread(seed).fit(x[fit], errors[fit]).predict(x[test])
+        floor = 1e-6 * (float(np.std(y)) or 1.0)
+        scale = float(
+            np.quantile(errors / np.maximum(spread_held, floor), uncertainty, method="higher")
+        )
+        scores["uncertainty"] = {
+            "coverage": uncertainty,
+            "mean": float(np.mean(scale * spread_held)),
+        }
+        # A forest's prediction is linear in its targets: fitted to `scale * errors`, it is the
+        # scaled spread.
+        spread = export(_spread(seed).fit(x, scale * errors), "uncertainty")
+        onnx = _two_outputs(onnx, spread)
+    onnx = onnx.SerializeToString()
 
     card = _card(name, features, target, algo, res, license, scores)
     _native.model_card(card)  # the engine has the last word on whether the card is valid
     return Model(name, card, onnx, scores)
+
+
+def _spread(seed: int):
+    """The model of how large the errors are where."""
+    sk_ensemble = _need("sklearn.ensemble")
+    return sk_ensemble.RandomForestRegressor(n_estimators=50, min_samples_leaf=3, random_state=seed)
+
+
+def _two_outputs(value, spread):
+    """One ONNX model with both outputs, `y` and `y_uncertainty`, from the same input `x`."""
+    onnx = _need("onnx")
+    compose = _need("onnx.compose")
+    spread = compose.add_prefix(spread, "y_", rename_inputs=False)
+    graph = onnx.helper.make_graph(
+        [*value.graph.node, *spread.graph.node],
+        "model",
+        list(value.graph.input),
+        [value.graph.output[0], spread.graph.output[0]],
+        [*value.graph.initializer, *spread.graph.initializer],
+    )
+    opsets: dict[str, int] = {}
+    for o in [*value.opset_import, *spread.opset_import]:
+        opsets[o.domain] = max(opsets.get(o.domain, 0), o.version)
+    model = onnx.helper.make_model(
+        graph, opset_imports=[onnx.helper.make_opsetid(d, v) for d, v in opsets.items()]
+    )
+    model.ir_version = value.ir_version
+    onnx.checker.check_model(model)
+    return model
 
 
 def _from_layers(target, features, inputs, res):
@@ -214,6 +299,13 @@ def _card(name, features, target, algo, res, license, scores) -> str:
         f"      variables: [{target}]",
         "      result: { shape: [-1, 1], dim_order: [batch, channel], data_type: float32 }",
     ]
+    if "uncertainty" in scores:
+        lines += [
+            "    - name: y_uncertainty",
+            f"      variables: [{target}]",
+            f"      agrotwin:uncertainty: {{ coverage: {scores['uncertainty']['coverage']} }}",
+            "      result: { shape: [-1, 1], dim_order: [batch, channel], data_type: float32 }",
+        ]
     if res:
         lines.append(f"  agrotwin:res: {res}")
     lines += [

@@ -39,18 +39,32 @@ enum Adapter {
     Detection(Detection),
 }
 
-/// What runs the numbers of a model: one `f32` tensor in, the model's first output back.
+/// What runs the numbers of a model: one `f32` tensor in, one of its outputs back.
 pub trait Runtime: Send + Sync {
-    /// Runs the model on `data` laid out as `shape`; returns the output's shape and values.
-    fn run(&self, shape: Vec<usize>, data: Vec<f32>) -> Result<(Vec<i64>, Vec<f32>), PluginError>;
+    /// Runs the model on `data` laid out as `shape`; returns the shape and values of output
+    /// number `output` (in the card's order).
+    fn run(
+        &self,
+        shape: Vec<usize>,
+        data: Vec<f32>,
+        output: usize,
+    ) -> Result<(Vec<i64>, Vec<f32>), PluginError>;
+}
+
+/// One output of the card: what it is in the catalog's words.
+struct Output {
+    name: String,
+    alias: String,
+    units: String,
+    /// The spread of another output (`agrotwin:uncertainty`), in its units; not that variable.
+    uncertainty: bool,
 }
 
 pub struct CardModel {
     manifest: Manifest,
     card: ModelCard,
     adapter: Adapter,
-    out_alias: String,
-    out_units: String,
+    outputs: Vec<Output>,
     runtime: Box<dyn Runtime>,
 }
 
@@ -212,11 +226,11 @@ impl CardModel {
             .tasks
             .iter()
             .any(|t| t == "object-detection" || t == "detection");
-        let (adapter, n_inputs) = if one_each
+        let (adapter, n_inputs) = if card.inputs.len() == 1
             && !is_detector
             && rows(input, input.variables.len() as i64)
             && !input.variables.is_empty()
-            && rows(output, 1)
+            && card.outputs.iter().all(|o| rows(o, 1))
         {
             let columns = input
                 .variables
@@ -240,29 +254,50 @@ impl CardModel {
             return Err(err(
                 Code::InvalidParam,
                 "/properties/mlm:input",
-                "no adapter fits this card: `pixel` needs an input `[-1, N]` with N `variables` and an output `[-1, 1]`; `detection` needs `bands`, an image input and an output `[-1, 6]` with task `object-detection`".to_string(),
+                "no adapter fits this card: `pixel` needs an input `[-1, N]` with N `variables` and outputs `[-1, 1]`; `detection` needs `bands`, an image input and one output `[-1, 6]` with task `object-detection`".to_string(),
                 "reshape the model to one of those",
             ));
         };
-        if output.variables.len() != 1 {
-            return Err(err(
-                Code::InvalidParam,
-                "/properties/mlm:output/0/variables",
-                "the output must name exactly one variable".to_string(),
-                "list one catalog variable, e.g. `variables: [om]`",
-            ));
+        let mut outputs = Vec::new();
+        for (i, o) in card.outputs.iter().enumerate() {
+            let at = format!("/properties/mlm:output/{i}/variables");
+            if o.variables.len() != 1 {
+                return Err(err(
+                    Code::InvalidParam,
+                    &at,
+                    "an output must name exactly one variable".to_string(),
+                    "list one catalog variable, e.g. `variables: [om]`",
+                ));
+            }
+            let v = variable(catalog, &o.variables[0], &format!("{at}/0"))?;
+            outputs.push(Output {
+                name: o.name.clone(),
+                alias: v.alias,
+                units: v.units,
+                uncertainty: o.coverage.is_some(),
+            });
         }
-        let out = variable(
-            catalog,
-            &output.variables[0],
-            "/properties/mlm:output/0/variables/0",
-        )?;
+        for (i, o) in outputs.iter().enumerate().filter(|(_, o)| o.uncertainty) {
+            if !outputs.iter().any(|v| !v.uncertainty && v.alias == o.alias) {
+                return Err(err(
+                    Code::InvalidParam,
+                    &format!("/properties/mlm:output/{i}/agrotwin:uncertainty"),
+                    format!(
+                        "`{}` is the uncertainty of no output of `{}`",
+                        o.name, o.alias
+                    ),
+                    "list the output it is the uncertainty of, with the same variable",
+                ));
+            }
+        }
 
-        let params = if matches!(adapter, Adapter::Detection(_)) {
-            vec!["min_score".to_string()]
-        } else {
-            vec![]
-        };
+        let mut params = vec![];
+        if matches!(adapter, Adapter::Detection(_)) {
+            params.push("min_score".to_string());
+        }
+        if outputs.len() > 1 {
+            params.push("output".to_string());
+        }
         Ok(Arc::new(Self {
             manifest: Manifest {
                 op: op_id(&card.name)?,
@@ -270,8 +305,7 @@ impl CardModel {
                 params,
                 requires: vec![],
             },
-            out_alias: out.alias,
-            out_units: out.units,
+            outputs,
             adapter,
             card,
             runtime,
@@ -401,14 +435,42 @@ impl CardModel {
         }
     }
 
+    /// The output a node asks for (`output: <name>`, the first by default), by index.
+    fn output(&self, params: &Params) -> Result<usize, Error> {
+        let Some(v) = params.get("output") else {
+            return Ok(0);
+        };
+        let names: Vec<&str> = self.outputs.iter().map(|o| o.name.as_str()).collect();
+        v.as_str()
+            .and_then(|n| names.iter().position(|m| *m == n.trim()))
+            .ok_or_else(|| {
+                err(
+                    Code::InvalidParam,
+                    "/params/output",
+                    format!("`{}` has no output {v}", self.card.name),
+                    format!("use one of: {}", names.join(", ")),
+                )
+            })
+    }
+
     /// Runs the model; a failure names it.
-    fn run(&self, shape: Vec<usize>, data: Vec<f32>) -> Result<(Vec<i64>, Vec<f32>), PluginError> {
+    fn run(
+        &self,
+        shape: Vec<usize>,
+        data: Vec<f32>,
+        output: usize,
+    ) -> Result<(Vec<i64>, Vec<f32>), PluginError> {
         self.runtime
-            .run(shape, data)
+            .run(shape, data, output)
             .map_err(|e| PluginError::new(format!("`{}`: {}", self.card.name, e.detail), e.fix))
     }
 
-    fn compute_pixels(&self, inputs: &[&[f64]], window: Window) -> Result<Vec<f64>, PluginError> {
+    fn compute_pixels(
+        &self,
+        inputs: &[&[f64]],
+        window: Window,
+        output: usize,
+    ) -> Result<Vec<f64>, PluginError> {
         // Only pixels with every input are sent: the model never sees nodata.
         let f = inputs.len();
         let valid: Vec<usize> = (0..window.width * window.height)
@@ -423,7 +485,7 @@ impl CardModel {
         for &p in &valid {
             rows.extend(inputs.iter().map(|col| col[p] as f32));
         }
-        let (_, values) = self.run(vec![n, f], rows)?;
+        let (_, values) = self.run(vec![n, f], rows, output)?;
         if values.len() != n {
             return Err(PluginError::new(
                 format!(
@@ -471,7 +533,7 @@ impl CardModel {
                         }
                     }
                 }
-                let (shape, values) = self.run(vec![1, d.bands.len(), t, t], data)?;
+                let (shape, values) = self.run(vec![1, d.bands.len(), t, t], data, 0)?;
                 if shape.len() != 2 || shape[1] != 6 {
                     return Err(PluginError::new(
                         format!("`{}` returned boxes of shape {shape:?}", self.card.name),
@@ -554,11 +616,12 @@ impl Operator for CardModel {
         if matches!(self.adapter, Adapter::Detection(_)) {
             self.min_score(params)?;
         }
+        let out = &self.outputs[self.output(params)?];
         let shared = unify_inputs(inputs)?;
         self.check_resolution(shared.resolution.as_deref())?;
         Ok(Spec {
-            variable: Some(self.out_alias.clone()),
-            units: self.out_units.clone(),
+            variable: (!out.uncertainty).then(|| out.alias.clone()),
+            units: out.units.clone(),
             kind: Kind::Pointwise,
             freq: shared.freq,
             crs: shared.crs,
@@ -575,7 +638,12 @@ impl Operator for CardModel {
         window: Window,
     ) -> Result<Vec<f64>, PluginError> {
         match &self.adapter {
-            Adapter::Pixel(_) => self.compute_pixels(inputs, window),
+            Adapter::Pixel(_) => {
+                let output = self
+                    .output(params)
+                    .map_err(|e| PluginError::new(e.detail, e.fix.join("; ")))?;
+                self.compute_pixels(inputs, window, output)
+            }
             Adapter::Detection(d) => {
                 let min_score = self
                     .min_score(params)

@@ -1,0 +1,6 @@
+ok: true
+normalized:
+  /properties/mlm:output/1/agrotwin:uncertainty/coverage: {from: "90 %", to: 0.9}
+stac:
+  /properties/mlm:output/1/agrotwin:uncertainty/coverage: 0.9
+  /properties/mlm:output/1/variables/0: agrotwin:om

@@ -124,3 +124,47 @@ def test_a_grid_read_at_samples_in_lonlat_lands_on_the_utm_pixels():
     with pytest.raises(agrotwin.AgrotwinError) as e:
         lab.at(lab)
     assert e.value.fix and "core/on@2" in e.value.fix[0]
+
+
+def test_case_11_4_uncertainty_is_larger_where_the_model_was_worse():
+    """Lab values noisier on wet soil: the uncertainty map says so, and holds about 90% of new
+    errors (README 11.4: `tw.om_unc = m.uncertainty(*features)`)."""
+    np = pytest.importorskip("numpy")
+    rng = np.random.default_rng(1)
+    ndvi, sm, om = field()
+    ndvi[CLOUD[0] * N + CLOUD[1]] = 0.5
+    noise = [0.05 if s < 0.2 else 0.4 for s in sm]
+    cells = rng.integers(0, N * N, 300)
+    points = [centre(int(c) // N, int(c) % N) for c in cells]
+    lab = [om[c] + noise[c] * rng.standard_normal() for c in cells]
+
+    tw = agrotwin.Twin()
+    lab_layer = tw.input("lab", "%", variable="om", crs="EPSG:25830", points=points)
+    ndvi_l = tw.input("ndvi", "1", variable="ndvi", **GRID)
+    sm_l = tw.input("sm", "m3/m3", variable="soil_moisture", **GRID)
+    inputs = {"lab": (len(lab), 1, lab), "ndvi": (N, N, ndvi), "sm": (N, N, sm)}
+
+    m = agrotwin.train("om-grove", target=lab_layer, features=[ndvi_l, sm_l], inputs=inputs)
+    assert m.metrics["uncertainty"]["coverage"] == 0.9 and "holds 90%" in m.report()
+    card = agrotwin.model_card(m.card)["stac"]["properties"]["mlm:output"]
+    assert card[1]["name"] == "y_uncertainty"
+    assert card[1]["agrotwin:uncertainty"] == {"coverage": 0.9}
+
+    om_map = m(ndvi_l, sm_l)
+    om_unc = m.uncertainty(ndvi_l, sm_l)
+    assert om_unc.spec["units"] == "%" and "variable" not in om_unc.spec
+    _, _, pred = om_map.load(inputs)
+    _, _, unc = om_unc.load(inputs)
+    unc = np.array(unc)
+    wet = np.array(noise) > 0.1
+    assert (unc >= 0).all()
+    assert unc[wet].mean() > 3 * unc[~wet].mean()
+
+    fresh = np.array(om) + np.array(noise) * rng.standard_normal(N * N)
+    held = np.mean(np.abs(np.array(pred) - fresh) <= unc)
+    assert 0.8 <= held <= 0.99
+
+    with pytest.raises(ValueError, match="without it"):
+        agrotwin.train(
+            "plain", target=lab_layer, features=[ndvi_l, sm_l], inputs=inputs, uncertainty=None
+        ).uncertainty(ndvi_l, sm_l)

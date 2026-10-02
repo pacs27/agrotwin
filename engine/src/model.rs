@@ -78,6 +78,9 @@ pub struct Tensor {
     pub shape: Vec<i64>,
     pub dim_order: Vec<String>,
     pub data_type: String,
+    /// For an output that is the uncertainty of another (`agrotwin:uncertainty: { coverage: 0.9
+    /// }`): the share of held-out errors its value covered, as a number in (0, 1).
+    pub coverage: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -440,6 +443,17 @@ impl Reader<'_> {
                 format!("use one of: {}", DATA_TYPES.join(", ")),
             ));
         }
+        let coverage = match obj.get("agrotwin:uncertainty") {
+            None => None,
+            Some(_) if !is_output => {
+                return Err(err(
+                    &format!("{at}/agrotwin:uncertainty"),
+                    "only an output can be an uncertainty".to_string(),
+                    "move `agrotwin:uncertainty` to the `mlm:output` it describes",
+                ))
+            }
+            Some(u) => Some(self.coverage(u, &format!("{at}/agrotwin:uncertainty/coverage"))?),
+        };
         Ok(Tensor {
             name,
             bands,
@@ -447,7 +461,36 @@ impl Reader<'_> {
             shape,
             dim_order,
             data_type,
+            coverage,
         })
+    }
+
+    /// `coverage` of an uncertainty output: a number in (0, 1), or a percentage (`90%`).
+    fn coverage(&mut self, u: &Value, at: &str) -> Result<f64, Error> {
+        let v = u.get("coverage").unwrap_or(&Value::Null);
+        let read = match v {
+            Value::Number(n) => n.as_f64(),
+            Value::String(t) => t
+                .trim()
+                .strip_suffix('%')
+                .and_then(|p| p.trim().parse::<f64>().ok())
+                .map(|p| p / 100.0),
+            _ => None,
+        };
+        match read {
+            Some(c) if c > 0.0 && c < 1.0 => {
+                if !v.is_number() {
+                    self.normalized
+                        .insert(at.to_string(), json!({ "from": v, "to": c }));
+                }
+                Ok(c)
+            }
+            _ => Err(err(
+                at,
+                format!("`coverage: {v}` is not a share between 0 and 1"),
+                "write the share of held-out errors the uncertainty covers, e.g. `coverage: 0.9` or `90%`",
+            )),
+        }
     }
 
     /// `agrotwin:valid_for`: EPPO crop codes and ISO 3166 regions uppercase, resolutions canonical.
@@ -546,6 +589,9 @@ fn tensors_json(tensors: &[Tensor], props: &Map<String, Value>, key: &str) -> Va
                 }
                 if !t.variables.is_empty() {
                     o.insert("variables".into(), json!(t.variables));
+                }
+                if let Some(c) = t.coverage {
+                    o.insert("agrotwin:uncertainty".into(), json!({ "coverage": c }));
                 }
                 let mut block = o
                     .get(spec_key)

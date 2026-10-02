@@ -25,7 +25,12 @@ fn failure(what: &str, e: &dyn std::fmt::Display) -> PluginError {
 }
 
 impl Runtime for OnnxRuntime {
-    fn run(&self, shape: Vec<usize>, data: Vec<f32>) -> Result<(Vec<i64>, Vec<f32>), PluginError> {
+    fn run(
+        &self,
+        shape: Vec<usize>,
+        data: Vec<f32>,
+        output: usize,
+    ) -> Result<(Vec<i64>, Vec<f32>), PluginError> {
         let tensor =
             Tensor::from_array((shape, data)).map_err(|e| failure("cannot feed it", &e))?;
         let mut session = self.session.lock().expect("session lock");
@@ -33,7 +38,13 @@ impl Runtime for OnnxRuntime {
         let outputs = session
             .run(ort::inputs![name => tensor])
             .map_err(|e| failure("failed running", &e))?;
-        let (shape, values) = outputs[0]
+        if output >= outputs.len() {
+            return Err(PluginError::new(
+                format!("it has {} outputs, the card lists more", outputs.len()),
+                "list in `mlm:output` only the outputs the weights have, in their order",
+            ));
+        }
+        let (shape, values) = outputs[output]
             .try_extract_tensor::<f32>()
             .map_err(|e| failure("cannot read its output", &e))?;
         Ok((shape.to_vec(), values.to_vec()))

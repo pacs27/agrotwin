@@ -8,7 +8,6 @@ fails when it is made, with the engine's own error and `fix`.
 from __future__ import annotations
 
 import re
-import tempfile
 from collections.abc import Callable, Iterable
 from decimal import Decimal
 from pathlib import Path
@@ -103,9 +102,7 @@ class Twin:
         """
         ref = None
         if hasattr(card, "onnx") and hasattr(card, "card"):  # a `Model` just trained
-            with tempfile.TemporaryDirectory() as tmp:
-                saved, weights = card.save(tmp)
-                return self.model(saved.read_text(), weights)
+            return card._fn(self)
         if predict is not None:
             op = self.plugins.register_model(_card_text(card), predict=predict)
             return self._model_fn(op, None)
@@ -118,8 +115,9 @@ class Twin:
         return self._model_fn(op, ref)
 
     def _model_fn(self, op: str, ref: str | None):
-        def call(*layers: Layer, name: str | None = None) -> Layer:
-            return self.op(op, *layers, name=name)
+        def call(*layers: Layer, name: str | None = None, output: str | None = None) -> Layer:
+            """`output` picks one of the card's outputs by name (e.g. `y_uncertainty`)."""
+            return self.op(op, *layers, name=name, **({"output": output} if output else {}))
 
         call.op, call.ref = op, ref
         return call

@@ -41,5 +41,5 @@ fn every_model_case_matches_its_expectation() {
             assert!(!e.fix.is_empty(), "{case}: no fix");
         }
     }
-    assert_eq!(seen, 6);
+    assert_eq!(seen, 8);
 }

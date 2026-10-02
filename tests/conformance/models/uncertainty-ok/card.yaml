@@ -1,0 +1,20 @@
+# A regression with a second output: the half-width of an interval that held 90% of the
+# held-out errors of spatial cross-validation.
+id: test/om-with-uncertainty
+properties:
+  mlm:name: om-with-uncertainty
+  mlm:tasks: [regression]
+  mlm:framework: onnxruntime
+  mlm:input:
+    - name: x
+      variables: [ndvi, soil_moisture]
+      input: { shape: [-1, 2], dim_order: [batch, channel], data_type: float32 }
+  mlm:output:
+    - name: y
+      variables: [om]
+      result: { shape: [-1, 1], dim_order: [batch, channel], data_type: float32 }
+    - name: y_uncertainty
+      variables: [om]
+      agrotwin:uncertainty: { coverage: "90 %" }
+      result: { shape: [-1, 1], dim_order: [batch, channel], data_type: float32 }
+  license: CC0-1.0

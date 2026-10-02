@@ -269,13 +269,19 @@ fn onnx_model(py: Python<'_>, card: &str, weights: &str) -> PyResult<Arc<adapter
 
 /// A model whose numbers a Python callable runs (PyTorch, scikit-learn, JAX...): it gets a
 /// `numpy.float32` array of the shape the card's input says and returns an array (or anything
-/// `numpy.asarray` reads) of the shape its output says.
+/// `numpy.asarray` reads) of the shape its output says; a tuple of them when the card lists
+/// several outputs.
 struct PyRuntime {
     predict: Py<PyAny>,
 }
 
 impl adapter::Runtime for PyRuntime {
-    fn run(&self, shape: Vec<usize>, data: Vec<f32>) -> Result<(Vec<i64>, Vec<f32>), PluginError> {
+    fn run(
+        &self,
+        shape: Vec<usize>,
+        data: Vec<f32>,
+        output: usize,
+    ) -> Result<(Vec<i64>, Vec<f32>), PluginError> {
         Python::attach(|py| {
             let failed = |e: PyErr| {
                 let (detail, fix, _) = describe(py, &e, "predict");
@@ -295,7 +301,24 @@ impl adapter::Runtime for PyRuntime {
                 )
                 .and_then(|a| a.call_method1("reshape", (shape,)))
                 .map_err(failed)?;
-            let out = self.predict.bind(py).call1((x,)).map_err(failed)?;
+            let mut out = self.predict.bind(py).call1((x,)).map_err(failed)?;
+            // Several outputs come back as a tuple or a list, in the card's order.
+            if out.is_instance_of::<pyo3::types::PyTuple>() || out.is_instance_of::<PyList>() {
+                out = out.get_item(output).map_err(|_| {
+                    PluginError::new(
+                        format!(
+                            "predict returned fewer outputs than the card lists ({})",
+                            output + 1
+                        ),
+                        "return one array per `mlm:output`, in the card's order",
+                    )
+                })?;
+            } else if output > 0 {
+                return Err(PluginError::new(
+                    "predict returned one array and the card lists several outputs",
+                    "return a tuple with one array per `mlm:output`, in the card's order",
+                ));
+            }
             let out = np.call_method1("asarray", (out, "float32")).map_err(|e| {
                 PluginError::new(
                     format!("predict returned something that is not an array: {e}"),
