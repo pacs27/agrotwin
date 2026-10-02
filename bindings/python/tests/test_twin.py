@@ -150,10 +150,24 @@ def test_stations_from_a_geojson_land_on_the_grid(tmp_path):
     )
     with pytest.raises(agrotwin.AgrotwinError) as e:
         gauges + field
-    assert e.value.code == "Misaligned" and "core/on@1" in e.value.fix[0]
+    assert e.value.code == "Misaligned" and "core/on@2" in e.value.fix[0]
     rain = gauges.on(like=field, method="nearest")
     assert rain.spec["kind"] == "regrid" and rain.spec["resolution"] == "0.001deg"
     w, h, data = rain.load({"gauges": [read["data"]], "field": [[0] * 4, [0] * 4]})
+    assert (w, h, data) == (4, 2, [4.0, 4.0, 1.0, 1.0, 4.0, 4.0, 1.0, 1.0])
+
+
+def test_stations_in_lonlat_land_on_a_utm_grid():
+    # (500005, 4200015) and (500035, 4200005) in EPSG:32630, the centres of two corner pixels
+    places = [[-2.99994309103202, 37.9477247664777], [-2.99960163771084, 37.9476346360119]]
+    tw = Twin()
+    gauges = tw.input("gauges", "mm", variable="rain", crs=4326, points=places)
+    field = tw.input(
+        "field", "mm", crs=32630, resolution="10m", bbox=[500000, 4200000, 500040, 4200020]
+    )
+    rain = gauges.on(like=field, method="nearest")
+    assert rain.spec["crs"] == "EPSG:32630"
+    w, h, data = rain.load({"gauges": [[4.0, 1.0]], "field": [[0] * 4, [0] * 4]})
     assert (w, h, data) == (4, 2, [4.0, 4.0, 1.0, 1.0, 4.0, 4.0, 1.0, 1.0])
 
 

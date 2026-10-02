@@ -177,8 +177,10 @@ const OPS: &[(&str, Arity)] = &[
     ("core/clip@1", Arity::Exactly(1)),
     ("core/aggregate@1", Arity::OneOrTwo),
     ("core/resample@1", Arity::Exactly(1)),
+    ("core/resample@2", Arity::Exactly(1)),
     ("core/regrid@1", Arity::OneOrTwo),
     ("core/on@1", Arity::OneOrTwo),
+    ("core/on@2", Arity::OneOrTwo),
     ("core/reproject@1", Arity::OneOrTwo),
 ];
 
@@ -300,9 +302,9 @@ impl Session {
             "core/where@1" => infer_where(node, &inputs)?,
             "core/clip@1" => infer_clip(node, inputs[0])?,
             "core/aggregate@1" => self.infer_aggregate(node, &inputs)?,
-            "core/resample@1" => self.infer_resample(node, inputs[0])?,
+            "core/resample@1" | "core/resample@2" => self.infer_resample(node, inputs[0])?,
             "core/regrid@1" => self.infer_regrid(node, &inputs)?,
-            "core/on@1" => self.infer_on(node, &inputs)?,
+            "core/on@1" | "core/on@2" => self.infer_on(node, &inputs)?,
             "core/reproject@1" => self.infer_reproject(node, &inputs)?,
             "core/add@1" => infer_add(node, &inputs)?,
             "core/mul@1" => infer_mul(node, &inputs)?,
@@ -495,7 +497,7 @@ fn check_points(crs: Option<&str>, has_grid: bool, points: &[Point]) -> Result<(
             Code::InvalidParam,
             "/params/points",
             "a layer has points or a grid (`resolution`, `bbox`), not both",
-            "drop `resolution` and `bbox` from a points layer; put it on a grid with core/on@1",
+            "drop `resolution` and `bbox` from a points layer; put it on a grid with core/on@2",
         ));
     }
     let Some(crs) = crs else {
@@ -613,7 +615,7 @@ pub fn normalize_node(
                 set(&mut out, "method", word(&t));
             }
         }
-        "core/on@1" => {
+        "core/on@1" | "core/on@2" => {
             if let Some(t) = text(&out, "resolution") {
                 set(&mut out, "resolution", resolution_canonical(&t)?);
             }
@@ -639,7 +641,7 @@ pub fn normalize_node(
                 set(&mut out, "to", to);
             }
         }
-        "core/resample@1" => {
+        "core/resample@1" | "core/resample@2" => {
             if let Some(t) = text(&out, "method") {
                 set(&mut out, "method", word(&t));
             }
@@ -651,7 +653,12 @@ pub fn normalize_node(
     }
     if matches!(
         node.op.as_str(),
-        "core/const@1" | "core/input@1" | "core/regrid@1" | "core/on@1" | "core/reproject@1"
+        "core/const@1"
+            | "core/input@1"
+            | "core/regrid@1"
+            | "core/on@1"
+            | "core/on@2"
+            | "core/reproject@1"
     ) {
         if let Some(value) = out.params.get("bbox") {
             let bbox = grid::bbox_canonical(value).map_err(|why| {
@@ -787,7 +794,7 @@ pub(crate) fn unify_inputs(inputs: &[&Spec]) -> Result<Shared, Error> {
     let mut shared = Shared::default();
     let misaligned = |j: usize, what: &str, x: &str, y: &str| {
         let fix = if what == "frequency" {
-            format!("bring all inputs to the same {what} first (core/resample@1 or core/aggregate@1 with `dim: time`)")
+            format!("bring all inputs to the same {what} first (core/resample@2 or core/aggregate@1 with `dim: time`)")
         } else if what == "crs" {
             format!("move input {j} to the CRS and grid of the others with a core/reproject@1 node (inputs `[layer, template]`)")
         } else {
@@ -827,7 +834,7 @@ pub(crate) fn unify_inputs(inputs: &[&Spec]) -> Result<Shared, Error> {
                     Code::Misaligned,
                     &format!("/inputs/{j}"),
                     "the inputs are at different points",
-                    "put each points layer on one grid with core/on@1, then combine the grids",
+                    "put each points layer on one grid with core/on@2, then combine the grids",
                 ))
             }
             (Some(_), None) if gridded(spec) => return points_and_grid(j),
@@ -844,7 +851,7 @@ fn points_and_grid(j: usize) -> Result<Shared, Error> {
         Code::Misaligned,
         &format!("/inputs/{j}"),
         "one input is points and another a grid",
-        "put the points on the grid first with core/on@1 (inputs `[points, template]`)",
+        "put the points on the grid first with core/on@2 (inputs `[points, template]`)",
     ))
 }
 
@@ -855,7 +862,7 @@ fn needs_grid(spec: &Spec, at: &str, op: &str) -> Result<(), Error> {
             Code::Misaligned,
             at,
             format!("{op} works on pixels and this layer is points"),
-            "put the points on a grid first with core/on@1",
+            "put the points on a grid first with core/on@2",
         ));
     }
     Ok(())
@@ -1159,12 +1166,14 @@ impl Session {
     }
 }
 
-/// Methods of `core/resample@1`, and the words the catalog's `upsample.time` uses for them.
+/// Methods of `core/resample@1` and `@2`, and the words the catalog's `upsample.time` uses for them.
 pub(crate) const RESAMPLE_METHODS: &[&str] = &["linear", "ffill", "uniform", "constant"];
 
 impl Session {
-    /// `core/resample@1`: the same layer on a finer time axis. `method` says how the new steps are
-    /// filled and defaults to the catalog's `upsample.time` for the variable.
+    /// `core/resample@1` and `@2`: the same layer on a finer time axis. `method` says how the new
+    /// steps are filled and defaults to the catalog's `upsample.time` for the variable. Both type
+    /// the same; they differ in which steps they fill (`exec::resample_time`,
+    /// `exec::resample_between`).
     fn infer_resample(&self, node: &Node, input: &Spec) -> Result<Spec, Error> {
         check_params(node, &["to", "method"])?;
         if input.kind == Kind::Reduce {
@@ -1360,7 +1369,9 @@ pub(crate) fn regrid_method(
 impl Session {
     /// `core/on@1`: a layer moved to another domain. This version puts a points layer on a grid in
     /// the points' CRS: a template's (`[points, template]`) or the one `resolution` and `bbox`
-    /// give. See [`on_method`] for how pixels are filled.
+    /// give. See [`on_method`] for how pixels are filled. `core/on@2` also takes a grid in another
+    /// CRS, a template's (a station in `EPSG:4326` onto a UTM scene): the points are moved to it
+    /// with PROJ when the graph runs, so the spec is known without asking PROJ.
     fn infer_on(&self, node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
         check_params(node, &["resolution", "bbox", "method", "power"])?;
         let src = inputs[0];
@@ -1368,7 +1379,10 @@ impl Session {
             return Err(error(
                 Code::InvalidParam,
                 "/inputs/0",
-                "core/on@1 puts points on a grid, and this layer is not points with a `crs`",
+                format!(
+                    "{} puts points on a grid, and this layer is not points with a `crs`",
+                    node.op
+                ),
                 "to change the grid of a grid layer use core/regrid@1",
             ));
         };
@@ -1404,28 +1418,28 @@ impl Session {
                 return Err(error(
                     Code::InvalidParam,
                     "/params",
-                    "`core/on@1` needs the grid to go to",
+                    format!("`{}` needs the grid to go to", node.op),
                     "set `resolution` and `bbox` (in the points' CRS), or pass a template layer as second input",
                 ));
             };
             (crs.clone(), res, bbox, "/params")
         };
-        if to_crs != *crs {
+        if to_crs != *crs && node.op == "core/on@1" {
             return Err(error(
                 Code::Misaligned,
                 "/inputs/1",
                 format!("the points are in `{crs}` and the grid in `{to_crs}`"),
-                format!("put the points on a grid of `{crs}` with core/on@1 and move that to `{to_crs}` with core/reproject@1, or give the points in `{to_crs}` (`ogr2ogr -t_srs {to_crs}`)"),
+                format!("use core/on@2, which moves the points to `{to_crs}`, or give the points in `{to_crs}` (`ogr2ogr -t_srs {to_crs}`)"),
             ));
         }
-        check_grid(Some(crs), Some(&res), Some(&bbox), at)?;
+        check_grid(Some(&to_crs), Some(&res), Some(&bbox), at)?;
         on_method(&self.catalog, node, src)?;
         Ok(Spec {
             variable: src.variable.clone(),
             units: src.units.clone(),
             kind: Kind::Regrid,
             freq: src.freq.clone(),
-            crs: Some(crs.clone()),
+            crs: Some(to_crs),
             resolution: Some(res),
             bbox: Some(bbox),
             points: None,
@@ -1454,7 +1468,7 @@ impl Session {
                 Code::Misaligned,
                 "/inputs/0",
                 "core/reproject@1 moves pixels and this layer is points",
-                "put the points on a grid of their CRS with core/on@1 first, or give them in the new CRS (`ogr2ogr -t_srs`)",
+                "put the points on a grid of the new CRS with core/on@2 (inputs `[points, template]`)",
             ));
         }
         let (Some(from_crs), Some(_), Some(_)) = (&src.crs, &src.resolution, src.bbox) else {
@@ -1527,7 +1541,7 @@ impl Session {
     }
 }
 
-/// How a `core/on@1` node fills the pixels: the `method` written (`nearest`, or `idw` with
+/// How a `core/on@1` or `@2` node fills the pixels: the `method` written (`nearest`, or `idw` with
 /// `power`, 2 by default), or the catalog's `upsample.space` for the variable, `nearest` kept and
 /// `bilinear` read as `idw`, its counterpart for scattered points.
 pub(crate) fn on_method(catalog: &Catalog, node: &Node, src: &Spec) -> Result<PointMethod, Error> {
@@ -1594,7 +1608,7 @@ fn refine_target(node: &Node, values: &Spec) -> Result<String, Error> {
         return Err(error(
             Code::InvalidParam,
             "/params/to",
-            "`core/resample@1` needs `to`, the period of the new time axis",
+            format!("`{}` needs `to`, the period of the new time axis", node.op),
             format!("set `to` to {}", FREQ_HELP),
         ));
     };
@@ -2259,7 +2273,7 @@ mod tests {
         s.add(&node("g", "core/input@1", &[], gauges)).unwrap();
         let refused = |s: &mut Session, op: &str, inputs: &[&str], params: Value| {
             let e = s.add(&node("x", op, inputs, params)).unwrap_err();
-            (e.code, e.r#where, e.fix[0].contains("core/on@1"))
+            (e.code, e.r#where, e.fix[0].contains("core/on@2"))
         };
         for (op, params) in [
             ("core/focal_mean@1", serde_json::json!({})),

@@ -407,7 +407,8 @@ class Layer:
         method: str | None = None,
         power: float | None = None,
     ) -> Layer:
-        """A points layer on a grid of its CRS: `like`'s, or the one `resolution` and `bbox` give.
+        """A points layer on a grid: `like`'s, in any CRS (the points move to it), or the one
+        `resolution` and `bbox` give in the points' CRS.
 
         `method` is `nearest` or `idw` (inverse distance, `power` 2 by default); it defaults from
         the catalog.
@@ -420,8 +421,11 @@ class Layer:
         )
         params = {k: v for k, v in given if v is not None}
         inputs = [self] if like is None else [self, like]
-        return self.twin._new("core/on@1", inputs, **params)
+        return self.twin._new("core/on@2", inputs, **params)
 
     def resample(self, to: str, method: str | None = None) -> Layer:
+        """The layer on the finer time axis `to`, from its first step to the end of its last
+        one's period, gaps between irregular steps (cloud-free scenes) included. `method` is
+        `linear`, `ffill`, `uniform` or `constant`; it defaults from the catalog."""
         params = {"to": to, **({"method": method} if method else {})}
-        return self.twin._new("core/resample@1", [self], **params)
+        return self.twin._new("core/resample@2", [self], **params)

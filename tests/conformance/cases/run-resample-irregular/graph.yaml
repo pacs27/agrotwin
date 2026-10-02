@@ -1,0 +1,12 @@
+ir: agrotwin/1
+nodes:
+  # cloud-free scenes on days 1, 2 and 5; the second is cloudy over the right pixel
+  - { id: ndvi, op: core/input@1, params: { units: "1", variable: ndvi, freq: 3D } }
+  # daily rain from a station, days 1 to 6
+  - { id: rain, op: core/input@1, params: { units: mm, variable: rain, freq: 1D } }
+  - { id: daily, op: core/resample@2, inputs: [ndvi], params: { to: 1D } }
+  - { id: held, op: core/resample@2, inputs: [ndvi], params: { to: 1D, method: ffill } }
+  # the daily NDVI runs to day 7 (the last scene covers its 3-day period), the rain to day 6:
+  # they meet on days 1 to 6
+  - { id: green, op: core/resample@2, inputs: [ndvi], params: { to: 1D } }
+  - { id: wet, op: core/mul@1, inputs: [green, rain] }

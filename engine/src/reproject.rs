@@ -142,14 +142,15 @@ impl Reprojection {
 #[cfg(not(feature = "gdal"))]
 fn unavailable() -> Failure {
     Failure {
-        detail: "this engine was built without GDAL, which core/reproject@1 runs on".to_string(),
+        detail: "this engine was built without GDAL, which moves layers and points between CRSs"
+            .to_string(),
         fix: "build the engine with `--features gdal` (the Python wheel has it by default)"
             .to_string(),
     }
 }
 
 #[cfg(feature = "gdal")]
-fn transform(from: &str, to: &str, points: &mut [[f64; 2]]) -> Result<(), Failure> {
+pub(crate) fn transform(from: &str, to: &str, points: &mut [[f64; 2]]) -> Result<(), Failure> {
     agrotwin_gdal::transform(from, to, points).map_err(|e| Failure {
         detail: e.detail,
         fix: e.fix,
@@ -157,7 +158,7 @@ fn transform(from: &str, to: &str, points: &mut [[f64; 2]]) -> Result<(), Failur
 }
 
 #[cfg(not(feature = "gdal"))]
-fn transform(_: &str, _: &str, _: &mut [[f64; 2]]) -> Result<(), Failure> {
+pub(crate) fn transform(_: &str, _: &str, _: &mut [[f64; 2]]) -> Result<(), Failure> {
     Err(unavailable())
 }
 

@@ -1,0 +1,4 @@
+add: true
+specs:
+  rain: {kind: regrid, variable: rain, units: mm, crs: "EPSG:32630", resolution: 10m, bbox: [500000, 4200000, 500040, 4200020]}
+  wet: {units: mm, crs: "EPSG:32630"}

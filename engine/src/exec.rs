@@ -1,8 +1,8 @@
 //! Local executor: runs a graph over rasters, one tile at a time.
 //!
 //! Every node has a grid: a bound input's raster, a `core/regrid@1`, `core/reproject@1` or
-//! `core/on@1` node's target, otherwise the one its inputs share (constants take the grid of
-//! whatever reads them). A points layer is a raster of `n` x 1, one value per point; `core/on@1`
+//! `core/on@*` node's target, otherwise the one its inputs share (constants take the grid of
+//! whatever reads them). A points layer is a raster of `n` x 1, one value per point; `core/on@*`
 //! reads all of it for every tile. Each output's grid is cut into square tiles. For each tile the
 //! executor evaluates the graph over that window, widened by the `halo` of every neighborhood op
 //! on the way down and mapped through every regrid and reprojection onto the pixels of the grid
@@ -280,7 +280,7 @@ pub fn execute(
     for (i, node) in graph.nodes.iter().enumerate() {
         if !matches!(
             node.op.as_str(),
-            "core/regrid@1" | "core/on@1" | "core/reproject@1"
+            "core/regrid@1" | "core/on@1" | "core/on@2" | "core/reproject@1"
         ) {
             continue;
         }
@@ -292,9 +292,23 @@ pub fn execute(
             };
             Grid::new(b, r).expect("checked by graph.add")
         };
-        if node.op == "core/on@1" {
+        if node.op.starts_with("core/on@") {
             let method = graph::on_method(&catalog, node, src)?;
-            let points = src.points.clone().expect("checked by graph.add");
+            let mut points = src.points.clone().expect("checked by graph.add");
+            let crs = src.crs.as_deref().zip(dst.crs.as_deref());
+            if let Some((from, to)) = crs.filter(|(f, t)| f != t) {
+                // `core/on@2` onto a grid of another CRS: the points move, the grid stays.
+                crate::reproject::transform(from, to, &mut points).map_err(|e| {
+                    error(
+                        Code::BadInput,
+                        format!(
+                            "cannot move the points of `{}` to `{to}`: {}",
+                            node.id, e.detail
+                        ),
+                        e.fix,
+                    )
+                })?;
+            }
             ons.insert(i, (points, grid_of(dst), method));
             continue;
         }
@@ -498,7 +512,7 @@ fn node_shapes(
                 }
                 Some((r.width, r.height))
             }
-            "core/regrid@1" | "core/on@1" | "core/reproject@1" => own_grid(spec),
+            "core/regrid@1" | "core/on@1" | "core/on@2" | "core/reproject@1" => own_grid(spec),
             op if node.inputs.is_empty() && plugins.get(op).is_some() => own_grid(spec),
             _ => {
                 let mut shared: Option<(Shape, &str)> = None;
@@ -546,7 +560,7 @@ fn node_shapes(
 /// Time aggregates and resamples, and plugin ops of kind `temporal`: the nodes that read one time
 /// axis and write another (or carry state along it).
 fn is_temporal(node: &Node, specs: &HashMap<String, Spec>, plugins: &Registry) -> bool {
-    node.op == "core/resample@1"
+    node.op.starts_with("core/resample@")
         || node.op == "core/aggregate@1"
             && node.params.get("dim").and_then(|v| v.as_str()) == Some("time")
         || plugins.get(&node.op).is_some()
@@ -667,7 +681,7 @@ pub fn execute_series(
         let alias = specs.get(&source).and_then(|s| s.variable.as_deref());
         let catalog = crate::catalog::Catalog::builtin();
         let param = |name: &str| node.params.get(name).and_then(|v| v.as_str());
-        let reduced = if node.op == "core/resample@1" {
+        let reduced = if node.op.starts_with("core/resample@") {
             let method = param("method")
                 .or_else(|| {
                     let v = catalog.get(alias?)?;
@@ -675,7 +689,11 @@ pub fn execute_series(
                 })
                 .unwrap_or("ffill");
             let from = specs[&source].freq.as_deref().unwrap_or_default();
-            resample_time(&times, &rasters, from, to, method)?
+            if node.op == "core/resample@1" {
+                resample_time(&times, &rasters, from, to, method)?
+            } else {
+                resample_between(&times, &rasters, from, to, method)?
+            }
         } else {
             let stat = param("stat").or_else(|| graph::catalog_stat(&catalog, alias?, "time"));
             reduce_time(&times, &rasters, to, stat.unwrap_or("mean"))?
@@ -876,13 +894,18 @@ type Bound = HashMap<String, Raster>;
 /// The common time axis of the series bound to the graph's inputs, and the inputs of each step.
 /// With `only`, just those inputs set the axis; the others are bound to their first raster so
 /// the grid still checks out.
+///
+/// Series that cover different spans meet on the span they share: a daily weather series to the
+/// 30th and NDVI resampled to the 29th give 29 steps. Inside that span every series must have the
+/// same times; a step one series lacks is refused, never skipped, since a temporal op (a water
+/// balance) would silently jump a day.
 fn bind_steps(
     g: &Graph,
     series: &HashMap<String, Series>,
     only: Option<&[String]>,
 ) -> Result<(Vec<i64>, Vec<Bound>), Error> {
-    let mut times: Option<(&str, &Vec<i64>)> = None;
     let mut bound: Vec<(&str, &Series)> = Vec::new();
+    let mut live: Vec<(&str, &Series)> = Vec::new();
     for node in g.nodes.iter().filter(|n| n.op == "core/input@1") {
         let Some(s) = series.get(&node.id) else {
             return Err(error(
@@ -892,34 +915,88 @@ fn bind_steps(
             ));
         };
         bound.push((&node.id, s));
-        if s.is_static() || only.is_some_and(|o| !o.contains(&node.id)) {
-            continue;
-        }
-        match times {
-            Some((first, t)) if *t != s.times => {
-                return Err(error(
-                    Code::BadInput,
-                    format!("inputs `{first}` and `{}` have different times", node.id),
-                    "align the inputs to one time axis first",
-                ))
-            }
-            _ => times = Some((&node.id, &s.times)),
+        if !s.is_static() && only.is_none_or(|o| o.contains(&node.id)) {
+            live.push((&node.id, s));
         }
     }
-    let times = times.map(|(_, t)| t.clone()).unwrap_or_default();
+    let (times, offsets) = shared_span(&live)?;
     let steps = (0..times.len().max(1))
         .map(|k| {
             bound
                 .iter()
                 .map(|(id, s)| {
-                    let live = only.is_none_or(|o| o.iter().any(|x| x == id));
-                    let at = if live { s.at(k) } else { &s.steps[0] };
+                    let at = match offsets.get(id) {
+                        Some(&skip) => s.at(skip + k),
+                        None => &s.steps[0],
+                    };
                     (id.to_string(), at.clone())
                 })
                 .collect()
         })
         .collect();
     Ok((times, steps))
+}
+
+/// The times inside the span every series covers, and where that span starts in each series.
+fn shared_span<'a>(
+    live: &[(&'a str, &Series)],
+) -> Result<(Vec<i64>, HashMap<&'a str, usize>), Error> {
+    let Some(start) = live.iter().map(|(_, s)| s.times[0]).max() else {
+        return Ok((Vec::new(), HashMap::new()));
+    };
+    let end = live
+        .iter()
+        .map(|(_, s)| *s.times.last().expect("not static"))
+        .min()
+        .expect("not empty");
+    let name = |t: i64| crate::time::format_time(t);
+    if start > end {
+        let (late, _) = live.iter().find(|(_, s)| s.times[0] == start).expect("max");
+        let (early, _) = live
+            .iter()
+            .find(|(_, s)| s.times.last() == Some(&end))
+            .expect("min");
+        return Err(error(
+            Code::BadInput,
+            format!(
+                "inputs `{early}` (to {}) and `{late}` (from {}) share no time",
+                name(end),
+                name(start)
+            ),
+            "bind series that cover a common period",
+        ));
+    }
+    let inside = |s: &Series| -> (usize, Vec<i64>) {
+        let skip = s.times.partition_point(|&t| t < start);
+        let keep = s.times[skip..].iter().take_while(|&&t| t <= end).copied();
+        (skip, keep.collect())
+    };
+    let (first, first_series) = live[0];
+    let (_, times) = inside(first_series);
+    let mut offsets = HashMap::new();
+    for (id, s) in live {
+        let (skip, own) = inside(s);
+        if own != times {
+            let missing = times
+                .iter()
+                .chain(&own)
+                .find(|t| !times.contains(t) || !own.contains(t))
+                .expect("they differ");
+            let lacks = if own.contains(missing) { first } else { id };
+            return Err(error(
+                Code::BadInput,
+                format!(
+                    "inputs `{first}` and `{id}` have different times between {} and {}: `{lacks}` has no step at {}",
+                    name(start),
+                    name(end),
+                    name(*missing)
+                ),
+                "bind series with the same steps, or put them on one axis with core/resample@2 or core/aggregate@1 with `dim: time`",
+            ));
+        }
+        offsets.insert(*id, skip);
+    }
+    Ok((times, offsets))
 }
 
 /// Refines a time axis: each source step, which covers the period of `from` that starts at its
@@ -966,6 +1043,80 @@ fn resample_time(
         }
     }
     Series::new(out_times, rasters)
+}
+
+/// `core/resample@2`: the steps of `to` from the one holding the first source time to the end of
+/// the last source step's `from` period (as in `@1`, the last value covers its own period). Source
+/// steps may be any distance apart (cloud-free scenes), which `@1` leaves as gaps. Each new step
+/// is read at its start, the first one at the first source time. Per pixel, `linear` interpolates
+/// between the nearest valid values before and after (the last is held; NaN before the first),
+/// `ffill` and `constant` take the last valid value, and `uniform` splits each source value evenly
+/// over the new steps that read it. On a regular axis with no NaN it equals `@1`.
+fn resample_between(
+    times: &[i64],
+    steps: &[Raster],
+    from: &str,
+    to: &str,
+    method: &str,
+) -> Result<Series, Error> {
+    let parse = |text: &str| {
+        Freq::parse(text).map_err(|why| error(Code::BadInput, why, format!("use {FREQ_HELP}")))
+    };
+    let (from, to) = (parse(from)?, parse(to)?);
+    let (w, h) = (steps[0].width, steps[0].height);
+    let first = times[0];
+    let end = from.next(*times.last().expect("checked by the caller"));
+    let mut at = Vec::new();
+    let mut t = to.floor(first);
+    while t < end {
+        at.push(t);
+        t = to.next(t);
+    }
+    let read_at: Vec<i64> = at.iter().map(|&t| t.max(first)).collect();
+    // The source step each new step falls in, and how many new steps fall in each source step.
+    let owner: Vec<usize> = read_at
+        .iter()
+        .map(|&t| times.partition_point(|&s| s <= t) - 1)
+        .collect();
+    let mut share = vec![0usize; times.len()];
+    for &k in &owner {
+        share[k] += 1;
+    }
+    let mut data = vec![vec![f64::NAN; w * h]; at.len()];
+    let mut valid: Vec<(i64, f64)> = Vec::with_capacity(times.len());
+    for p in 0..w * h {
+        if method == "uniform" {
+            for (j, &k) in owner.iter().enumerate() {
+                data[j][p] = steps[k].data[p] / share[k] as f64;
+            }
+            continue;
+        }
+        valid.clear();
+        valid.extend(
+            times
+                .iter()
+                .zip(steps)
+                .map(|(&t, r)| (t, r.data[p]))
+                .filter(|(_, v)| !v.is_nan()),
+        );
+        for (j, &t) in read_at.iter().enumerate() {
+            let next = valid.partition_point(|&(s, _)| s <= t);
+            let Some(&(t0, v0)) = next.checked_sub(1).map(|i| &valid[i]) else {
+                continue;
+            };
+            data[j][p] = match valid.get(next) {
+                Some(&(t1, v1)) if method == "linear" => {
+                    v0 + (v1 - v0) * (t - t0) as f64 / (t1 - t0) as f64
+                }
+                _ => v0,
+            };
+        }
+    }
+    let rasters = data
+        .into_iter()
+        .map(|d| Raster::new(w, h, d))
+        .collect::<Result<Vec<_>, _>>()?;
+    Series::new(at, rasters)
 }
 
 /// Collapses a time axis into the periods of `to`, pixel by pixel. NaN steps are skipped; a pixel
@@ -1209,7 +1360,7 @@ impl Run<'_> {
                     }
                 }
             }
-            "core/on@1" => {
+            "core/on@1" | "core/on@2" => {
                 let (points, dst, method) = &self.ons[&i];
                 let all = Region {
                     x0: 0,
@@ -1498,5 +1649,117 @@ nodes:
     #[test]
     fn raster_new_checks_the_length() {
         assert!(Raster::new(2, 2, vec![0.0; 3]).is_err());
+    }
+
+    const DAY: i64 = 86_400;
+
+    fn days(ds: &[i64]) -> Vec<i64> {
+        ds.iter().map(|d| d * DAY).collect()
+    }
+
+    fn one_pixel(values: &[f64]) -> Vec<Raster> {
+        values
+            .iter()
+            .map(|&v| Raster::new(1, 1, vec![v]).unwrap())
+            .collect()
+    }
+
+    fn values(s: &Series) -> Vec<f64> {
+        s.steps.iter().map(|r| r.data[0]).collect()
+    }
+
+    #[test]
+    fn resample_2_fills_the_gaps_between_irregular_scenes() {
+        // scenes on days 0, 1 and 4 (cloudy days in between); @1 stops after each scene's day
+        let (t, steps) = (days(&[0, 1, 4]), one_pixel(&[0.2, 0.3, 0.6]));
+        let v1 = resample_time(&t, &steps, "P1D", "PT12H", "linear").unwrap();
+        assert_eq!(v1.times.len(), 6, "@1 leaves days 2 and 3 out");
+        let v2 = resample_between(&t, &steps, "P1D", "P1D", "linear").unwrap();
+        assert_eq!(v2.times, days(&[0, 1, 2, 3, 4]));
+        let want = [0.2, 0.3, 0.4, 0.5, 0.6];
+        for (got, want) in values(&v2).iter().zip(want) {
+            assert!((got - want).abs() < 1e-12, "{:?}", values(&v2));
+        }
+        let held = resample_between(&t, &steps, "P1D", "P1D", "ffill").unwrap();
+        assert_eq!(values(&held), [0.2, 0.3, 0.3, 0.3, 0.6]);
+        // a total split over the days up to the next scene
+        let split = resample_between(&t, &one_pixel(&[2.0, 6.0, 1.0]), "P1D", "P1D", "uniform");
+        assert_eq!(values(&split.unwrap()), [2.0, 2.0, 2.0, 2.0, 1.0]);
+    }
+
+    #[test]
+    fn resample_2_skips_a_cloudy_pixel_and_reads_from_the_first_scene() {
+        // the middle scene is cloudy here; the first scene was taken at 11:00
+        let t = vec![11 * 3600, 2 * DAY, 4 * DAY];
+        let steps = one_pixel(&[0.2, f64::NAN, 0.6]);
+        let s = resample_between(&t, &steps, "P2D", "P1D", "linear").unwrap();
+        assert_eq!(s.times, days(&[0, 1, 2, 3, 4, 5]));
+        let v = values(&s);
+        assert_eq!(
+            v[0], 0.2,
+            "the first day is read at the scene, not before it"
+        );
+        let at = |d: f64| 0.2 + 0.4 * (d * 24.0 - 11.0) / (4.0 * 24.0 - 11.0);
+        for (k, got) in v.iter().enumerate().take(5).skip(1) {
+            assert!((got - at(k as f64)).abs() < 1e-12, "day {k}: {v:?}");
+        }
+        assert_eq!(v[5], 0.6, "the last scene is held for its period");
+    }
+
+    #[test]
+    fn resample_2_equals_resample_1_on_a_regular_axis() {
+        let t = days(&[0, 2, 4]);
+        let steps = vec![
+            Raster::new(2, 1, vec![1.0, 4.0]).unwrap(),
+            Raster::new(2, 1, vec![3.0, 0.0]).unwrap(),
+            Raster::new(2, 1, vec![5.0, 2.0]).unwrap(),
+        ];
+        for method in graph::RESAMPLE_METHODS {
+            let one = resample_time(&t, &steps, "P2D", "PT12H", method).unwrap();
+            let two = resample_between(&t, &steps, "P2D", "PT12H", method).unwrap();
+            assert_eq!(one, two, "{method}");
+        }
+    }
+
+    fn series_of(ds: &[i64]) -> Series {
+        Series::new(days(ds), one_pixel(&vec![1.0; ds.len()])).unwrap()
+    }
+
+    #[test]
+    fn series_meet_on_the_span_they_share_and_a_missing_step_is_refused() {
+        let g = graph(
+            "ir: agrotwin/1
+nodes:
+  - { id: a, op: core/input@1, params: { units: mm, freq: 1D } }
+  - { id: b, op: core/input@1, params: { units: mm, freq: 1D } }
+  - { id: c, op: core/input@1, params: { units: mm } }
+",
+        );
+        let bind = |a: Series, b: Series| {
+            let mut m = HashMap::new();
+            m.insert("a".to_string(), a);
+            m.insert("b".to_string(), b);
+            m.insert(
+                "c".to_string(),
+                Series::new(vec![], one_pixel(&[0.0])).unwrap(),
+            );
+            bind_steps(&g, &m, None)
+        };
+        // a covers days 0-5 and b days 2-8: they meet on 2-5
+        let (times, steps) = bind(
+            series_of(&[0, 1, 2, 3, 4, 5]),
+            series_of(&[2, 3, 4, 5, 6, 7, 8]),
+        )
+        .unwrap();
+        assert_eq!(times, days(&[2, 3, 4, 5]));
+        assert_eq!(steps.len(), 4);
+        // inside the shared span b lacks day 3
+        let e = bind(series_of(&[0, 1, 2, 3, 4, 5]), series_of(&[2, 4, 5])).unwrap_err();
+        assert_eq!(e.code, Code::BadInput);
+        assert!(e.detail.contains("`b` has no step at 1970-01-04"), "{e}");
+        assert!(e.fix.contains("core/resample@2"), "{e}");
+        // spans that do not meet
+        let e = bind(series_of(&[0, 1]), series_of(&[3, 4])).unwrap_err();
+        assert!(e.detail.contains("share no time"), "{e}");
     }
 }

@@ -2,7 +2,7 @@
 
 NDVI every two days becomes a daily kc, kc * et0 is the crop evapotranspiration, and the balance
 carries the soil's depletion from one day to the next. Rain and et0 are measured at an AEMET
-station, a point; `core/on@1` spreads them over the farm's grid. The graph is built and typed by the
+station, a point; `core/on@2` spreads them over the farm's grid. The graph is built and typed by the
 engine; the connectors only supply the rasters it is bound to.
 """
 

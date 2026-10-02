@@ -1,0 +1,8 @@
+ir: agrotwin/1
+nodes:
+  # a weather station in longitude/latitude and a field in UTM (a Sentinel-2 tile)
+  - { id: station, op: core/input@1, params: { units: mm, variable: rain, crs: 4326, points: [[-2.9999, 37.9477]] } }
+  - { id: field, op: core/input@1, params: { units: mm, crs: 32630, resolution: 10m, bbox: [500000, 4200000, 500040, 4200020] } }
+  # core/on@2 moves the points to the template's CRS when the graph runs; the spec is the grid's
+  - { id: rain, op: core/on@2, inputs: [station, field] }
+  - { id: wet, op: core/add@1, inputs: [rain, field] }

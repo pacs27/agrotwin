@@ -1,8 +1,8 @@
 """`agrotwin/aemet@1`: AEMET stations, one variable, one day, as a points layer.
 
 A station is a point: the layer has one value per station, at the station's longitude and latitude
-(`EPSG:4326`), and `core/on@1` puts it on a grid (nearest station or inverse distance). Daily
-values and station places come from a store; `DirectoryStore` reads recorded answers shaped like
+(`EPSG:4326`), and `core/on@2` puts it on a grid of any CRS (nearest station or inverse distance).
+Daily values and station places come from a store; `DirectoryStore` reads recorded answers shaped like
 the AEMET OpenData API: the daily climatology (decimal commas, `Ip` for an unmeasurable trace of
 rain) and the station inventory (places as `375956N` / `035955W`). A live store needs `AEMET_KEY`
 and only has to offer `check(station, date)`, `day(station, date)` and `place(station)`.

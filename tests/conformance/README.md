@@ -30,7 +30,7 @@ Add error codes: `UnknownOp`, `WrongArity`, `InvalidParam`, `InvalidExpr` (a for
 
 `run` cases (`run: true`, engine only) execute the graph over small rasters bound to `core/input@1` nodes and compare every output within `tolerance`. `null` is nodata. The case lists `tiles`; the output must be the same for each tile size, which is what `halo` in the op manifest guarantees. An output of `core/aggregate@1` is a 1×N raster with one value per zone in ascending label order; its labels are the extra output `<id>:zones`.
 
-Inputs whose source sets `crs`, `resolution` and `bbox` must be bound with exactly the pixels that grid has. A points input (`points: [[x, y], ...]`) is bound as one row, one value per point. An output may list `width` and `height` to check its grid (a `core/regrid@1`, `core/reproject@1` or `core/on@1` output is on its own grid, not its input's). The Rust runner builds `twin-run` with `--features gdal`, which `core/reproject@1` needs.
+Inputs whose source sets `crs`, `resolution` and `bbox` must be bound with exactly the pixels that grid has. A points input (`points: [[x, y], ...]`) is bound as one row, one value per point. An output may list `width` and `height` to check its grid (a `core/regrid@1`, `core/reproject@1` or `core/on@*` output is on its own grid, not its input's; `core/on@2` also takes a template in another CRS). The Rust runner builds `twin-run` with `--features gdal`, which `core/reproject@1` needs.
 
 ```
 cases/run-focal-mean/
@@ -49,6 +49,9 @@ an expectation may list `times` to check them. `core/aggregate@1` with `dim: tim
 raster per period, labelled with the period's start. `core/resample@1` goes the other way: `to` is a
 finer frequency and each source step becomes the steps of `to` inside its own period, filled by
 `method` (`linear`, `ffill`, `uniform`, `constant`; default from the catalog's `upsample.time`).
+`core/resample@2` fills every step of `to` from the first source step to the end of the last one's
+period, so irregular steps leave no gaps, and skips nodata per pixel. Inputs that cover different
+spans meet on the span they share; inside it they must have the same steps.
 Times in expectations use the one canonical form, `2026-03-02T06:00:00Z`; times in inputs may be any ISO 8601 spelling. An `add` expectation may also list `normalized: {node: {param: canonical}}`, the params the engine rewrote (a frequency written `12min` reads back as `PT12M`).
 
 ### Models and references

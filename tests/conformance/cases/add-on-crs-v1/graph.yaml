@@ -1,0 +1,6 @@
+ir: agrotwin/1
+nodes:
+  - { id: station, op: core/input@1, params: { units: mm, variable: rain, crs: 4326, points: [[-2.9999, 37.9477]] } }
+  - { id: field, op: core/input@1, params: { units: mm, crs: 32630, resolution: 10m, bbox: [500000, 4200000, 500040, 4200020] } }
+  # version 1 only puts points on a grid of their own CRS; the fix names core/on@2
+  - { id: rain, op: core/on@1, inputs: [station, field] }

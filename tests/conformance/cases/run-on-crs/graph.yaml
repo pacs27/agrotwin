@@ -1,0 +1,7 @@
+ir: agrotwin/1
+nodes:
+  # two gauges in longitude/latitude: (500005, 4200015) and (500035, 4200005) in EPSG:32630
+  - { id: gauges, op: core/input@1, params: { units: mm, crs: 4326, points: [[-2.99994309103202, 37.9477247664777], [-2.99960163771084, 37.9476346360119]] } }
+  - { id: field, op: core/input@1, params: { units: mm, crs: 32630, resolution: 10m, bbox: [500000, 4200000, 500040, 4200020] } }
+  - { id: nearest, op: core/on@2, inputs: [gauges, field], params: { method: nearest } }
+  - { id: idw, op: core/on@2, inputs: [gauges, field], params: { method: idw } }
