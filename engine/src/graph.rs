@@ -19,7 +19,7 @@ use crate::expr::Expr;
 use crate::grid::{self, Bbox, Grid, Method};
 use crate::ir::{Graph, Node};
 use crate::plugin::Registry;
-use crate::points::{self, Point, PointMethod};
+use crate::points::{self, Point, PointMethod, SampleMethod};
 use crate::time::{Freq, FREQ_HELP};
 use crate::units::{self, Terms, Unit};
 
@@ -36,8 +36,8 @@ pub enum Kind {
     /// Changes the time axis (`core/aggregate@1` with `dim: time`, `core/resample@1`): reads
     /// steps of a different period than it writes, so it runs over whole series.
     Temporal,
-    /// Changes the grid or the domain (`core/regrid@1`, `core/reproject@1`, `core/on@1`): reads
-    /// pixels of another grid, or points, than it writes.
+    /// Changes the grid or the domain (`core/regrid@1`, `core/reproject@1`, `core/on@*`,
+    /// `core/sample@1`): reads pixels of another grid, or points, than it writes.
     Regrid,
 }
 
@@ -182,6 +182,7 @@ const OPS: &[(&str, Arity)] = &[
     ("core/on@1", Arity::OneOrTwo),
     ("core/on@2", Arity::OneOrTwo),
     ("core/reproject@1", Arity::OneOrTwo),
+    ("core/sample@1", Arity::Exactly(2)),
 ];
 
 /// An open graph being built node by node.
@@ -306,6 +307,7 @@ impl Session {
             "core/regrid@1" => self.infer_regrid(node, &inputs)?,
             "core/on@1" | "core/on@2" => self.infer_on(node, &inputs)?,
             "core/reproject@1" => self.infer_reproject(node, &inputs)?,
+            "core/sample@1" => self.infer_sample(node, &inputs)?,
             "core/add@1" => infer_add(node, &inputs)?,
             "core/mul@1" => infer_mul(node, &inputs)?,
             _ => infer_convert(node, inputs[0])?,
@@ -624,6 +626,11 @@ pub fn normalize_node(
                 let w = word(&t);
                 let canonical = points::point_method_word(&w).map_or(w, str::to_string);
                 set(&mut out, "method", canonical);
+            }
+        }
+        "core/sample@1" => {
+            if let Some(t) = text(&out, "method") {
+                set(&mut out, "method", word(&t));
             }
         }
         "core/aggregate@1" => {
@@ -1444,6 +1451,96 @@ impl Session {
             bbox: Some(bbox),
             points: None,
         })
+    }
+}
+
+impl Session {
+    /// `core/sample@1`: a grid layer read at the points of a points layer (`[layer, points]`; the
+    /// second input's values are not read, only where it is). The result is a points layer with
+    /// the second input's points and CRS; points in another CRS than the grid are moved to it
+    /// with PROJ when the graph runs. See [`sample_method`] for how a point reads the grid.
+    fn infer_sample(&self, node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
+        check_params(node, &["method"])?;
+        let (src, at) = (inputs[0], inputs[1]);
+        if src.kind == Kind::Reduce {
+            return Err(error(
+                Code::InvalidParam,
+                "/inputs/0",
+                "an aggregate result has no grid to sample",
+                "sample before aggregating",
+            ));
+        }
+        if src.points.is_some() {
+            return Err(error(
+                Code::Misaligned,
+                "/inputs/0",
+                "core/sample@1 reads a grid and this layer is points",
+                "points at the same places combine directly; put it on a grid with core/on@2 to read it elsewhere",
+            ));
+        }
+        if src.crs.is_none() || src.resolution.is_none() || src.bbox.is_none() {
+            return Err(error(
+                Code::Misaligned,
+                "/inputs/0",
+                "the engine does not know where this layer's pixels are",
+                "give its source `crs`, `resolution` and `bbox` (a file read with `read_file` has them)",
+            ));
+        }
+        let (Some(points), Some(crs)) = (&at.points, &at.crs) else {
+            return Err(error(
+                Code::InvalidParam,
+                "/inputs/1",
+                "the second input says where to read, and it is not points with a `crs`",
+                "pass a points layer (lab samples, stations) as second input; to move a layer to another grid use core/regrid@1 or core/reproject@1",
+            ));
+        };
+        sample_method(&self.catalog, node, src)?;
+        Ok(Spec {
+            variable: src.variable.clone(),
+            units: src.units.clone(),
+            kind: Kind::Regrid,
+            freq: src.freq.clone(),
+            crs: Some(crs.clone()),
+            resolution: None,
+            bbox: None,
+            points: Some(points.clone()),
+        })
+    }
+}
+
+/// How a `core/sample@1` node reads the grid: the `method` written (`nearest` or `bilinear`), or
+/// the catalog's `upsample.space` for the variable when it is one of those.
+pub(crate) fn sample_method(
+    catalog: &Catalog,
+    node: &Node,
+    src: &Spec,
+) -> Result<SampleMethod, Error> {
+    let word = match optional_str(node, "method")? {
+        Some(m) => m,
+        None => src
+            .variable
+            .as_deref()
+            .and_then(|a| catalog.get(a))
+            .and_then(|v| v.upsample.space.as_deref())
+            .filter(|m| points::SAMPLE_METHODS.contains(m))
+            .ok_or_else(|| {
+                error(
+                    Code::InvalidParam,
+                    "/params/method",
+                    "no `method` given and the catalog does not say how to read this layer",
+                    "set `method: nearest` (the pixel the point is in) or `method: bilinear` (the four pixels around it)",
+                )
+            })?,
+    };
+    match word {
+        "nearest" => Ok(SampleMethod::Nearest),
+        "bilinear" => Ok(SampleMethod::Bilinear),
+        m => Err(error(
+            Code::InvalidParam,
+            "/params/method",
+            format!("unknown method `{m}`"),
+            format!("use one of: {}", points::SAMPLE_METHODS.join(", ")),
+        )),
     }
 }
 

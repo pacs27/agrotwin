@@ -165,6 +165,13 @@ Case 11.1 was run locally on a month of real Sentinel-2 scenes (Earth Search) an
 - [x] Python: `Layer.on` and `Layer.resample` build the `@2` ops. Error fixes point to `@2`.
 - **Check:** `just check`; new cases `add-on-crs`, `add-on-crs-v1`, `run-on-crs`, `run-resample-irregular` (73/73 in Rust and through the binding); unit tests in `engine/src/exec.rs`; `test_stations_in_lonlat_land_on_a_utm_grid`. The real-data run gives the same depletion as with the workarounds (mean 37.18 mm on day 30), now without them.
 
+### D18 · Points: grid read at samples, and case 11.4
+Phase 2's `points` adapter: a model learns from and predicts at places (lab samples), not only pixels.
+- [x] `core/sample@1` (`engine/src/points.rs`, `graph.rs`, `exec.rs`): a grid layer read at the points of a points layer (`[layer, points]`; only the second input's locations are read). The result is a points layer with those points and their CRS; points in another CRS move to the grid's with PROJ when the graph runs, like `core/on@2`. `method` is `nearest` (the pixel a point falls in) or `bilinear` (the four centres around it, the edge pixel held past the outer centres, a nodata pixel left out and its weight shared); the default is the catalog's `upsample.space` when it is one of those. A point outside the grid, or with only nodata around it, is nodata. A tile of points reads only the pixels around its points. Points as first input are `Misaligned` (fix: `core/on@2`), a second input without points is an `InvalidParam`.
+- [x] A `pixel` model runs on points layers as on grids (the `points` adapter is the pixel adapter over one row of points), so the same model maps a field and predicts at samples.
+- [x] Python: `Layer.at(points, method=)`; `agrotwin.train(name, target=<points layer>, features=[layers], inputs=...)` reads each grid feature at the target's points through the engine, leaves out samples with nodata (`metrics["dropped"]`), takes `xy` from the points and `res` from the features; `tw.model(m)` loads a just-trained `Model`.
+- **Check:** `just check`; new cases `add-sample`, `add-sample-points`, `add-sample-nomethod`, `run-sample`, `run-sample-crs` (78/78 in Rust and through the binding); `points::tests::a_grid_read_at_points`; `bindings/python/tests/test_case_11_4.py` (case 11.4 on synthetic data: 40 lab samples, one under a cloud and one outside the field, spatial CV, the map and the points predictions, a COG). Left for later: `m.uncertainty(...)`, a non-ONNX (PyTorch) model as a Python plugin.
+
 ---
 
 ## Decisions after phase 0

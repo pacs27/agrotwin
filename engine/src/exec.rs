@@ -3,7 +3,7 @@
 //! Every node has a grid: a bound input's raster, a `core/regrid@1`, `core/reproject@1` or
 //! `core/on@*` node's target, otherwise the one its inputs share (constants take the grid of
 //! whatever reads them). A points layer is a raster of `n` x 1, one value per point; `core/on@*`
-//! reads all of it for every tile. Each output's grid is cut into square tiles. For each tile the
+//! reads all of it for every tile, and `core/sample@1` reads the pixels around its points. Each output's grid is cut into square tiles. For each tile the
 //! executor evaluates the graph over that window, widened by the `halo` of every neighborhood op
 //! on the way down and mapped through every regrid and reprojection onto the pixels of the grid
 //! below, so a tile's result does not depend on where the cuts fall.
@@ -23,7 +23,7 @@ use crate::graph::{self, Kind, Session, Spec};
 use crate::grid::{self, Grid, Method};
 use crate::ir::{Graph, Node};
 use crate::plugin::{Registry, Window};
-use crate::points::{Point, PointMethod};
+use crate::points::{Point, PointMethod, SampleMethod};
 use crate::reproject::Reprojection;
 use crate::time::{Freq, FREQ_HELP};
 use crate::units::Unit;
@@ -210,8 +210,10 @@ struct Run<'a> {
     exprs: HashMap<usize, Expr>,
     /// The old grid, the new one and the method of each `core/regrid@1` node, by node index.
     regrids: HashMap<usize, (Grid, Grid, Method)>,
-    /// The points, the grid and the method of each `core/on@1` node, by node index.
+    /// The points, the grid and the method of each `core/on@*` node, by node index.
     ons: HashMap<usize, (Vec<Point>, Grid, PointMethod)>,
+    /// The points (in the grid's CRS), the grid read and the method of each `core/sample@1` node.
+    samples: HashMap<usize, (Vec<Point>, Grid, SampleMethod)>,
     /// The old and new grids, CRSs and method of each `core/reproject@1` node, by node index.
     reprojections: HashMap<usize, Reprojection>,
     inputs: &'a HashMap<String, Raster>,
@@ -276,11 +278,12 @@ pub fn execute(
     let catalog = crate::catalog::Catalog::builtin();
     let mut regrids = HashMap::new();
     let mut ons = HashMap::new();
+    let mut samples = HashMap::new();
     let mut reprojections = HashMap::new();
     for (i, node) in graph.nodes.iter().enumerate() {
         if !matches!(
             node.op.as_str(),
-            "core/regrid@1" | "core/on@1" | "core/on@2" | "core/reproject@1"
+            "core/regrid@1" | "core/on@1" | "core/on@2" | "core/reproject@1" | "core/sample@1"
         ) {
             continue;
         }
@@ -292,13 +295,13 @@ pub fn execute(
             };
             Grid::new(b, r).expect("checked by graph.add")
         };
-        if node.op.starts_with("core/on@") {
-            let method = graph::on_method(&catalog, node, src)?;
-            let mut points = src.points.clone().expect("checked by graph.add");
-            let crs = src.crs.as_deref().zip(dst.crs.as_deref());
+        // Points onto a grid of another CRS (`core/on@2`, `core/sample@1`): the points move, the
+        // grid stays.
+        let moved = |points: &Spec, grid: &Spec| {
+            let mut list = points.points.clone().expect("checked by graph.add");
+            let crs = points.crs.as_deref().zip(grid.crs.as_deref());
             if let Some((from, to)) = crs.filter(|(f, t)| f != t) {
-                // `core/on@2` onto a grid of another CRS: the points move, the grid stays.
-                crate::reproject::transform(from, to, &mut points).map_err(|e| {
+                crate::reproject::transform(from, to, &mut list).map_err(|e| {
                     error(
                         Code::BadInput,
                         format!(
@@ -309,7 +312,16 @@ pub fn execute(
                     )
                 })?;
             }
-            ons.insert(i, (points, grid_of(dst), method));
+            Ok::<_, Error>(list)
+        };
+        if node.op.starts_with("core/on@") {
+            let method = graph::on_method(&catalog, node, src)?;
+            ons.insert(i, (moved(src, dst)?, grid_of(dst), method));
+            continue;
+        }
+        if node.op == "core/sample@1" {
+            let method = graph::sample_method(&catalog, node, src)?;
+            samples.insert(i, (moved(dst, src)?, grid_of(src), method));
             continue;
         }
         let to = dst.resolution.as_deref().unwrap_or_default();
@@ -384,6 +396,7 @@ pub fn execute(
         exprs,
         regrids,
         ons,
+        samples,
         reprojections,
         inputs,
         shapes,
@@ -512,7 +525,9 @@ fn node_shapes(
                 }
                 Some((r.width, r.height))
             }
-            "core/regrid@1" | "core/on@1" | "core/on@2" | "core/reproject@1" => own_grid(spec),
+            "core/regrid@1" | "core/on@1" | "core/on@2" | "core/reproject@1" | "core/sample@1" => {
+                own_grid(spec)
+            }
             op if node.inputs.is_empty() && plugins.get(op).is_some() => own_grid(spec),
             _ => {
                 let mut shared: Option<(Shape, &str)> = None;
@@ -1371,6 +1386,20 @@ impl Run<'_> {
                 let values = self.eval(self.index[node.inputs[0].as_str()], all, cache)?;
                 let r = (region.x0, region.y0, region.x1, region.y1);
                 crate::points::to_grid(points, &values, dst, r, *method)
+            }
+            "core/sample@1" => {
+                // A points layer is one row: the region is the points asked for.
+                let (points, src, method) = &self.samples[&i];
+                let points = &points[region.x0..region.x1];
+                match crate::points::sample_window(points, src, *method) {
+                    None => vec![f64::NAN; w * h],
+                    Some(window) => {
+                        let (x0, y0, x1, y1) = window;
+                        let read = Region { x0, y0, x1, y1 };
+                        let values = self.eval(self.index[node.inputs[0].as_str()], read, cache)?;
+                        crate::points::from_grid(points, &values, src, window, *method)
+                    }
+                }
             }
             other if self.plugins.get(other).is_some() => {
                 let op = self.plugins.get(other).expect("checked");

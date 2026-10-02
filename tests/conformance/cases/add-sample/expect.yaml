@@ -1,0 +1,7 @@
+add: true
+specs:
+  at_lab: {kind: regrid, variable: ndvi, units: "1", crs: "EPSG:4326"}
+  at_lab_default: {kind: regrid, variable: ndvi, crs: "EPSG:4326"}
+  both: {units: "%", crs: "EPSG:4326"}
+normalized:
+  at_lab: {method: bilinear}

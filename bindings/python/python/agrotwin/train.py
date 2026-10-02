@@ -86,10 +86,11 @@ class Model:
 
 def train(
     name: str,
-    table: dict[str, list[float]],
-    features: list[str],
-    target: str,
+    table: dict[str, list[float]] | None = None,
+    features: list | None = None,
+    target=None,
     *,
+    inputs=None,
     algo: str = "ridge",
     cv: str = "spatial",
     xy: list[tuple[float, float]] | None = None,
@@ -101,10 +102,21 @@ def train(
 ) -> Model:
     """Fits `target ~ features`, all catalog aliases with one list of values each in `table`.
 
+    Or from layers (case 11.4): `target` a points layer of measurements (lab samples) and
+    `features` layers of catalog variables, run with `inputs`. Each grid feature is read at the
+    target's points (`Layer.at`, so the engine aligns them, in any CRS); a sample where any value
+    is nodata (outside the scene, under a cloud) is left out and counted in `metrics["dropped"]`.
+    `xy` are then the target's points and `res` the features' resolution.
+
     `cv="spatial"` (the default) needs `xy`, the coordinates of each row, and holds out whole
     square blocks of `block` units (a tenth of the extent by default). `cv="random"` is there to
     compare against, and to show how optimistic it is.
     """
+    dropped = None
+    if hasattr(target, "twin"):  # a Layer
+        table, features, target, xy, res, dropped = _from_layers(target, features, inputs, res)
+    elif table is None or features is None or target is None:
+        raise ValueError("pass `table`, `features` and `target` (aliases), or layers as `target`")
     np = _need("numpy")
     model_selection = _need("sklearn.model_selection")
     metrics = _need("sklearn.metrics")
@@ -136,6 +148,8 @@ def train(
         "folds": folds,
         "n": len(y),
     }
+    if dropped is not None:
+        scores["dropped"] = dropped
 
     final = _estimator(algo, seed).fit(x, y)
     onnx = skl2onnx.convert_sklearn(
@@ -147,6 +161,37 @@ def train(
     card = _card(name, features, target, algo, res, license, scores)
     _native.model_card(card)  # the engine has the last word on whether the card is valid
     return Model(name, card, onnx, scores)
+
+
+def _from_layers(target, features, inputs, res):
+    """The table of `features` at the points of `target`, as `train` takes it."""
+    if not features or not all(hasattr(f, "twin") for f in features):
+        raise ValueError("with a layer as `target`, `features` must be layers too")
+    names = []
+    for layer in (target, *features):
+        variable = layer.spec.get("variable")
+        if not variable:
+            raise ValueError(
+                f"`{layer.id}` is not a catalog variable; a model card says what it reads and "
+                "writes in the catalog's words, so train on layers that have one"
+            )
+        if variable in names:
+            raise ValueError(f"`{variable}` is used twice; each column of a model is one variable")
+        names.append(variable)
+    if not target.spec.get("points"):
+        raise ValueError(
+            f"`{target.id}` is not a points layer; the target is measured at places (lab samples)"
+        )
+    sampled = [f if f.spec.get("points") else f.at(target) for f in features]
+    out = target.twin.run(target, *sampled, inputs=inputs)
+    columns = [out[layer.id][2] for layer in (target, *sampled)]
+    keep = [i for i in range(len(columns[0])) if not any(math.isnan(c[i]) for c in columns)]
+    table = {n: [c[i] for i in keep] for n, c in zip(names, columns)}
+    xy = [tuple(target.spec["points"][i]) for i in keep]
+    grids = {f.spec.get("resolution") for f in features} - {None}
+    if res is None and len(grids) == 1:
+        res = grids.pop()
+    return table, names[1:], names[0], xy, res, len(columns[0]) - len(keep)
 
 
 def _card(name, features, target, algo, res, license, scores) -> str:

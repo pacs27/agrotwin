@@ -1,0 +1,6 @@
+ir: agrotwin/1
+nodes:
+  - { id: lab, op: core/input@1, params: { units: "%", variable: om, crs: 25830, points: [[500005, 4600015]] } }
+  - { id: probes, op: core/input@1, params: { units: "m3/m3", crs: 25830, points: [[500035, 4600005]] } }
+  # sampling reads pixels; points are put on a grid first (core/on@2)
+  - { id: at_lab, op: core/sample@1, inputs: [probes, lab], params: { method: nearest } }

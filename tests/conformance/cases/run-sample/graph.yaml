@@ -1,0 +1,9 @@
+ir: agrotwin/1
+nodes:
+  # four lab samples over a 4 x 2 grid of 10 m pixels (centres at x = 5, 15, 25, 35 and
+  # y = 15, 5); the last one is outside it
+  - { id: lab, op: core/input@1, params: { units: "1", crs: 25830, points: [[500005, 4600015], [500020, 4600010], [500030, 4600010], [500050, 4600010]] } }
+  - { id: field, op: core/input@1, params: { units: "1", crs: 25830, resolution: 10m, bbox: [500000, 4600000, 500040, 4600020] } }
+  - { id: near, op: core/sample@1, inputs: [field, lab], params: { method: nearest } }
+  - { id: bil, op: core/sample@1, inputs: [field, lab], params: { method: bilinear } }
+  - { id: diff, op: core/expr@1, inputs: [lab, near], params: { expr: "lab - near" } }

@@ -1,0 +1,10 @@
+ir: agrotwin/1
+nodes:
+  # lab samples given in longitude/latitude, NDVI on a UTM grid: the result is at the samples
+  - { id: lab, op: core/input@1, params: { units: "%", variable: om, crs: 4326, points: [[-2.99994309103202, 37.9477247664777], [-2.99960163771084, 37.9476346360119]] } }
+  - { id: ndvi, op: core/input@1, params: { units: "1", variable: ndvi, crs: 32630, resolution: 10m, bbox: [500000, 4200000, 500040, 4200020] } }
+  - { id: at_lab, op: core/sample@1, inputs: [ndvi, lab], params: { method: " Bilinear" } }
+  # no method: the catalog reads NDVI between pixels (upsample.space: bilinear)
+  - { id: at_lab_default, op: core/sample@1, inputs: [ndvi, lab] }
+  # sampled values sit at the samples, so they combine with the lab values
+  - { id: both, op: core/expr@1, inputs: [lab, at_lab], params: { expr: "lab * at_lab" } }

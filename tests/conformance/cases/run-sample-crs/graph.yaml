@@ -1,0 +1,7 @@
+ir: agrotwin/1
+nodes:
+  # two lab samples in longitude/latitude: (500005, 4200015) and (500035, 4200005) in EPSG:32630
+  - { id: lab, op: core/input@1, params: { units: "1", crs: 4326, points: [[-2.99994309103202, 37.9477247664777], [-2.99960163771084, 37.9476346360119]] } }
+  - { id: field, op: core/input@1, params: { units: "1", crs: 32630, resolution: 10m, bbox: [500000, 4200000, 500040, 4200020] } }
+  - { id: near, op: core/sample@1, inputs: [field, lab], params: { method: nearest } }
+  - { id: bil, op: core/sample@1, inputs: [field, lab], params: { method: bilinear } }

@@ -5,7 +5,9 @@
 //! CRS), the way a grid layer's `bbox` and `resolution` say where its pixels are; the values are
 //! bound or computed like a raster of `n` x 1. Locations in the spec suit stations and sensors; a
 //! yield monitor's hundreds of thousands of points need a points store, which is not here yet.
-//! `core/on@1` turns a points layer into a grid layer, by the nearest point or by inverse distance.
+//! `core/on@*` turns a points layer into a grid layer, by the nearest point or by inverse distance;
+//! `core/sample@1` goes the other way and reads a grid at the points of a points layer (features
+//! at lab samples, to train a model on them).
 
 use serde_json::Value;
 
@@ -139,6 +141,90 @@ pub fn to_grid(
     out
 }
 
+/// How `core/sample@1` reads a grid at a point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SampleMethod {
+    /// The pixel the point falls in.
+    Nearest,
+    /// The four pixel centres around the point, weighted by distance along each axis; a nodata
+    /// pixel is left out and the others share its weight.
+    Bilinear,
+}
+
+pub(crate) const SAMPLE_METHODS: &[&str] = &["nearest", "bilinear"];
+
+/// The pixels `(col, row, weight)` a point reads, or `None` when it is outside the grid. Past the
+/// outer pixel centres, bilinear holds the edge pixel.
+fn taps(p: &Point, g: &Grid, method: SampleMethod) -> Option<Vec<(usize, usize, f64)>> {
+    let (fx, fy) = ((p[0] - g.xmin) / g.res, (g.ymax - p[1]) / g.res);
+    if !(0.0..g.width as f64).contains(&fx) || !(0.0..g.height as f64).contains(&fy) {
+        return None;
+    }
+    if method == SampleMethod::Nearest {
+        return Some(vec![(fx as usize, fy as usize, 1.0)]);
+    }
+    let axis = |f: f64, n: usize| {
+        let lo = (f - 0.5).floor();
+        let t = (f - 0.5 - lo).clamp(0.0, 1.0);
+        let at = |i: f64| i.clamp(0.0, (n - 1) as f64) as usize;
+        [(at(lo), 1.0 - t), (at(lo + 1.0), t)]
+    };
+    let (xs, ys) = (axis(fx, g.width), axis(fy, g.height));
+    Some(
+        ys.iter()
+            .flat_map(|&(row, wy)| xs.iter().map(move |&(col, wx)| (col, row, wx * wy)))
+            .collect(),
+    )
+}
+
+/// The pixels of `g` that `points` read, as `(x0, y0, x1, y1)`, or `None` when none is inside.
+pub fn sample_window(
+    points: &[Point],
+    g: &Grid,
+    method: SampleMethod,
+) -> Option<(usize, usize, usize, usize)> {
+    points
+        .iter()
+        .filter_map(|p| taps(p, g, method))
+        .flatten()
+        .fold(None, |w, (c, r, _)| {
+            let (x0, y0, x1, y1) = w.unwrap_or((c, r, c + 1, r + 1));
+            Some((x0.min(c), y0.min(r), x1.max(c + 1), y1.max(r + 1)))
+        })
+}
+
+/// The values of `g` at `points`, from `values`, the pixels of `window` (as [`sample_window`]
+/// gives it) row-major. A point outside the grid, or whose pixels are all nodata, is NaN.
+pub fn from_grid(
+    points: &[Point],
+    values: &[f64],
+    g: &Grid,
+    (x0, y0, x1, _): (usize, usize, usize, usize),
+    method: SampleMethod,
+) -> Vec<f64> {
+    points
+        .iter()
+        .map(|p| {
+            let Some(taps) = taps(p, g, method) else {
+                return f64::NAN;
+            };
+            let (mut sum, mut weight) = (0.0, 0.0);
+            for (c, r, w) in taps {
+                let v = values[(r - y0) * (x1 - x0) + c - x0];
+                if !v.is_nan() && w > 0.0 {
+                    sum += v * w;
+                    weight += w;
+                }
+            }
+            if weight > 0.0 {
+                sum / weight
+            } else {
+                f64::NAN
+            }
+        })
+        .collect()
+}
+
 fn idw(valid: &[(Point, f64)], d2: impl Fn(&Point) -> f64, power: f64) -> f64 {
     let (mut sum, mut weight) = (0.0, 0.0);
     for (p, v) in valid {
@@ -213,6 +299,45 @@ mod tests {
         assert_eq!(
             to_grid(&points, &values, &g, (2, 0, 4, 1), PointMethod::Nearest),
             vec![4.0, 4.0]
+        );
+    }
+
+    #[test]
+    fn a_grid_read_at_points() {
+        // 3 x 2 pixels of 10 m: centres at x = 5, 15, 25 and y = 15, 5.
+        let g = Grid::new(&[0.0, 0.0, 30.0, 20.0], "10m").unwrap();
+        let values = [1.0, 2.0, 3.0, 4.0, f64::NAN, 6.0];
+        let points = [
+            [15.0, 15.0], // a top-row centre
+            [10.0, 15.0], // halfway between 1 and 2
+            [2.0, 15.0],  // left of the first centre: holds the edge
+            [20.0, 10.0], // between 2, 3, nodata and 6: nodata is left out
+            [31.0, 5.0],  // outside
+            [15.0, 5.0],  // a nodata pixel
+        ];
+        let read = |m| {
+            let w = sample_window(&points, &g, m).unwrap();
+            let part: Vec<f64> = (w.1..w.3)
+                .flat_map(|r| (w.0..w.2).map(move |c| values[r * 3 + c]))
+                .collect();
+            from_grid(&points, &part, &g, w, m)
+        };
+        let near = read(SampleMethod::Nearest);
+        assert_eq!(near[..4], [2.0, 2.0, 1.0, 6.0]);
+        assert!(near[4].is_nan() && near[5].is_nan());
+        let bil = read(SampleMethod::Bilinear);
+        assert_eq!(bil[..4], [2.0, 1.5, 1.0, (2.0 + 3.0 + 6.0) / 3.0]);
+        assert!(bil[4].is_nan());
+        // At the centre of the nodata pixel only it has weight.
+        assert!(bil[5].is_nan());
+        let inside = [[15.0, 15.0], [25.0, 5.0]];
+        assert_eq!(
+            sample_window(&inside, &g, SampleMethod::Nearest),
+            Some((1, 0, 3, 2))
+        );
+        assert_eq!(
+            sample_window(&[[99.0, 0.0]], &g, SampleMethod::Bilinear),
+            None
         );
     }
 }

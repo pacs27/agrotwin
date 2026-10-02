@@ -1,0 +1,14 @@
+run: true
+inputs:
+  lab: { width: 4, height: 1, data: [10, 10, 10, 10] }
+  # the bottom-right pixel has no data
+  field: { width: 4, height: 2, data: [1, 2, 3, 4, 5, 6, 7, null] }
+tiles: [1, 2, 256]
+tolerance: 1.0e-9
+outputs:
+  # the four centres around each sample, weighted by distance; a pixel with no data is left out:
+  # (3 + 4 + 7) / 3 at (500030, 4600010)
+  bil: { width: 4, height: 1, data: [1, 4.5, 4.666666666666667, null] }
+  # 10 minus the pixel each sample falls in (1, 7, nodata, outside); (500020, 4600010) is on a
+  # corner and takes the pixel to its lower right, (500030, 4600010) falls in the one with no data
+  diff: { width: 4, height: 1, data: [9, 3, null, null] }

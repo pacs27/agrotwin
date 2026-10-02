@@ -8,6 +8,7 @@ fails when it is made, with the engine's own error and `fix`.
 from __future__ import annotations
 
 import re
+import tempfile
 from collections.abc import Callable, Iterable
 from decimal import Decimal
 from pathlib import Path
@@ -83,16 +84,20 @@ class Twin:
         """Any op by its id, core or plugin: `tw.op("agrotwin/aemet@1", station="5402", ...)`."""
         return self._new(op, inputs, name, **params)
 
-    def model(self, card: str | Path, weights: str | Path | None = None):
+    def model(self, card, weights: str | Path | None = None):
         """An ONNX model as a function of layers: `om = tw.model("card.yaml", "w.onnx")(ndvi, et0, sm)`.
 
-        `card` is a `twin-model.yaml` path or its text, with `weights` its ONNX file; or, with no
-        `weights`, a shared model: `tw.model("hf://owner/repo@<commit>")`, fetched from
-        `self.store`. The function's `.ref` is then the pinned reference (`hf://...@<sha>`) that
+        `card` is a `twin-model.yaml` path or its text, with `weights` its ONNX file; a `Model`
+        `agrotwin.train` returned; or, with no `weights`, a shared model:
+        `tw.model("hf://owner/repo@<commit>")`, fetched from `self.store`. The function's `.ref` is then the pinned reference (`hf://...@<sha>`) that
         was used. The engine checks the layers against the card (variables, order, units,
         resolution) when the call builds the graph.
         """
         ref = None
+        if hasattr(card, "onnx") and hasattr(card, "card"):  # a `Model` just trained
+            with tempfile.TemporaryDirectory() as tmp:
+                saved, weights = card.save(tmp)
+                return self.model(saved.read_text(), weights)
         if weights is None:
             from . import hub
 
@@ -422,6 +427,13 @@ class Layer:
         params = {k: v for k, v in given if v is not None}
         inputs = [self] if like is None else [self, like]
         return self.twin._new("core/on@2", inputs, **params)
+
+    def at(self, points: Layer, method: str | None = None) -> Layer:
+        """This grid layer read at the places of `points` (lab samples, stations), in any CRS:
+        a points layer with `points`'s locations. `method` is `nearest` (the pixel a point falls
+        in) or `bilinear` (the four pixels around it); it defaults from the catalog."""
+        params = {"method": method} if method else {}
+        return self.twin._new("core/sample@1", [self, points], **params)
 
     def resample(self, to: str, method: str | None = None) -> Layer:
         """The layer on the finer time axis `to`, from its first step to the end of its last

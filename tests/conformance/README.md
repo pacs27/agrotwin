@@ -30,7 +30,7 @@ Add error codes: `UnknownOp`, `WrongArity`, `InvalidParam`, `InvalidExpr` (a for
 
 `run` cases (`run: true`, engine only) execute the graph over small rasters bound to `core/input@1` nodes and compare every output within `tolerance`. `null` is nodata. The case lists `tiles`; the output must be the same for each tile size, which is what `halo` in the op manifest guarantees. An output of `core/aggregate@1` is a 1×N raster with one value per zone in ascending label order; its labels are the extra output `<id>:zones`.
 
-Inputs whose source sets `crs`, `resolution` and `bbox` must be bound with exactly the pixels that grid has. A points input (`points: [[x, y], ...]`) is bound as one row, one value per point. An output may list `width` and `height` to check its grid (a `core/regrid@1`, `core/reproject@1` or `core/on@*` output is on its own grid, not its input's; `core/on@2` also takes a template in another CRS). The Rust runner builds `twin-run` with `--features gdal`, which `core/reproject@1` needs.
+Inputs whose source sets `crs`, `resolution` and `bbox` must be bound with exactly the pixels that grid has. A points input (`points: [[x, y], ...]`) is bound as one row, one value per point. An output may list `width` and `height` to check its grid (a `core/regrid@1`, `core/reproject@1` or `core/on@*` output is on its own grid, not its input's; `core/on@2` also takes a template in another CRS). A `core/sample@1` output is the points of its second input, one value per point, in that input's CRS. The Rust runner builds `twin-run` with `--features gdal`, which `core/reproject@1` needs.
 
 ```
 cases/run-focal-mean/
