@@ -453,7 +453,17 @@ fn mem_dataset(image: &Image, data: &mut [f64]) -> Result<Dataset, Error> {
 /// replaced) with GDAL's warper. Pixels of `src` that are `NaN` are left out; a new pixel with
 /// nothing under it is `NaN`. Coordinates are transformed exactly (no approximation), so a part
 /// of a grid gives the same pixels as the whole.
-pub fn warp(src: &Image, dst: &mut Image, method: Resample) -> Result<(), Error> {
+///
+/// `scale` is new pixels per old pixel along x and y, which sets how wide the resampling kernel
+/// is. GDAL works it out from the size of the images when it is `None`; a caller that warps a grid
+/// in parts passes the scale of the whole, or each part gets a slightly different kernel (GDAL
+/// before 3.10 measures it per part).
+pub fn warp(
+    src: &Image,
+    dst: &mut Image,
+    method: Resample,
+    scale: Option<[f64; 2]>,
+) -> Result<(), Error> {
     if src.data.len() != src.width * src.height || src.width == 0 || src.height == 0 {
         return Err(Error {
             detail: format!(
@@ -477,22 +487,60 @@ pub fn warp(src: &Image, dst: &mut Image, method: Resample) -> Result<(), Error>
         Resample::Min => sys::GDALResampleAlg::GRA_Min,
         Resample::Max => sys::GDALResampleAlg::GRA_Max,
     };
-    // SAFETY: both datasets are live for the call; null WKT means "the dataset's own CRS"; a
-    // zero error threshold asks for exact transforms. `out` holds width*height f64.
+    // SAFETY: both datasets are live for the whole warp. The arrays and option list handed to the
+    // warp options are allocated by CPL and freed by GDALDestroyWarpOptions; the transformer is
+    // exact (no approximation) and destroyed after the operation that uses it. `out` holds
+    // width*height f64.
     unsafe {
         sys::CPLErrorReset();
-        let status = sys::GDALReprojectImage(
-            source.0,
-            ptr::null(),
-            target.0,
-            ptr::null(),
-            alg,
-            0.0,
-            0.0,
-            None,
-            ptr::null_mut(),
-            ptr::null_mut(),
-        );
+        let transformer =
+            sys::GDALCreateGenImgProjTransformer2(source.0, target.0, ptr::null_mut());
+        if transformer.is_null() {
+            return Err(fail("cannot transform", Path::new("an in-memory raster")));
+        }
+        let options = sys::GDALCreateWarpOptions();
+        let o = &mut *options;
+        o.eResampleAlg = alg;
+        o.eWorkingDataType = sys::GDALDataType::GDT_Float64;
+        o.hSrcDS = source.0;
+        o.hDstDS = target.0;
+        o.nBandCount = 1;
+        o.panSrcBands = sys::CPLMalloc(size_of::<c_int>()).cast();
+        *o.panSrcBands = 1;
+        o.panDstBands = sys::CPLMalloc(size_of::<c_int>()).cast();
+        *o.panDstBands = 1;
+        o.padfSrcNoDataReal = sys::CPLMalloc(size_of::<f64>()).cast();
+        *o.padfSrcNoDataReal = f64::NAN;
+        o.padfDstNoDataReal = sys::CPLMalloc(size_of::<f64>()).cast();
+        *o.padfDstNoDataReal = f64::NAN;
+        o.pfnTransformer = Some(sys::GDALGenImgProjTransform);
+        o.pTransformerArg = transformer;
+        let mut set = |key: &CStr, value: String| {
+            let value = CString::new(value).expect("a number has no NUL");
+            o.papszWarpOptions =
+                sys::CSLSetNameValue(o.papszWarpOptions, key.as_ptr(), value.as_ptr());
+        };
+        set(c"INIT_DEST", "NO_DATA".to_string());
+        if let Some([x, y]) = scale {
+            set(c"XSCALE", format!("{x:.17}"));
+            set(c"YSCALE", format!("{y:.17}"));
+        }
+        let operation = sys::GDALCreateWarpOperation(options);
+        let status = if operation.is_null() {
+            sys::CPLErr::CE_Failure
+        } else {
+            let status = sys::GDALChunkAndWarpImage(
+                operation,
+                0,
+                0,
+                dst.width as c_int,
+                dst.height as c_int,
+            );
+            sys::GDALDestroyWarpOperation(operation);
+            status
+        };
+        sys::GDALDestroyWarpOptions(options);
+        sys::GDALDestroyGenImgProjTransformer(transformer);
         if status != sys::CPLErr::CE_None {
             return Err(fail("cannot warp", Path::new("an in-memory raster")));
         }
@@ -595,7 +643,7 @@ mod tests {
             data: vec![],
             ..image()
         };
-        warp(&src, &mut dst, Resample::Nearest).unwrap();
+        warp(&src, &mut dst, Resample::Nearest, None).unwrap();
         assert_eq!(dst.data[..2], src.data[..2]);
         assert!(dst.data[2].is_nan());
         assert_eq!(dst.data[3..], src.data[3..]);
@@ -619,18 +667,37 @@ mod tests {
             geo_transform: [-3.1, 0.2, 0.0, 38.05, 0.0, -0.2],
             projection_wkt: "EPSG:4326".to_string(),
         };
-        warp(&src, &mut dst, Resample::Sum).unwrap();
+        warp(&src, &mut dst, Resample::Sum, None).unwrap();
         assert!((dst.data[0] - 10.0).abs() < 1e-6, "{:?}", dst.data);
-        // GDAL weights each old pixel by its share of the new one's footprint as it sees it, so
-        // a mean of different values is near, not at, 2.5; a constant field stays constant.
-        warp(&src, &mut dst, Resample::Average).unwrap();
-        assert!((dst.data[0] - 2.5).abs() < 0.1, "{:?}", dst.data);
-        let flat = Image {
-            data: vec![7.0; 4],
-            ..src.clone()
+        // The other statistics on a 40x40 km field that covers the new pixel whole (GDAL 3.8
+        // leaves a mean over a partly covered pixel as nodata; later versions average what is
+        // there). GDAL weights each old pixel by its share of the new one's footprint as it sees
+        // it, so the mean of 1..4 is near, not at, 2.5; a constant field stays constant.
+        let field = Image {
+            width: 40,
+            height: 40,
+            data: (0..1600)
+                .map(|i| ((i / 40 + i % 40) % 4 + 1) as f64)
+                .collect(),
+            geo_transform: [480_000.0, 1000.0, 0.0, 4_220_000.0, 0.0, -1000.0],
+            projection_wkt: "EPSG:32630".to_string(),
         };
-        for method in [Resample::Average, Resample::Min, Resample::Max] {
-            warp(&flat, &mut dst, method).unwrap();
+        for (method, want, tol) in [
+            (Resample::Average, 2.5, 0.1),
+            (Resample::Min, 1.0, 1e-9),
+            (Resample::Max, 4.0, 1e-9),
+        ] {
+            warp(&field, &mut dst, method, None).unwrap();
+            assert!(
+                (dst.data[0] - want).abs() < tol,
+                "{method:?}: {:?}",
+                dst.data
+            );
+            let flat = Image {
+                data: vec![7.0; 1600],
+                ..field.clone()
+            };
+            warp(&flat, &mut dst, method, None).unwrap();
             assert!(
                 (dst.data[0] - 7.0).abs() < 1e-9,
                 "{method:?}: {:?}",
@@ -639,7 +706,7 @@ mod tests {
         }
         // Far from the data: nodata.
         dst.geo_transform = [10.0, 0.2, 0.0, 50.0, 0.0, -0.2];
-        warp(&src, &mut dst, Resample::Nearest).unwrap();
+        warp(&src, &mut dst, Resample::Nearest, None).unwrap();
         assert!(dst.data[0].is_nan());
     }
 

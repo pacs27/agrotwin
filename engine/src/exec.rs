@@ -312,16 +312,15 @@ pub fn execute(
                 ));
             }
             let crs = |s: &Spec| s.crs.clone().expect("checked by graph.add");
-            reprojections.insert(
-                i,
-                Reprojection {
-                    src: grid_of(src),
-                    src_crs: crs(src),
-                    dst: grid_of(dst),
-                    dst_crs: crs(dst),
-                    method,
-                },
-            );
+            let r = Reprojection::new(grid_of(src), crs(src), grid_of(dst), crs(dst), method)
+                .map_err(|e| {
+                    error(
+                        Code::BadInput,
+                        format!("cannot reproject `{}`: {}", node.id, e.detail),
+                        e.fix,
+                    )
+                })?;
+            reprojections.insert(i, r);
             continue;
         }
         regrids.insert(i, (grid_of(src), grid_of(dst), method));

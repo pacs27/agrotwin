@@ -12,6 +12,9 @@ pub(crate) struct Reprojection {
     pub dst: Grid,
     pub dst_crs: String,
     pub method: Method,
+    /// New pixels per old pixel along x and y over the whole grid, so every tile resamples with
+    /// the same kernel.
+    scale: Option<[f64; 2]>,
 }
 
 /// Why a reprojection could not run, with what to do about it.
@@ -44,25 +47,58 @@ fn edge(grid: &Grid, region: Window) -> Vec<[f64; 2]> {
     points
 }
 
+/// The box, in old pixels, that the edge of `region` of the new grid lands on.
+fn footprint(r: &Reprojection, region: Window) -> Result<Option<[f64; 4]>, Failure> {
+    let mut points = edge(&r.dst, region);
+    transform(&r.dst_crs, &r.src_crs, &mut points)?;
+    let (mut u0, mut u1, mut v0, mut v1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for [x, y] in points.into_iter().filter(|p| p[0].is_finite()) {
+        let (u, v) = ((x - r.src.xmin) / r.src.res, (r.src.ymax - y) / r.src.res);
+        (u0, u1, v0, v1) = (u0.min(u), u1.max(u), v0.min(v), v1.max(v));
+    }
+    Ok((u0 <= u1).then_some([u0, u1, v0, v1]))
+}
+
 impl Reprojection {
+    pub fn new(
+        src: Grid,
+        src_crs: String,
+        dst: Grid,
+        dst_crs: String,
+        method: Method,
+    ) -> Result<Self, Failure> {
+        let mut r = Self {
+            src,
+            src_crs,
+            dst,
+            dst_crs,
+            method,
+            scale: None,
+        };
+        let whole = Window {
+            x0: 0,
+            y0: 0,
+            x1: r.dst.width,
+            y1: r.dst.height,
+        };
+        r.scale = footprint(&r, whole)?.and_then(|[u0, u1, v0, v1]| {
+            let s = [
+                r.dst.width as f64 / (u1 - u0),
+                r.dst.height as f64 / (v1 - v0),
+            ];
+            s.iter().all(|v| v.is_finite() && *v > 0.0).then_some(s)
+        });
+        Ok(r)
+    }
+
     /// The pixels of the old grid that `region` of the new one reads, or `None` when it falls
     /// outside the old grid (or outside where PROJ can carry it over). The edge of the region is
     /// carried to the old CRS and its box widened by the reach of the resampling kernel, which
     /// grows with how many old pixels fit in a new one.
     pub fn source_window(&self, region: Window) -> Result<Option<Window>, Failure> {
-        let mut points = edge(&self.dst, region);
-        transform(&self.dst_crs, &self.src_crs, &mut points)?;
-        let (mut u0, mut u1, mut v0, mut v1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
-        for [x, y] in points.into_iter().filter(|p| p[0].is_finite()) {
-            let (u, v) = (
-                (x - self.src.xmin) / self.src.res,
-                (self.src.ymax - y) / self.src.res,
-            );
-            (u0, u1, v0, v1) = (u0.min(u), u1.max(u), v0.min(v), v1.max(v));
-        }
-        if u0 > u1 {
+        let Some([u0, u1, v0, v1]) = footprint(self, region)? else {
             return Ok(None);
-        }
+        };
         let ratio = ((u1 - u0) / region.width() as f64).max((v1 - v0) / region.height() as f64);
         let margin = 2.0 + (ratio - 1e-6).ceil();
         let clamp = |v: f64, n: usize| v.max(0.0).min(n as f64) as usize;
@@ -98,6 +134,7 @@ impl Reprojection {
             (values, window, place(&self.src, window), &self.src_crs),
             (region, place(&self.dst, region), &self.dst_crs),
             self.method,
+            self.scale,
         )
     }
 }
@@ -131,6 +168,7 @@ fn warp(
     (values, window, src_gt, src_crs): Placed,
     (region, dst_gt, dst_crs): (Window, [f64; 6], &str),
     method: Method,
+    scale: Option<[f64; 2]>,
 ) -> Result<Vec<f64>, Failure> {
     use agrotwin_gdal::{Image, Resample};
     let src = Image {
@@ -155,7 +193,7 @@ fn warp(
         Method::Min => Resample::Min,
         Method::Max => Resample::Max,
     };
-    agrotwin_gdal::warp(&src, &mut dst, method).map_err(|e| Failure {
+    agrotwin_gdal::warp(&src, &mut dst, method, scale).map_err(|e| Failure {
         detail: e.detail,
         fix: e.fix,
     })?;
@@ -163,7 +201,12 @@ fn warp(
 }
 
 #[cfg(not(feature = "gdal"))]
-fn warp(_: Placed, _: (Window, [f64; 6], &str), _: Method) -> Result<Vec<f64>, Failure> {
+fn warp(
+    _: Placed,
+    _: (Window, [f64; 6], &str),
+    _: Method,
+    _: Option<[f64; 2]>,
+) -> Result<Vec<f64>, Failure> {
     Err(unavailable())
 }
 
@@ -182,14 +225,14 @@ mod tests {
 
     /// 10 m pixels in ETRS89 / UTM 30N onto 10 m pixels of WGS 84 / UTM 30N shifted half a pixel:
     /// the two datums are within a metre here, so nearest picks the pixel under each centre.
+    fn onto(dst: Grid, dst_crs: &str, method: Method) -> Reprojection {
+        let src = Grid::new(&[500_000.0, 4_200_000.0, 500_200.0, 4_200_200.0], "10m").unwrap();
+        Reprojection::new(src, "EPSG:25830".into(), dst, dst_crs.into(), method).unwrap()
+    }
+
     fn shifted() -> Reprojection {
-        Reprojection {
-            src: Grid::new(&[500_000.0, 4_200_000.0, 500_200.0, 4_200_200.0], "10m").unwrap(),
-            src_crs: "EPSG:25830".to_string(),
-            dst: Grid::new(&[500_050.0, 4_200_050.0, 500_150.0, 4_200_150.0], "10m").unwrap(),
-            dst_crs: "EPSG:32630".to_string(),
-            method: Method::Nearest,
-        }
+        let dst = Grid::new(&[500_050.0, 4_200_050.0, 500_150.0, 4_200_150.0], "10m").unwrap();
+        onto(dst, "EPSG:32630", Method::Nearest)
     }
 
     #[test]
@@ -200,21 +243,15 @@ mod tests {
         // between the datums); the margin adds 3 a side, and a pixel more where it rounds out.
         assert!(w.x0 == 2 && w.y0 == 2 && (18..=19).contains(&w.x1), "{w:?}");
         assert!((18..=19).contains(&w.y1), "{w:?}");
-        let far = Reprojection {
-            dst: Grid::new(&[600_000.0, 4_200_000.0, 600_100.0, 4_200_100.0], "10m").unwrap(),
-            ..shifted()
-        };
+        let far = Grid::new(&[600_000.0, 4_200_000.0, 600_100.0, 4_200_100.0], "10m").unwrap();
+        let far = onto(far, "EPSG:32630", Method::Nearest);
         assert_eq!(far.source_window(all(&far.dst)).unwrap(), None);
     }
 
     #[test]
     fn tiles_give_the_same_pixels_as_the_whole() {
-        let r = Reprojection {
-            method: Method::Bilinear,
-            dst: Grid::new(&[-2.9998, 37.9478, -2.9983, 37.9493], "0.0001deg").unwrap(),
-            dst_crs: "EPSG:4326".to_string(),
-            ..shifted()
-        };
+        let dst = Grid::new(&[-2.9998, 37.9478, -2.9983, 37.9493], "0.0001deg").unwrap();
+        let r = onto(dst, "EPSG:4326", Method::Bilinear);
         let values: Vec<f64> = (0..r.src.width * r.src.height).map(|i| i as f64).collect();
         let run = |region: Window| {
             let w = r.source_window(region).unwrap().unwrap();
