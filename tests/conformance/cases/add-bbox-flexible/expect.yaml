@@ -1,0 +1,6 @@
+add: true
+specs:
+  a: {bbox: [0, 0, 40, 20]}
+  ab: {crs: "EPSG:32630", resolution: 10m, bbox: [0, 0, 40, 20]}
+normalized:
+  a: {bbox: "[0, 0, 40, 20]"}

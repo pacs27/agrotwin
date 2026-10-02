@@ -574,15 +574,16 @@ impl Operator for OnnxModel {
         if matches!(self.adapter, Adapter::Detection(_)) {
             self.min_score(params)?;
         }
-        let (freq, crs, resolution) = unify_inputs(inputs)?;
-        self.check_resolution(resolution.as_deref())?;
+        let shared = unify_inputs(inputs)?;
+        self.check_resolution(shared.resolution.as_deref())?;
         Ok(Spec {
             variable: Some(self.out_alias.clone()),
             units: self.out_units.clone(),
             kind: Kind::Pointwise,
-            freq,
-            crs,
-            resolution,
+            freq: shared.freq,
+            crs: shared.crs,
+            resolution: shared.resolution,
+            bbox: shared.bbox,
         })
     }
 

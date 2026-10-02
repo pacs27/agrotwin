@@ -30,6 +30,8 @@ Add error codes: `UnknownOp`, `WrongArity`, `InvalidParam`, `InvalidExpr` (a for
 
 `run` cases (`run: true`, engine only) execute the graph over small rasters bound to `core/input@1` nodes and compare every output within `tolerance`. `null` is nodata. The case lists `tiles`; the output must be the same for each tile size, which is what `halo` in the op manifest guarantees. An output of `core/aggregate@1` is a 1×N raster with one value per zone in ascending label order; its labels are the extra output `<id>:zones`.
 
+Inputs whose source sets `crs`, `resolution` and `bbox` must be bound with exactly the pixels that grid has. An output may list `width` and `height` to check its grid (a `core/regrid@1` output is on its own grid, not its input's).
+
 ```
 cases/run-focal-mean/
   expect.yaml    # run: true

@@ -54,6 +54,7 @@ impl Operator for Scale {
             freq: inputs[0].freq.clone(),
             crs: inputs[0].crs.clone(),
             resolution: None,
+            bbox: None,
         })
     }
 
@@ -246,6 +247,7 @@ fn plugin_specs_are_canonicalized_and_checked() {
         freq: freq.map(str::to_string),
         crs: Some("epsg:32630".to_string()),
         resolution: None,
+        bbox: None,
     };
     let add = |s: Spec| {
         let mut r = Registry::new();
@@ -282,6 +284,7 @@ impl Operator for Columns {
             freq: None,
             crs: None,
             resolution: None,
+            bbox: None,
         })
     }
     fn compute(&self, _: &[&[f64]], _: &Params, w: Window) -> Result<Vec<f64>, PluginError> {

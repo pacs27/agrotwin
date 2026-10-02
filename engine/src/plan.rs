@@ -15,7 +15,7 @@ use crate::plugin::Registry;
 
 /// One node to run, with its inferred spec. Steps come in dependency order: every input of a
 /// step appears before it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Step {
     pub node: String,
     pub op: String,
@@ -25,7 +25,7 @@ pub struct Step {
 
 /// What the plan costs, known before reading data. `reads` are the sources, `computes` the ops
 /// over them and `outputs` the nodes nobody else consumes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Estimate {
     pub steps: usize,
     pub reads: usize,
@@ -33,7 +33,7 @@ pub struct Estimate {
     pub outputs: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Plan {
     pub steps: Vec<Step>,
     pub estimate: Estimate,
@@ -200,6 +200,7 @@ fn describe(spec: &Spec) -> String {
         Kind::Focal => "focal",
         Kind::Reduce => "reduce",
         Kind::Temporal => "temporal",
+        Kind::Regrid => "regrid",
     };
     let mut s = format!("[{}] {kind}", spec.units);
     for (label, value) in [
@@ -211,6 +212,9 @@ fn describe(spec: &Spec) -> String {
         if let Some(v) = value {
             let _ = write!(s, " {label}={v}");
         }
+    }
+    if let Some(b) = &spec.bbox {
+        let _ = write!(s, " bbox={}", crate::grid::bbox_text(b));
     }
     s
 }

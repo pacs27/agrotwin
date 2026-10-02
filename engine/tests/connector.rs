@@ -55,5 +55,10 @@ fn a_geotiff_keeps_its_grid_and_crs() {
     assert_eq!(layer.raster.data[0], 1.0);
     assert!(layer.raster.data[1].is_nan());
     assert_eq!(layer.spec.crs.as_deref(), Some("EPSG:32630"));
+    assert_eq!(layer.spec.resolution.as_deref(), Some("20m"));
+    assert_eq!(
+        layer.spec.bbox,
+        Some([500_000.0, 4_599_960.0, 500_040.0, 4_600_000.0])
+    );
     assert_eq!(layer.georef.unwrap().geo_transform, georef.geo_transform);
 }

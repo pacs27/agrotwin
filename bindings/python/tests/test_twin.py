@@ -80,6 +80,22 @@ def test_time_and_space_verbs():
     assert out[2] == [2.0, 6.0]
 
 
+def test_layers_on_different_grids_meet_through_regrid():
+    tw = Twin()
+    grid = {"crs": 32630, "bbox": [0, 0, 40, 20]}
+    fine = tw.input("fine", "mm", variable="rain", resolution="10m", **grid)
+    coarse = tw.input("coarse", "mm", resolution="20m", **grid)
+    with pytest.raises(agrotwin.AgrotwinError) as e:
+        fine + coarse
+    assert e.value.code == "Misaligned" and "core/regrid@1" in e.value.fix[0]
+    total = fine.regrid(like=coarse) + coarse  # the catalog says rain is averaged over area
+    assert total.spec["resolution"] == "20m"
+    w, h, data = total.load({"fine": [[1, 2, 3, 4], [5, 6, 7, 8]], "coarse": [[10, 20]]})
+    assert (w, h, data) == (2, 1, [13.5, 25.5])
+    plants = fine.regrid(resolution="20 metres", method="sum")
+    assert plants.spec["bbox"] == [0, 0, 40, 20] and plants.spec["kind"] == "regrid"
+
+
 def test_explain_and_plan():
     tw = Twin()
     a, b = tw.input("a", "mm"), tw.input("b", "mm")

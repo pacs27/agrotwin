@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: a, op: core/input@1, params: { units: m, crs: 32630, resolution: 10m, bbox: [0, 0, 40, 20] } }
+  - { id: t, op: core/input@1, params: { units: m, crs: 4326, resolution: 0.0001deg, bbox: [-4.0, 37.0, -3.999, 37.001] } }
+  - { id: r, op: core/regrid@1, inputs: [a, t], params: { method: nearest } }

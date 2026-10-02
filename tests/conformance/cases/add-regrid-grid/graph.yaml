@@ -1,0 +1,9 @@
+ir: agrotwin/1
+nodes:
+  - { id: ndvi, op: core/input@1, params: { units: "1", variable: ndvi, crs: 32630, resolution: 10m, bbox: [0, 0, 40, 20] } }
+  - { id: coarse, op: core/input@1, params: { units: mm, crs: 32630, resolution: 20m, bbox: [0, 0, 40, 20] } }
+  # the catalog says how: mean over area when pixels grow, bilinear when they shrink
+  - { id: ndvi_20, op: core/regrid@1, inputs: [ndvi], params: { resolution: "20 metres" } }
+  - { id: ndvi_5, op: core/regrid@1, inputs: [ndvi], params: { resolution: 5m, bbox: "0 0 20 20" } }
+  - { id: like, op: core/regrid@1, inputs: [ndvi, coarse], params: { method: " Nearest" } }
+  - { id: ratio, op: core/expr@1, inputs: [like, coarse], params: { expr: "coarse * like" } }

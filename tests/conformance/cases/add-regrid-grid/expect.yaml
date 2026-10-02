@@ -1,0 +1,10 @@
+add: true
+specs:
+  ndvi_20: {kind: regrid, variable: ndvi, units: "1", resolution: 20m, bbox: [0, 0, 40, 20]}
+  ndvi_5: {resolution: 5m, bbox: [0, 0, 20, 20]}
+  like: {crs: "EPSG:32630", resolution: 20m, bbox: [0, 0, 40, 20]}
+  ratio: {units: mm, resolution: 20m}
+normalized:
+  ndvi_20: {resolution: 20m}
+  ndvi_5: {bbox: "[0, 0, 20, 20]"}
+  like: {method: nearest}

@@ -1,8 +1,10 @@
 //! Local executor: runs a graph over rasters, one tile at a time.
 //!
-//! The output grid is cut into square tiles. For each tile the executor evaluates the graph
-//! over that window, widened by the `halo` of every neighborhood op on the way down, so a tile's
-//! result does not depend on where the cuts fall. Pointwise ops have halo 0.
+//! Every node has a grid: a bound input's raster, a `core/regrid@1` node's target, otherwise the
+//! one its inputs share (constants take the grid of whatever reads them). Each output's grid is
+//! cut into square tiles. For each tile the executor evaluates the graph over that window, widened
+//! by the `halo` of every neighborhood op on the way down and mapped through every regrid onto the
+//! pixels of the grid below, so a tile's result does not depend on where the cuts fall.
 //!
 //! Limits of this first executor: rasters live in memory (GDAL reads them whole, see
 //! `raster_io`), there is no fusion or caching between tiles, and nodata is `NaN`.
@@ -16,6 +18,7 @@ use std::sync::Arc;
 
 use crate::expr::Expr;
 use crate::graph::{self, Kind, Session, Spec};
+use crate::grid::{self, Grid, Method};
 use crate::ir::{Graph, Node};
 use crate::plugin::{Registry, Window};
 use crate::time::{Freq, FREQ_HELP};
@@ -170,22 +173,53 @@ impl Region {
     }
 }
 
+impl From<Region> for grid::Window {
+    fn from(r: Region) -> Self {
+        grid::Window {
+            x0: r.x0,
+            y0: r.y0,
+            x1: r.x1,
+            y1: r.y1,
+        }
+    }
+}
+
+impl From<grid::Window> for Region {
+    fn from(w: grid::Window) -> Self {
+        Region {
+            x0: w.x0,
+            y0: w.y0,
+            x1: w.x1,
+            y1: w.y1,
+        }
+    }
+}
+
+/// `(width, height)` of a grid in pixels.
+type Shape = (usize, usize);
+
 struct Run<'a> {
     graph: &'a Graph,
     index: HashMap<&'a str, usize>,
     units: HashMap<String, Unit>,
     /// Parsed `core/expr@1` formulas by node index.
     exprs: HashMap<usize, Expr>,
+    /// The old grid, the new one and the method of each `core/regrid@1` node, by node index.
+    regrids: HashMap<usize, (Grid, Grid, Method)>,
     inputs: &'a HashMap<String, Raster>,
-    width: usize,
-    height: usize,
+    /// The grid size of each node, `None` for those that take the size of their reader.
+    shapes: Vec<Option<Shape>>,
+    /// Size for a node that has none of its own and is asked for directly.
+    fallback: Shape,
     force_halo: Option<usize>,
     plugins: &'a Registry,
 }
 
 /// Runs `graph` and returns the rasters of the nodes in `want` (every node nothing else reads
-/// when `want` is empty). Every `core/input@1` node needs a raster in `inputs`, all of one
-/// shape; that shape is the grid. With no input the grid is 1x1.
+/// when `want` is empty). Every `core/input@1` node needs a raster in `inputs`; one with a `bbox`
+/// and `resolution` needs a raster of that many pixels. The inputs of an op must be on one grid
+/// (`core/regrid@1` moves a layer to another). A node with no grid of its own (only constants
+/// above it) is 1x1, or the size of the inputs when they all have one.
 pub fn execute(
     graph: &Graph,
     inputs: &HashMap<String, Raster>,
@@ -217,30 +251,38 @@ pub fn execute(
         .map(|(i, n)| (n.id.as_str(), i))
         .collect();
 
-    let mut shape: Option<(usize, usize)> = None;
     for node in graph.nodes.iter().filter(|n| n.op == "core/input@1") {
-        let Some(raster) = inputs.get(&node.id) else {
+        if !inputs.contains_key(&node.id) {
             return Err(error(
                 Code::BadInput,
                 format!("no raster for input node `{}`", node.id),
                 format!("bind a raster to `{}` when running the graph", node.id),
             ));
-        };
-        match shape {
-            Some(s) if s != (raster.width, raster.height) => {
-                return Err(error(
-                    Code::BadInput,
-                    format!(
-                        "input `{}` is {}x{} but another input is {}x{}",
-                        node.id, raster.width, raster.height, s.0, s.1
-                    ),
-                    "resample the inputs to one grid first",
-                ))
-            }
-            _ => shape = Some((raster.width, raster.height)),
         }
     }
-    let (width, height) = shape.unwrap_or((1, 1));
+    let shapes = node_shapes(graph, &index, inputs, &specs, &options.plugins)?;
+    let mut sizes: Vec<Shape> = inputs.values().map(|r| (r.width, r.height)).collect();
+    sizes.sort_unstable();
+    sizes.dedup();
+    let fallback = if sizes.len() == 1 { sizes[0] } else { (1, 1) };
+    let catalog = crate::catalog::Catalog::builtin();
+    let mut regrids = HashMap::new();
+    for (i, node) in graph.nodes.iter().enumerate() {
+        if node.op != "core/regrid@1" {
+            continue;
+        }
+        // `add_graph` accepted the node, so both grids exist and the method is known.
+        let (src, dst) = (&specs[&node.inputs[0]], &specs[&node.id]);
+        let grid_of = |s: &Spec| {
+            let (Some(b), Some(r)) = (&s.bbox, &s.resolution) else {
+                unreachable!("checked by graph.add")
+            };
+            Grid::new(b, r).expect("checked by graph.add")
+        };
+        let to = dst.resolution.as_deref().unwrap_or_default();
+        let method = graph::regrid_method(&catalog, node, src, to)?;
+        regrids.insert(i, (grid_of(src), grid_of(dst), method));
+    }
 
     let outputs: Vec<usize> = if want.is_empty() {
         let mut read = vec![false; graph.nodes.len()];
@@ -284,51 +326,59 @@ pub fn execute(
         index,
         units,
         exprs,
+        regrids,
         inputs,
-        width,
-        height,
+        shapes,
+        fallback,
         force_halo: options.force_halo,
         plugins: &options.plugins,
     };
 
     let tile = options.tile.max(1);
-    let (reduced, mapped): (Vec<usize>, Vec<usize>) = outputs
-        .iter()
-        .partition(|&&i| graph.nodes[i].op == "core/aggregate@1");
-    let mut out: HashMap<String, Raster> = mapped
-        .iter()
-        .map(|&i| {
-            (
-                graph.nodes[i].id.clone(),
-                Raster::filled(width, height, f64::NAN),
-            )
-        })
-        .collect();
-    let mut zonal: HashMap<usize, Zonal> = reduced.iter().map(|&i| (i, Zonal::default())).collect();
-    for y in (0..height).step_by(tile) {
-        for x in (0..width).step_by(tile) {
-            let region = Region {
-                x0: x,
-                y0: y,
-                x1: (x + tile).min(width),
-                y1: (y + tile).min(height),
-            };
-            let mut cache = HashMap::new();
-            for &i in &mapped {
-                let values = run.eval(i, region, &mut cache)?;
-                let target = out.get_mut(&graph.nodes[i].id).expect("allocated above");
-                for row in 0..region.height() {
-                    let at = (region.y0 + row) * width + region.x0;
-                    target.data[at..at + region.width()]
-                        .copy_from_slice(&values[row * region.width()..(row + 1) * region.width()]);
+    // Outputs on one grid share their tiles (and what they compute in common).
+    let mut by_shape: std::collections::BTreeMap<Shape, Vec<usize>> = Default::default();
+    for &i in &outputs {
+        by_shape.entry(run.shape(i)).or_default().push(i);
+    }
+    let mut out: HashMap<String, Raster> = HashMap::new();
+    let mut zonal: HashMap<usize, Zonal> = HashMap::new();
+    for ((width, height), nodes) in by_shape {
+        let (reduced, mapped): (Vec<usize>, Vec<usize>) = nodes
+            .iter()
+            .partition(|&&i| graph.nodes[i].op == "core/aggregate@1");
+        for &i in &mapped {
+            let empty = Raster::filled(width, height, f64::NAN);
+            out.insert(graph.nodes[i].id.clone(), empty);
+        }
+        for &i in &reduced {
+            zonal.insert(i, Zonal::default());
+        }
+        for y in (0..height).step_by(tile) {
+            for x in (0..width).step_by(tile) {
+                let region = Region {
+                    x0: x,
+                    y0: y,
+                    x1: (x + tile).min(width),
+                    y1: (y + tile).min(height),
+                };
+                let mut cache = HashMap::new();
+                for &i in &mapped {
+                    let values = run.eval(i, region, &mut cache)?;
+                    let target = out.get_mut(&graph.nodes[i].id).expect("allocated above");
+                    for row in 0..region.height() {
+                        let at = (region.y0 + row) * width + region.x0;
+                        target.data[at..at + region.width()].copy_from_slice(
+                            &values[row * region.width()..(row + 1) * region.width()],
+                        );
+                    }
                 }
-            }
-            for &i in &reduced {
-                let cols = run.inputs_of(&graph.nodes[i], region, &mut cache)?;
-                zonal
-                    .get_mut(&i)
-                    .expect("allocated above")
-                    .add(&cols[0], &cols[1]);
+                for &i in &reduced {
+                    let cols = run.inputs_of(&graph.nodes[i], region, &mut cache)?;
+                    zonal
+                        .get_mut(&i)
+                        .expect("allocated above")
+                        .add(&cols[0], &cols[1]);
+                }
             }
         }
     }
@@ -349,6 +399,99 @@ pub fn execute(
         out.insert(node.id.clone(), Raster::new(values.len(), 1, values)?);
     }
     Ok(out)
+}
+
+/// The grid size of every node (see [`Run::shapes`]): a bound input's raster (which must match its
+/// `bbox` and `resolution` when it has them), a regrid's target grid, a source plugin's own grid,
+/// otherwise the size its inputs share.
+fn node_shapes(
+    graph: &Graph,
+    index: &HashMap<&str, usize>,
+    inputs: &HashMap<String, Raster>,
+    specs: &HashMap<String, Spec>,
+    plugins: &Registry,
+) -> Result<Vec<Option<Shape>>, Error> {
+    fn own_grid(spec: &Spec) -> Option<Shape> {
+        let grid = Grid::new(spec.bbox.as_ref()?, spec.resolution.as_deref()?).ok()?;
+        Some((grid.width, grid.height))
+    }
+    fn visit(
+        i: usize,
+        graph: &Graph,
+        index: &HashMap<&str, usize>,
+        inputs: &HashMap<String, Raster>,
+        specs: &HashMap<String, Spec>,
+        plugins: &Registry,
+        memo: &mut Vec<Option<Option<Shape>>>,
+    ) -> Result<Option<Shape>, Error> {
+        if let Some(known) = memo[i] {
+            return Ok(known);
+        }
+        let node = &graph.nodes[i];
+        let spec = &specs[&node.id];
+        let shape = match node.op.as_str() {
+            "core/input@1" => {
+                let r = &inputs[&node.id];
+                if let Some((w, h)) = own_grid(spec) {
+                    if (w, h) != (r.width, r.height) {
+                        return Err(error(
+                            Code::BadInput,
+                            format!(
+                                "input `{}` is {}x{} but its bbox and resolution make it {w}x{h}",
+                                node.id, r.width, r.height
+                            ),
+                            format!(
+                                "bind a {w}x{h} raster to `{}`, or fix its `bbox`/`resolution`",
+                                node.id
+                            ),
+                        ));
+                    }
+                }
+                Some((r.width, r.height))
+            }
+            "core/regrid@1" => own_grid(spec),
+            op if node.inputs.is_empty() && plugins.get(op).is_some() => own_grid(spec),
+            _ => {
+                let mut shared: Option<(Shape, &str)> = None;
+                for id in &node.inputs {
+                    let Some(s) = visit(
+                        index[id.as_str()],
+                        graph,
+                        index,
+                        inputs,
+                        specs,
+                        plugins,
+                        memo,
+                    )?
+                    else {
+                        continue;
+                    };
+                    match shared {
+                        Some((have, first)) if have != s => {
+                            return Err(error(
+                                Code::BadInput,
+                                format!(
+                                    "`{}` reads inputs on different grids: `{first}` is {}x{} and `{id}` is {}x{}",
+                                    node.id, have.0, have.1, s.0, s.1
+                                ),
+                                "put them on one grid with core/regrid@1 (inputs `[layer, template]`); \
+                                 their sources need `crs`, `resolution` and `bbox`",
+                            ))
+                        }
+                        None => shared = Some((s, id)),
+                        _ => {}
+                    }
+                }
+                shared.map(|(s, _)| s)
+            }
+        };
+        memo[i] = Some(shape);
+        Ok(shape)
+    }
+    let mut memo = vec![None; graph.nodes.len()];
+    (0..graph.nodes.len())
+        .map(|i| visit(i, graph, index, inputs, specs, plugins, &mut memo))
+        .collect()
 }
 
 /// Time aggregates and resamples, and plugin ops of kind `temporal`: the nodes that read one time
@@ -527,6 +670,14 @@ fn as_input(node: &Node, spec: &Spec) -> Node {
     }
     if let Some(f) = &spec.freq {
         params.insert("freq".into(), f.clone().into());
+    }
+    for (key, value) in [("crs", &spec.crs), ("resolution", &spec.resolution)] {
+        if let Some(v) = value {
+            params.insert(key.into(), v.clone().into());
+        }
+    }
+    if let Some(b) = &spec.bbox {
+        params.insert("bbox".into(), grid::bbox_value(b));
     }
     Node {
         id: node.id.clone(),
@@ -852,6 +1003,11 @@ impl Zonal {
 type Cache = HashMap<(usize, Region), std::rc::Rc<Vec<f64>>>;
 
 impl Run<'_> {
+    /// `(width, height)` of node `i`'s grid.
+    fn shape(&self, i: usize) -> Shape {
+        self.shapes[i].unwrap_or(self.fallback)
+    }
+
     fn halo(&self, node: &Node) -> usize {
         match (self.force_halo, graph::halo(node)) {
             (_, 0) => 0,
@@ -893,7 +1049,7 @@ impl Run<'_> {
                 let raster = &self.inputs[&node.id];
                 let mut v = Vec::with_capacity(w * h);
                 for y in region.y0..region.y1 {
-                    let at = y * self.width;
+                    let at = y * raster.width;
                     v.extend_from_slice(&raster.data[at + region.x0..at + region.x1]);
                 }
                 v
@@ -967,9 +1123,21 @@ impl Run<'_> {
             "core/focal_mean@1" => {
                 let r = graph::halo(node);
                 let reach = self.halo(node);
-                let wide = region.grow(reach, self.width, self.height);
+                let (width, height) = self.shape(i);
+                let wide = region.grow(reach, width, height);
                 let a = self.eval(self.index[node.inputs[0].as_str()], wide, cache)?;
-                focal_mean(&a, wide, region, r, self.width, self.height)
+                focal_mean(&a, wide, region, r, width, height)
+            }
+            "core/regrid@1" => {
+                let (src, dst, method) = &self.regrids[&i];
+                match grid::source_window(src, dst, region.into(), *method) {
+                    None => vec![f64::NAN; w * h],
+                    Some(window) => {
+                        let input = self.index[node.inputs[0].as_str()];
+                        let values = self.eval(input, window.into(), cache)?;
+                        grid::regrid(&values, src, window, dst, region.into(), *method)
+                    }
+                }
             }
             other if self.plugins.get(other).is_some() => {
                 let op = self.plugins.get(other).expect("checked");
@@ -980,7 +1148,8 @@ impl Run<'_> {
                     (Some(forced), _) => forced,
                     (None, h) => h,
                 };
-                let wide = region.grow(reach, self.width, self.height);
+                let (width, height) = self.shape(i);
+                let wide = region.grow(reach, width, height);
                 let (ww, wh) = (wide.width(), wide.height());
                 let cols = self.inputs_of(node, wide, cache)?;
                 let slices: Vec<&[f64]> = cols.iter().map(|c| c.as_slice()).collect();
@@ -1023,13 +1192,11 @@ impl Run<'_> {
                     kept
                 }
             }
-            other => {
-                return Err(error(
-                    Code::Invalid,
-                    format!("the executor does not run `{other}`"),
-                    "use core/const, input, add, mul, convert, focal_mean, expr, where or clip",
-                ))
-            }
+            other => return Err(error(
+                Code::Invalid,
+                format!("the executor does not run `{other}`"),
+                "use core/const, input, add, mul, convert, focal_mean, expr, where, clip or regrid",
+            )),
         };
         let values = std::rc::Rc::new(values);
         cache.insert((i, region), values.clone());
@@ -1190,6 +1357,60 @@ nodes:
         );
         let e = execute(&g, &HashMap::new(), &["nope"], Options::default()).unwrap_err();
         assert_eq!(e.code, Code::UnknownOutput);
+    }
+
+    #[test]
+    fn regrid_then_a_filter_is_the_same_for_every_tile_size() {
+        // 6x4 at 10 m, up to 5 m (12x8) by bilinear, smoothed, back down to 20 m (3x2) by mean.
+        let g = graph(
+            "ir: agrotwin/1
+nodes:
+  - { id: a, op: core/input@1, params: { units: mm, crs: 32630, resolution: 10m, bbox: [0, 0, 60, 40] } }
+  - { id: up, op: core/regrid@1, inputs: [a], params: { resolution: 5m, method: bilinear } }
+  - { id: smooth, op: core/focal_mean@1, inputs: [up], params: { radius: 2 } }
+  - { id: down, op: core/regrid@1, inputs: [smooth], params: { resolution: 20m, method: mean } }
+",
+        );
+        let a = Raster::new(6, 4, (0..24).map(|v| f64::from(v * v % 7)).collect()).unwrap();
+        let run = |tile| {
+            let options = Options {
+                tile,
+                ..Options::default()
+            };
+            execute(&g, &input("a", a.clone()), &[], options).unwrap()["down"].clone()
+        };
+        let whole = run(256);
+        assert_eq!((whole.width, whole.height), (3, 2));
+        for tile in [1, 2, 3] {
+            let got = run(tile);
+            for (x, y) in got.data.iter().zip(&whole.data) {
+                assert!(
+                    (x - y).abs() < 1e-12,
+                    "tile {tile}: {:?} != {:?}",
+                    got.data,
+                    whole.data
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_input_must_have_the_pixels_its_grid_says() {
+        let g = graph(
+            "ir: agrotwin/1
+nodes:
+  - { id: a, op: core/input@1, params: { crs: 32630, resolution: 10m, bbox: [0, 0, 40, 20] } }
+",
+        );
+        let e = execute(
+            &g,
+            &input("a", Raster::filled(3, 2, 1.0)),
+            &[],
+            Options::default(),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::BadInput);
+        assert!(e.detail.contains("4x2") && e.fix.contains("4x2"), "{e}");
     }
 
     #[test]

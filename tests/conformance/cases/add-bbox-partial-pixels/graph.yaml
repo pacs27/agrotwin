@@ -1,0 +1,4 @@
+ir: agrotwin/1
+nodes:
+  # 45 m is four and a half 10 m pixels
+  - { id: a, op: core/input@1, params: { units: m, crs: 32630, resolution: 10m, bbox: [0, 0, 45, 20] } }

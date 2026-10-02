@@ -1,0 +1,9 @@
+ir: agrotwin/1
+nodes:
+  - { id: fine, op: core/input@1, params: { units: mm, crs: 32630, resolution: 10m, bbox: [0, 0, 40, 20] } }
+  - { id: coarse, op: core/input@1, params: { units: mm, crs: 32630, resolution: 20m, bbox: [0, 0, 40, 20] } }
+  - { id: mean_20, op: core/regrid@1, inputs: [fine, coarse], params: { method: mean } }
+  - { id: sum_20, op: core/regrid@1, inputs: [fine], params: { resolution: 20m, method: sum } }
+  - { id: diff, op: core/expr@1, inputs: [mean_20, coarse], params: { expr: "mean_20 - coarse" } }
+  - { id: up, op: core/regrid@1, inputs: [coarse, fine], params: { method: nearest } }
+  - { id: shifted, op: core/regrid@1, inputs: [fine], params: { bbox: [20, 0, 60, 20], method: nearest } }

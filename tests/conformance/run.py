@@ -72,10 +72,17 @@ def rust_outcome(graph_file: Path, binary: str = "twin-check") -> dict:
     """What the engine says about a graph, via its `twin-check` (or `twin-add`) binary."""
     cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-engine", "--bin", binary]
     done = subprocess.run(
-        [*cmd, "--", str(graph_file)], capture_output=True, text=True, cwd=ROOT, check=False
+        [*cmd, "--", str(graph_file)],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        check=False,
     )
     if done.returncode != 0:
-        return {"valid": False, "error": {"code": "RunnerFailure", "where": done.stderr.strip()}}
+        return {
+            "valid": False,
+            "error": {"code": "RunnerFailure", "where": done.stderr.strip()},
+        }
     return json.loads(done.stdout)
 
 
@@ -119,7 +126,10 @@ def rust_run(graph_file: Path, inputs: dict, tile: int) -> dict:
         check=False,
     )
     if done.returncode != 0:
-        return {"valid": False, "error": {"code": "RunnerFailure", "detail": done.stderr.strip()}}
+        return {
+            "valid": False,
+            "error": {"code": "RunnerFailure", "detail": done.stderr.strip()},
+        }
     return json.loads(done.stdout)
 
 
@@ -141,6 +151,9 @@ def run_mismatch(expect: dict, graph_file: Path, impl: str = "rust") -> str | No
             values = got["outputs"].get(node, {}).get("data")
             if values is None or len(values) != len(want["data"]):
                 return f"tile {tile}, {node}: expected {len(want['data'])} values, got {values}"
+            for side in ("width", "height"):
+                if side in want and got["outputs"][node].get(side) != want[side]:
+                    return f"tile {tile}, {node}: expected {side} {want[side]}, got {got['outputs'][node].get(side)}"
             if "times" in want and got["outputs"][node].get("times") != want["times"]:
                 return f"tile {tile}, {node}: expected times {want['times']}, got {got['outputs'][node].get('times')}"
             for i, (w, g) in enumerate(zip(want["data"], values)):
@@ -210,7 +223,11 @@ def binding_run(graph_file: Path, inputs: dict, tile: int) -> dict:
     return {"valid": True, "outputs": outputs}
 
 
-IMPLS = {"python": python_outcome, "rust": rust_outcome, "python-binding": binding_outcome}
+IMPLS = {
+    "python": python_outcome,
+    "rust": rust_outcome,
+    "python-binding": binding_outcome,
+}
 # The reference validator only validates; `graph.add` inference lives in the engine.
 ADD_IMPLS = {"rust": rust_add_outcome, "python-binding": binding_add_outcome}
 SKIPPED = "skipped"

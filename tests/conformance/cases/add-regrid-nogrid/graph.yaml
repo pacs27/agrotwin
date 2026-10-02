@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  # no bbox: the engine cannot tell where the pixels are
+  - { id: a, op: core/input@1, params: { units: m, crs: 32630, resolution: 10m } }
+  - { id: r, op: core/regrid@1, inputs: [a], params: { resolution: 20m, method: mean } }

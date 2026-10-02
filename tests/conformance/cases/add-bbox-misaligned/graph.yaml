@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: a, op: core/input@1, params: { units: m, crs: 32630, resolution: 10m, bbox: [0, 0, 40, 20] } }
+  - { id: b, op: core/input@1, params: { units: m, crs: 32630, resolution: 10m, bbox: [10, 0, 50, 20] } }
+  - { id: ab, op: core/add@1, inputs: [a, b] }

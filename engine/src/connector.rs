@@ -2,8 +2,9 @@
 //! graph needs to bind it to a `core/input@1` node. It reads; it never decides what the numbers
 //! mean, so the caller says the `units` and the engine checks them (UCUM).
 //!
-//! GeoTIFF needs `--features gdal`. Vector files (GeoJSON) need spatial alignment (D7b-2c) to
-//! land on a grid and are refused for now with a `fix`.
+//! GeoTIFF needs `--features gdal`. A north-up GeoTIFF with square pixels in a CRS whose unit the
+//! engine knows gets its whole grid in the spec (`crs`, `resolution`, `bbox`). Vector files
+//! (GeoJSON) need a points domain to land on a grid and are refused for now with a `fix`.
 
 use std::path::Path;
 
@@ -61,8 +62,11 @@ pub fn read_file(path: impl AsRef<Path>, units: &str) -> Result<Layer, Error> {
         "csv" => (read_csv(path)?, None),
         "geojson" | "json" => {
             return Err(bad(
-                format!("{} is vector data, which needs a grid to land on", path.display()),
-                "rasterize it first, or wait for spatial alignment (D7b-2c); GeoTIFF and CSV grids work now",
+                format!(
+                    "{} is vector data, which needs a grid to land on",
+                    path.display()
+                ),
+                "rasterize it first (e.g. `gdal_rasterize`); GeoTIFF and CSV grids work now",
             ))
         }
         _ => {
@@ -76,6 +80,10 @@ pub fn read_file(path: impl AsRef<Path>, units: &str) -> Result<Layer, Error> {
     let resolution = georef
         .as_ref()
         .and_then(|g| pixel_size(g.geo_transform[1], crs.as_deref()));
+    let bbox = match (&georef, &resolution) {
+        (Some(g), Some(_)) => bbox_of(&g.geo_transform, raster.width, raster.height),
+        _ => None,
+    };
     Ok(Layer {
         raster,
         spec: Spec {
@@ -85,21 +93,28 @@ pub fn read_file(path: impl AsRef<Path>, units: &str) -> Result<Layer, Error> {
             freq: None,
             crs,
             resolution,
+            bbox,
         },
         georef,
     })
 }
 
-/// The pixel size with its unit, when the CRS says which one it is: degrees for `EPSG:4326`,
-/// metres for WGS 84 / UTM. Other CRSs are left unsaid rather than guessed.
+/// The pixel size with its unit, when the CRS says which one it is (see [`crate::grid::crs_unit`]).
+/// Other CRSs are left unsaid rather than guessed.
 fn pixel_size(step: f64, crs: Option<&str>) -> Option<String> {
-    let code: u32 = crs?.strip_prefix("EPSG:")?.parse().ok()?;
-    let unit = match code {
-        4326 => "deg",
-        32601..=32660 | 32701..=32760 => "m",
-        _ => return None,
-    };
+    let unit = crate::grid::crs_unit(crs?)?;
     crate::graph::resolution_canonical(&format!("{}{unit}", step.abs())).ok()
+}
+
+/// `[xmin, ymin, xmax, ymax]` of a north-up raster with square pixels; `None` for a rotated or
+/// stretched one, which needs GDAL to warp it first.
+fn bbox_of(gt: &[f64; 6], width: usize, height: usize) -> Option<crate::grid::Bbox> {
+    let square = gt[1] > 0.0 && (gt[1] + gt[5]).abs() <= 1e-9 * gt[1];
+    if gt[2] != 0.0 || gt[4] != 0.0 || !square {
+        return None;
+    }
+    let (xmax, ymin) = (gt[0] + width as f64 * gt[1], gt[3] + height as f64 * gt[5]);
+    Some([gt[0], ymin, xmax, gt[3]])
 }
 
 #[cfg(feature = "gdal")]

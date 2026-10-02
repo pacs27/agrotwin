@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use crate::catalog::Catalog;
 use crate::expr::Expr;
+use crate::grid::{self, Bbox, Grid, Method};
 use crate::ir::{Graph, Node};
 use crate::plugin::Registry;
 use crate::time::{Freq, FREQ_HELP};
@@ -34,12 +35,15 @@ pub enum Kind {
     /// Changes the time axis (`core/aggregate@1` with `dim: time`, `core/resample@1`): reads
     /// steps of a different period than it writes, so it runs over whole series.
     Temporal,
+    /// Changes the grid (`core/regrid@1`): reads pixels of another grid than it writes.
+    Regrid,
 }
 
 /// Inferred description of a node's output. `variable` is a catalog alias and is only set when
-/// the result is that quantity; a product of two layers is not one. `freq`, `crs` and `resolution` are set by
-/// sources and must agree between the inputs of an op.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// the result is that quantity; a product of two layers is not one. `freq`, `crs`, `resolution`
+/// and `bbox` are set by sources and must agree between the inputs of an op; `crs`, `bbox` and
+/// `resolution` together are the layer's grid (see [`crate::grid`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variable: Option<String>,
@@ -51,9 +55,12 @@ pub struct Spec {
     pub crs: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<String>,
+    /// `[xmin, ymin, xmax, ymax]` in the units of `crs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bbox: Option<Bbox>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Added {
     #[serde(rename = "ref")]
     pub reference: String,
@@ -164,6 +171,7 @@ const OPS: &[(&str, Arity)] = &[
     ("core/clip@1", Arity::Exactly(1)),
     ("core/aggregate@1", Arity::OneOrTwo),
     ("core/resample@1", Arity::Exactly(1)),
+    ("core/regrid@1", Arity::OneOrTwo),
 ];
 
 /// An open graph being built node by node.
@@ -285,6 +293,7 @@ impl Session {
             "core/clip@1" => infer_clip(node, inputs[0])?,
             "core/aggregate@1" => self.infer_aggregate(node, &inputs)?,
             "core/resample@1" => self.infer_resample(node, inputs[0])?,
+            "core/regrid@1" => self.infer_regrid(node, &inputs)?,
             "core/add@1" => infer_add(node, &inputs)?,
             "core/mul@1" => infer_mul(node, &inputs)?,
             _ => infer_convert(node, inputs[0])?,
@@ -325,9 +334,17 @@ impl Session {
     fn infer_source(&self, node: &Node) -> Result<Spec, Error> {
         let is_const = node.op == "core/const@1";
         let allowed: &[&str] = if is_const {
-            &["value", "units", "variable", "freq", "crs", "resolution"]
+            &[
+                "value",
+                "units",
+                "variable",
+                "freq",
+                "crs",
+                "resolution",
+                "bbox",
+            ]
         } else {
-            &["units", "variable", "freq", "crs", "resolution"]
+            &["units", "variable", "freq", "crs", "resolution", "bbox"]
         };
         check_params(node, allowed)?;
         if is_const && !node.params.get("value").is_some_and(Value::is_number) {
@@ -368,15 +385,79 @@ impl Session {
                 ));
             }
         }
+        let crs = optional_str(node, "crs")?.map(str::to_string);
+        let resolution = optional_str(node, "resolution")?.map(str::to_string);
+        let bbox = node
+            .params
+            .get("bbox")
+            .map(|v| grid::bbox_canonical(v).expect("normalized by `add`"));
+        check_grid(
+            crs.as_deref(),
+            resolution.as_deref(),
+            bbox.as_ref(),
+            "/params",
+        )?;
         Ok(Spec {
             variable: variable.map(str::to_string),
             units: units.to_string(),
             kind: Kind::Source,
             freq: optional_str(node, "freq")?.map(str::to_string),
-            crs: optional_str(node, "crs")?.map(str::to_string),
-            resolution: optional_str(node, "resolution")?.map(str::to_string),
+            crs,
+            resolution,
+            bbox,
         })
     }
+}
+
+/// The rules a grid must follow wherever it is set (`at` is where its params live): a pixel size
+/// in the unit of the CRS when the engine knows that unit, and a bbox only with a CRS and a pixel
+/// size that divides it into whole pixels.
+fn check_grid(
+    crs: Option<&str>,
+    resolution: Option<&str>,
+    bbox: Option<&Bbox>,
+    at: &str,
+) -> Result<(), Error> {
+    if let (Some(crs), Some(res)) = (crs, resolution) {
+        let unit = grid::resolution_parts(res).map(|(_, u)| u);
+        if let (Some(want), Some(have)) = (grid::crs_unit(crs), unit) {
+            if want != have {
+                let (word, example) = if want == "m" {
+                    ("metres", "10m")
+                } else {
+                    ("degrees", "0.0001deg")
+                };
+                return Err(error(
+                    Code::InvalidParam,
+                    &format!("{at}/resolution"),
+                    format!("`{crs}` measures in {word}, so `{res}` is not a pixel size in it"),
+                    format!("write the resolution in {word}, e.g. `{example}`"),
+                ));
+            }
+        }
+    }
+    let Some(bbox) = bbox else { return Ok(()) };
+    let (Some(_), Some(res)) = (crs, resolution) else {
+        return Err(error(
+            Code::InvalidParam,
+            &format!("{at}/bbox"),
+            "a bbox without `crs` and `resolution` does not place any pixel",
+            "set `crs` (e.g. `EPSG:32630`) and `resolution` (e.g. `10m`) with the bbox",
+        ));
+    };
+    Grid::new(bbox, res).map(|_| ()).map_err(|why| {
+        let size = grid::resolution_parts(res).map_or(1.0, |(n, _)| n);
+        let snapped = Grid::snap(bbox, size);
+        let fix = if snapped == *bbox {
+            "use a smaller bbox or a coarser resolution".to_string()
+        } else {
+            format!(
+                "use a bbox that is a whole number of pixels, e.g. `{}`",
+                grid::bbox_text(&snapped)
+            )
+        };
+        error(Code::InvalidParam, &format!("{at}/bbox"), why, fix)
+    })
 }
 
 /// A copy of `graph` with every node's parameters in their canonical spelling (see
@@ -455,6 +536,14 @@ pub fn normalize_node(
                 set(&mut out, "resolution", resolution_canonical(&t)?);
             }
         }
+        "core/regrid@1" => {
+            if let Some(t) = text(&out, "resolution") {
+                set(&mut out, "resolution", resolution_canonical(&t)?);
+            }
+            if let Some(t) = text(&out, "method") {
+                set(&mut out, "method", word(&t));
+            }
+        }
         "core/aggregate@1" => {
             for key in ["dim", "stat"] {
                 if let Some(t) = text(&out, key) {
@@ -479,6 +568,35 @@ pub fn normalize_node(
             }
         }
         _ => {}
+    }
+    if matches!(
+        node.op.as_str(),
+        "core/const@1" | "core/input@1" | "core/regrid@1"
+    ) {
+        if let Some(value) = out.params.get("bbox") {
+            let bbox = grid::bbox_canonical(value).map_err(|why| {
+                error(
+                    Code::InvalidParam,
+                    "/params/bbox",
+                    why,
+                    "write `bbox: [xmin, ymin, xmax, ymax]` in the units of the CRS",
+                )
+            })?;
+            if !value.is_array() {
+                let from = value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), str::to_string);
+                changed.insert(
+                    "bbox".to_string(),
+                    Rewrite {
+                        from,
+                        to: grid::bbox_text(&bbox),
+                    },
+                );
+            }
+            out.params
+                .insert("bbox".to_string(), grid::bbox_value(&bbox));
+        }
     }
     Ok((out, changed))
 }
@@ -547,32 +665,53 @@ fn focal_radius(node: &Node) -> Option<usize> {
     }
 }
 
-/// `freq`/`crs`/`resolution` shared by all inputs, or `Misaligned` at the first input that disagrees.
-type Shared = (Option<String>, Option<String>, Option<String>);
+/// Where and when the inputs of an op live, shared by all of them: frequency and grid.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Shared {
+    pub freq: Option<String>,
+    pub crs: Option<String>,
+    pub resolution: Option<String>,
+    pub bbox: Option<Bbox>,
+}
 
+/// The frequency and grid all inputs share, or `Misaligned` at the first input that disagrees.
+/// An input that does not set one (a constant) takes the others'.
 pub(crate) fn unify_inputs(inputs: &[&Spec]) -> Result<Shared, Error> {
-    let (mut freq, mut crs, mut resolution): Shared = (None, None, None);
+    let mut shared = Shared::default();
+    let misaligned = |j: usize, what: &str, x: &str, y: &str| {
+        let fix = if what == "frequency" {
+            format!("bring all inputs to the same {what} first (core/resample@1 or core/aggregate@1 with `dim: time`)")
+        } else {
+            format!("put input {j} on the grid of the others with a core/regrid@1 node (inputs `[layer, template]`)")
+        };
+        Err(error(
+            Code::Misaligned,
+            &format!("/inputs/{j}"),
+            format!("the inputs have different {what}: `{x}` and `{y}`"),
+            fix,
+        ))
+    };
     for (j, spec) in inputs.iter().enumerate() {
         for (what, have, want) in [
-            ("frequency", &mut freq, &spec.freq),
-            ("crs", &mut crs, &spec.crs),
-            ("resolution", &mut resolution, &spec.resolution),
+            ("frequency", &mut shared.freq, &spec.freq),
+            ("crs", &mut shared.crs, &spec.crs),
+            ("resolution", &mut shared.resolution, &spec.resolution),
         ] {
             match (&*have, want) {
-                (Some(x), Some(y)) if x != y => {
-                    return Err(error(
-                        Code::Misaligned,
-                        &format!("/inputs/{j}"),
-                        format!("the inputs have different {what}: `{x}` and `{y}`"),
-                        format!("bring all inputs to the same {what} first"),
-                    ))
-                }
+                (Some(x), Some(y)) if x != y => return misaligned(j, what, x, y),
                 (None, Some(y)) => *have = Some(y.clone()),
                 _ => {}
             }
         }
+        match (&shared.bbox, &spec.bbox) {
+            (Some(x), Some(y)) if x != y => {
+                return misaligned(j, "bbox", &grid::bbox_text(x), &grid::bbox_text(y))
+            }
+            (None, Some(y)) => shared.bbox = Some(*y),
+            _ => {}
+        }
     }
-    Ok((freq, crs, resolution))
+    Ok(shared)
 }
 
 fn terms_of(spec: &Spec, j: usize) -> Result<Terms, Error> {
@@ -605,14 +744,15 @@ fn infer_expr(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
     let units = expr
         .units(&terms)
         .map_err(|e| error(Code::UnitMismatch, "/params/expr", e.detail, e.fix))?;
-    let (freq, crs, resolution) = unify_inputs(inputs)?;
+    let shared = unify_inputs(inputs)?;
     Ok(Spec {
         variable: None,
         units: units.render(),
         kind: Kind::Pointwise,
-        freq,
-        crs,
-        resolution,
+        freq: shared.freq,
+        crs: shared.crs,
+        resolution: shared.resolution,
+        bbox: shared.bbox,
     })
 }
 
@@ -645,7 +785,7 @@ fn infer_where(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
             ),
         ));
     }
-    let (freq, crs, resolution) = unify_inputs(inputs)?;
+    let shared = unify_inputs(inputs)?;
     Ok(Spec {
         variable: if inputs[1].variable == inputs[2].variable {
             inputs[1].variable.clone()
@@ -654,9 +794,10 @@ fn infer_where(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
         },
         units: inputs[1].units.clone(),
         kind: Kind::Pointwise,
-        freq,
-        crs,
-        resolution,
+        freq: shared.freq,
+        crs: shared.crs,
+        resolution: shared.resolution,
+        bbox: shared.bbox,
     })
 }
 
@@ -702,6 +843,7 @@ fn infer_clip(node: &Node, input: &Spec) -> Result<Spec, Error> {
         freq: input.freq.clone(),
         crs: input.crs.clone(),
         resolution: input.resolution.clone(),
+        bbox: input.bbox,
     })
 }
 
@@ -817,6 +959,7 @@ impl Session {
                 freq: Some(freq),
                 crs: values.crs.clone(),
                 resolution: values.resolution.clone(),
+                bbox: values.bbox,
             });
         }
         match optional_str(node, "to")? {
@@ -850,14 +993,15 @@ impl Session {
                 "pass an integer label layer with units `1`",
             ));
         }
-        let (freq, crs, resolution) = unify_inputs(inputs)?;
+        let shared = unify_inputs(inputs)?;
         Ok(Spec {
             variable,
             units,
             kind: Kind::Reduce,
-            freq,
-            crs,
-            resolution,
+            freq: shared.freq,
+            crs: shared.crs,
+            resolution: shared.resolution,
+            bbox: shared.bbox,
         })
     }
 }
@@ -912,8 +1056,145 @@ impl Session {
             freq: Some(to),
             crs: input.crs.clone(),
             resolution: input.resolution.clone(),
+            bbox: input.bbox,
         })
     }
+}
+
+impl Session {
+    /// `core/regrid@1`: the same layer on another grid of the same CRS. The new grid is a second
+    /// input's (a template: `[layer, template]`) or the input's own with `resolution` and/or `bbox`
+    /// changed. `method` defaults from the catalog: `upsample.space` towards smaller pixels,
+    /// `cell_methods.area` towards larger ones.
+    fn infer_regrid(&self, node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
+        check_params(node, &["resolution", "bbox", "method"])?;
+        let src = inputs[0];
+        if src.kind == Kind::Reduce {
+            return Err(error(
+                Code::InvalidParam,
+                "/inputs/0",
+                "an aggregate result has no grid to regrid",
+                "regrid before aggregating",
+            ));
+        }
+        let place = |spec: &Spec, at: &str| -> Result<(String, String, Bbox), Error> {
+            match (&spec.crs, &spec.resolution, spec.bbox) {
+                (Some(c), Some(r), Some(b)) => Ok((c.clone(), r.clone(), b)),
+                _ => Err(error(
+                    Code::Misaligned,
+                    at,
+                    "the engine does not know where this layer's pixels are",
+                    "give its source `crs`, `resolution` and `bbox` (a file read with `read_file` has them)",
+                )),
+            }
+        };
+        let (crs, from_res, from_bbox) = place(src, "/inputs/0")?;
+        let (to_crs, res, bbox, at) = if let Some(template) = inputs.get(1) {
+            if let Some(key) = ["resolution", "bbox"]
+                .into_iter()
+                .find(|k| node.params.contains_key(*k))
+            {
+                return Err(error(
+                    Code::InvalidParam,
+                    &format!("/params/{key}"),
+                    "the template layer (second input) already sets the grid",
+                    format!("drop `{key}`, or drop the template"),
+                ));
+            }
+            let (c, r, b) = place(template, "/inputs/1")?;
+            (c, r, b, "/inputs/1")
+        } else {
+            let res = optional_str(node, "resolution")?.map(str::to_string);
+            let bbox = node
+                .params
+                .get("bbox")
+                .map(|v| grid::bbox_canonical(v).expect("normalized by `add`"));
+            if res.is_none() && bbox.is_none() {
+                return Err(error(
+                    Code::InvalidParam,
+                    "/params",
+                    "`core/regrid@1` needs the grid to go to",
+                    "set `resolution` (e.g. `20m`), `bbox`, or pass a template layer as second input",
+                ));
+            }
+            let res = res.unwrap_or(from_res.clone());
+            (crs.clone(), res, bbox.unwrap_or(from_bbox), "/params")
+        };
+        if to_crs != crs {
+            return Err(error(
+                Code::Misaligned,
+                "/inputs/1",
+                format!("the layer is in `{crs}` and the template in `{to_crs}`; regrid does not reproject"),
+                format!("reproject one of them with GDAL first (`gdalwarp -t_srs {crs}`), or use a template in `{crs}`"),
+            ));
+        }
+        check_grid(Some(&crs), Some(&res), Some(&bbox), at)?;
+        let from_unit = grid::resolution_parts(&from_res).map(|(_, u)| u);
+        let to_unit = grid::resolution_parts(&res).map(|(_, u)| u);
+        if from_unit != to_unit {
+            return Err(error(
+                Code::InvalidParam,
+                &format!("{at}/resolution"),
+                format!("`{res}` and the layer's `{from_res}` are in different units"),
+                format!("write the new resolution in the unit of `{from_res}`"),
+            ));
+        }
+        regrid_method(&self.catalog, node, src, &res)?;
+        Ok(Spec {
+            variable: src.variable.clone(),
+            units: src.units.clone(),
+            kind: Kind::Regrid,
+            freq: src.freq.clone(),
+            crs: Some(crs),
+            resolution: Some(res),
+            bbox: Some(bbox),
+        })
+    }
+}
+
+/// The method of a `core/regrid@1` node going from `src` to pixels of `to` (canonical): the one
+/// written, or the catalog's for the variable (`upsample.space` towards smaller or equal pixels,
+/// `cell_methods.area` towards larger ones).
+pub(crate) fn regrid_method(
+    catalog: &Catalog,
+    node: &Node,
+    src: &Spec,
+    to: &str,
+) -> Result<Method, Error> {
+    if let Some(m) = optional_str(node, "method")? {
+        return Method::parse(m).ok_or_else(|| {
+            error(
+                Code::InvalidParam,
+                "/params/method",
+                format!("unknown method `{m}`"),
+                format!("use one of: {}", grid::METHODS.join(", ")),
+            )
+        });
+    }
+    let size = |r: &str| grid::resolution_parts(r).map_or(0.0, |(n, _)| n);
+    let coarser = size(to) > size(src.resolution.as_deref().unwrap_or_default());
+    let known = src
+        .variable
+        .as_deref()
+        .and_then(|a| catalog.get(a))
+        .and_then(|v| {
+            if coarser {
+                v.cell_methods.area.as_deref().and_then(stat_from_cf)
+            } else {
+                v.upsample.space.as_deref()
+            }
+        });
+    known.and_then(Method::parse).ok_or_else(|| {
+        error(
+            Code::InvalidParam,
+            "/params/method",
+            "no `method` given and the catalog does not say how to regrid this layer",
+            format!(
+                "set `method: <{}>`: `sum` for counts and totals, `mean` for averages",
+                grid::METHODS.join("|")
+            ),
+        )
+    })
 }
 
 /// The `to` of a resample: a frequency strictly finer than the input's. Returns it.
@@ -1008,6 +1289,7 @@ fn infer_focal_mean(node: &Node, input: &Spec) -> Result<Spec, Error> {
         freq: input.freq.clone(),
         crs: input.crs.clone(),
         resolution: input.resolution.clone(),
+        bbox: input.bbox,
     })
 }
 
@@ -1056,18 +1338,18 @@ fn optional_str<'a>(node: &'a Node, key: &str) -> Result<Option<&'a str>, Error>
     }
 }
 
-/// `freq`/`crs` of an op's result: the common value, or `Misaligned` if the inputs disagree.
-fn unify(what: &str, a: &Option<String>, b: &Option<String>) -> Result<Option<String>, Error> {
-    match (a, b) {
-        (Some(x), Some(y)) if x != y => Err(error(
-            Code::Misaligned,
-            "/inputs/1",
-            format!("the inputs have different {what}: `{x}` and `{y}`"),
-            format!("bring both inputs to the same {what} first"),
-        )),
-        (Some(x), _) | (_, Some(x)) => Ok(Some(x.clone())),
-        _ => Ok(None),
-    }
+/// A pointwise result on the frequency and grid its inputs share; the caller fills the rest.
+fn aligned(inputs: &[&Spec]) -> Result<Spec, Error> {
+    let shared = unify_inputs(inputs)?;
+    Ok(Spec {
+        variable: None,
+        units: String::new(),
+        kind: Kind::Pointwise,
+        freq: shared.freq,
+        crs: shared.crs,
+        resolution: shared.resolution,
+        bbox: shared.bbox,
+    })
 }
 
 fn parse_input(spec: &Spec, j: usize) -> Result<Unit, Error> {
@@ -1109,9 +1391,7 @@ fn infer_add(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
         variable: None,
         units: inputs[0].units.clone(),
         kind: Kind::Pointwise,
-        freq: unify("frequency", &inputs[0].freq, &inputs[1].freq)?,
-        crs: unify("crs", &inputs[0].crs, &inputs[1].crs)?,
-        resolution: unify("resolution", &inputs[0].resolution, &inputs[1].resolution)?,
+        ..aligned(inputs)?
     })
 }
 
@@ -1129,9 +1409,7 @@ fn infer_mul(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
         variable: None,
         units,
         kind: Kind::Pointwise,
-        freq: unify("frequency", &inputs[0].freq, &inputs[1].freq)?,
-        crs: unify("crs", &inputs[0].crs, &inputs[1].crs)?,
-        resolution: unify("resolution", &inputs[0].resolution, &inputs[1].resolution)?,
+        ..aligned(inputs)?
     })
 }
 
@@ -1157,6 +1435,7 @@ fn infer_convert(node: &Node, input: &Spec) -> Result<Spec, Error> {
         freq: input.freq.clone(),
         crs: input.crs.clone(),
         resolution: input.resolution.clone(),
+        bbox: input.bbox,
     })
 }
 

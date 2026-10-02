@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  # a count has no catalog variable, so growing its pixels needs to be told: sum or mean
+  - { id: plants, op: core/input@1, params: { units: "{count}", crs: 32630, resolution: 10m, bbox: [0, 0, 40, 20] } }
+  - { id: per_20m, op: core/regrid@1, inputs: [plants], params: { resolution: 20m } }

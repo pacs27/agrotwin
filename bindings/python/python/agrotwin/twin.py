@@ -208,7 +208,7 @@ class Layer:
 
     @property
     def spec(self) -> dict:
-        """What the engine inferred: units, kind, freq, crs, resolution."""
+        """What the engine inferred: units, kind, freq, crs, resolution, bbox."""
         return dict(self._spec or self._ask())
 
     def __repr__(self) -> str:
@@ -335,6 +335,25 @@ class Layer:
     def per_time(self, to: str, stat: str | None = None) -> Layer:
         params = {"dim": "time", "to": to, **({"stat": stat} if stat else {})}
         return self.twin._new("core/aggregate@1", [self], **params)
+
+    def regrid(
+        self,
+        like: Layer | None = None,
+        resolution: str | None = None,
+        bbox=None,
+        method: str | None = None,
+    ) -> Layer:
+        """The same layer on another grid of its CRS: `like`'s, or with `resolution`/`bbox` changed.
+
+        `method` (nearest, bilinear, mean, sum, min, max) defaults from the catalog.
+        """
+        params = {
+            k: v
+            for k, v in (("resolution", resolution), ("bbox", bbox), ("method", method))
+            if v is not None
+        }
+        inputs = [self] if like is None else [self, like]
+        return self.twin._new("core/regrid@1", inputs, **params)
 
     def resample(self, to: str, method: str | None = None) -> Layer:
         params = {"to": to, **({"method": method} if method else {})}
