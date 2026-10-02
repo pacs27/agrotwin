@@ -1,0 +1,9 @@
+{
+  "type": "FeatureCollection",
+  "crs": { "type": "name", "properties": { "name": "urn:ogc:def:crs:EPSG::25830" } },
+  "features": [
+    { "type": "Feature", "geometry": { "type": "Point", "coordinates": [500005, 4600015] }, "properties": { "id": "A", "rain": 4.5 } },
+    { "type": "Feature", "geometry": { "type": "Point", "coordinates": [500035, 4600005, 312.0] }, "properties": { "id": "B", "rain": 1.5 } },
+    { "type": "Feature", "geometry": { "type": "Point", "coordinates": [500020, 4600010] }, "properties": { "id": "C", "rain": null } }
+  ]
+}

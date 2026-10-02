@@ -1,0 +1,6 @@
+ir: agrotwin/1
+nodes:
+  - { id: gauges, op: core/input@1, params: { units: mm, crs: 25830, points: [[500005, 4600015]] } }
+  - { id: field, op: core/input@1, params: { units: mm, crs: 25830, resolution: 10m, bbox: [500000, 4600000, 500040, 4600020] } }
+  # a value at a point and a pixel do not meet until the points are on the grid (core/on@1)
+  - { id: sum, op: core/add@1, inputs: [field, gauges] }

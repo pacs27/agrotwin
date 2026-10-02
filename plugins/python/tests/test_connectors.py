@@ -76,25 +76,37 @@ def test_unknown_scene_lists_the_known_ones(plugins):
     assert "S2_20260915" in e.value.fix[0]
 
 
-def test_aemet_rain_is_a_daily_value_in_mm(plugins):
+def test_aemet_rain_is_a_daily_value_in_mm_at_the_station(plugins):
     g = graph(node("rain", "agrotwin/aemet@1", station="5402", date="2026-09-16", variable="rain"))
     spec = agrotwin.add(g, plugins)["rain"]
     assert (spec["variable"], spec["units"], spec["freq"]) == ("rain", "mm", "P1D")
+    # the inventory's 375956N 035955W, as [longitude, latitude]
+    assert spec["crs"] == "EPSG:4326"
+    assert spec["points"] == [pytest.approx([-(3 + 59 / 60 + 55 / 3600), 37 + 59 / 60 + 56 / 3600])]
 
 
-def test_aemet_is_broadcast_over_the_grid(plugins):
-    rain = node("rain", "agrotwin/aemet@1", station="5402", date="2026-09-16", variable="rain")
-    g, grid = on_grid(rain, "mm", 2, 2)
-    out = agrotwin.run(g, grid, ["sum"], plugins)
-    assert out["sum"][2] == [12.4] * 4
+def test_aemet_stations_land_on_the_grid(plugins):
+    farm = {"resolution": "0.001deg", "bbox": [-4.0, 37.998, -3.997, 38.0]}  # in the points' CRS
+    rain = node(
+        "rain", "agrotwin/aemet@1", station=["5402", "5390Y"], date="2026-09-16", variable="rain"
+    )
+    g = graph(
+        rain,
+        node("near", "core/on@1", ["rain"], method="nearest", **farm),
+        node("idw", "core/on@1", ["rain"], **farm),  # the catalog: rain spreads by distance
+    )
+    out = agrotwin.run(g, {}, ["rain", "near", "idw"], plugins)
+    assert out["rain"] == (2, 1, [12.4, 18.0])
+    assert out["near"] == (3, 2, [12.4] * 6)  # 5402 is the closer station everywhere
+    idw = out["idw"][2]
+    assert all(12.4 < v < 18.0 for v in idw)
+    assert idw[0] > idw[5]  # the top-left pixel is nearer the hill station to the north-west
 
 
 def test_aemet_trace_is_zero_and_a_missing_value_is_nodata(plugins):
     def day(date, variable):
-        units = "mm/d" if variable == "et0" else "mm"
         v = node("v", "agrotwin/aemet@1", station="5402", date=date, variable=variable)
-        g, grid = on_grid(v, units, 1, 1)
-        return agrotwin.run(g, grid, ["sum"], plugins)["sum"][2][0]
+        return agrotwin.run(graph(v), {}, ["v"], plugins)["v"][2][0]
 
     assert day("2026-09-15", "rain") == 0.0  # `Ip`
     assert math.isnan(day("2026-09-17", "rain"))  # no `prec` that day
@@ -107,6 +119,7 @@ def test_aemet_errors_say_how_to_fix_them(plugins):
         node("b", "agrotwin/aemet@1", date="2026-09-16", variable="rain"),
         node("c", "agrotwin/aemet@1", station="5402", date="2026-09-30", variable="rain"),
         node("d", "agrotwin/aemet@1", station="0000", date="2026-09-16", variable="rain"),
+        node("e", "agrotwin/aemet@1", station=["5402", ""], date="2026-09-16", variable="rain"),
     ]
     for n in bad:
         with pytest.raises(agrotwin.AgrotwinError) as e:

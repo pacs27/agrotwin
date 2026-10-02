@@ -229,6 +229,17 @@ impl Registry {
                     .map_err(|e| bad(e.detail, e.fix.first().cloned().unwrap_or_default()))?,
             );
         }
+        if let Some(points) = &spec.points {
+            let listed = crate::points::points_value(points);
+            crate::points::points_canonical(&listed)
+                .map_err(|why| bad(why, "return `points` as `[[x, y], ...]`".to_string()))?;
+            if spec.crs.is_none() || spec.resolution.is_some() || spec.bbox.is_some() {
+                return Err(bad(
+                    "a points layer needs a `crs` and no grid".to_string(),
+                    "return `points` with `crs` and without `resolution` or `bbox`".to_string(),
+                ));
+            }
+        }
         if let Some(res) = &spec.resolution {
             spec.resolution = Some(
                 crate::graph::resolution_canonical(res)

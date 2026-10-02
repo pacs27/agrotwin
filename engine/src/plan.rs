@@ -216,6 +216,9 @@ fn describe(spec: &Spec) -> String {
     if let Some(b) = &spec.bbox {
         let _ = write!(s, " bbox={}", crate::grid::bbox_text(b));
     }
+    if let Some(p) = &spec.points {
+        let _ = write!(s, " points={}", p.len());
+    }
     s
 }
 

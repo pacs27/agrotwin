@@ -1,0 +1,9 @@
+ir: agrotwin/1
+nodes:
+  # three gauges on a 4 x 2 grid of 10 m pixels; the middle one has no reading today
+  - { id: gauges, op: core/input@1, params: { units: mm, crs: 25830, points: [[500005, 4600015], [500035, 4600005], [500020, 4600010]] } }
+  - { id: field, op: core/input@1, params: { units: mm, crs: 25830, resolution: 10m, bbox: [500000, 4600000, 500040, 4600020] } }
+  - { id: doubled, op: core/expr@1, inputs: [gauges], params: { expr: "2 * gauges" } }
+  - { id: nearest, op: core/on@1, inputs: [gauges, field], params: { method: nearest } }
+  - { id: idw, op: core/on@1, inputs: [doubled], params: { resolution: 10m, bbox: [500000, 4600000, 500040, 4600020], method: idw, power: 2 } }
+  - { id: wet, op: core/expr@1, inputs: [nearest, field], params: { expr: "nearest + field" } }

@@ -1,7 +1,8 @@
 """Case 11.1 (README): the olive water balance from AEMET and Sentinel-2, on recorded fixtures.
 
 NDVI every two days becomes a daily kc, kc * et0 is the crop evapotranspiration, and the balance
-carries the soil's depletion from one day to the next. The graph is built and typed by the
+carries the soil's depletion from one day to the next. Rain and et0 are measured at an AEMET
+station, a point; `core/on@1` spreads them over the farm's grid. The graph is built and typed by the
 engine; the connectors only supply the rasters it is bound to.
 """
 
@@ -17,6 +18,8 @@ from agrotwin_plugins import aemet, sentinel2, series, water_balance
 
 FIXTURES = Path(__file__).parent / "fixtures"
 DAYS = ["2026-09-14", "2026-09-15", "2026-09-16", "2026-09-17"]
+# The grid of `taw.csv`: 3 x 2 pixels of 0.001 degrees whose top-left corner is at 4 W, 38 N.
+GRID = {"crs": "EPSG:4326", "resolution": "0.001deg", "bbox": [-4.0, 37.998, -3.997, 38.0]}
 
 
 def farm():
@@ -28,10 +31,11 @@ def farm():
 
     tw = Twin(area="file://finca.geojson", period="2026-09", crop="olive")
     ndvi = tw.input("ndvi", "1", variable="ndvi", freq="2D")
-    et0 = tw.input("et0", "mm/d", variable="et0", freq="1D")
-    rain = tw.input("rain", "mm", variable="rain", freq="1D")
+    station = {"crs": "EPSG:4326", "points": aemet.points(weather, "5402"), "freq": "1D"}
     irrigation = tw.input("irrigation", "mm", variable="irrigation", freq="1D")
-    soil_taw = tw.input("soil_taw", "mm/m", variable="taw")  # per metre of soil
+    soil_taw = tw.input("soil_taw", "mm/m", variable="taw", **GRID)  # per metre of soil
+    et0 = tw.input("et0", "mm/d", variable="et0", **station).on(like=soil_taw)
+    rain = tw.input("rain", "mm", variable="rain", **station).on(like=soil_taw)
 
     kc = 1.44 * ndvi.resample("1D") - 0.1
     etc = (kc * et0).named("etc")
@@ -41,8 +45,8 @@ def farm():
 
     inputs = {
         "ndvi": series.sentinel2_series(s2, ["S2_20260914", "S2_20260916"], cloud_max=20),
-        "et0": series.aemet_series(weather, "5402", "et0", DAYS, w, h),
-        "rain": series.aemet_series(weather, "5402", "rain", DAYS, w, h),
+        "et0": series.aemet_series(weather, "5402", "et0", DAYS),
+        "rain": series.aemet_series(weather, "5402", "rain", DAYS),
         "irrigation": series.table_series(FIXTURES / "riegos.csv", w, h, "fecha", "mm"),
         "soil_taw": (w, h, taw_map["data"]),
     }
@@ -74,10 +78,10 @@ def test_depletion_follows_the_water_balance_day_by_day():
 def test_depletion_never_exceeds_the_soils_capacity():
     depletion, inputs = farm()
     w, h = inputs["ndvi"][0], inputs["ndvi"][1]
-    # a drought: no rain, no irrigation, high demand
-    inputs["rain"] = (w, h, [0.0] * (w * h * 4), inputs["rain"][3])
+    # a drought: no rain, no irrigation, high demand (one station, four days)
+    inputs["rain"] = (1, 1, [0.0] * 4, inputs["rain"][3])
     inputs["irrigation"] = (w, h, [0.0] * (w * h * 4), inputs["irrigation"][3])
-    inputs["et0"] = (w, h, [400.0] * (w * h * 4), inputs["et0"][3])
+    inputs["et0"] = (1, 1, [400.0] * 4, inputs["et0"][3])
     _, _, data, _ = depletion.load(inputs)
     taw_root = [0.6 * v for v in inputs["soil_taw"][2]]
     assert data[-w * h :] == pytest.approx(taw_root)

@@ -1,0 +1,4 @@
+ir: agrotwin/1
+nodes:
+  # in EPSG:4326 a point is [longitude, latitude]; a latitude of 380 is no place on Earth
+  - { id: station, op: core/input@1, params: { units: mm, crs: 4326, points: [[-4.0, 380.0]] } }

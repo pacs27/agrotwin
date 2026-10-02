@@ -3,8 +3,10 @@
 //! mean, so the caller says the `units` and the engine checks them (UCUM).
 //!
 //! GeoTIFF needs `--features gdal`. A north-up GeoTIFF with square pixels in a CRS whose unit the
-//! engine knows gets its whole grid in the spec (`crs`, `resolution`, `bbox`). Vector files
-//! (GeoJSON) need a points domain to land on a grid and are refused for now with a `fix`.
+//! engine knows gets its whole grid in the spec (`crs`, `resolution`, `bbox`). A GeoJSON of
+//! `Point` features becomes a points layer (see [`crate::points`]): one value per feature, read
+//! from the property the caller names; `core/on@1` puts it on a grid. Other geometries are refused
+//! with a `fix` until polygons have a domain.
 
 use std::path::Path;
 
@@ -47,8 +49,13 @@ pub(crate) fn epsg(projection: &str) -> Option<String> {
 }
 
 /// Reads `path` as a layer measured in `units`. The format comes from the extension: `.tif` /
-/// `.tiff` (GeoTIFF, band 1), `.csv` (a grid of numbers, one row per line).
-pub fn read_file(path: impl AsRef<Path>, units: &str) -> Result<Layer, Error> {
+/// `.tiff` (GeoTIFF, band 1), `.csv` (a grid of numbers, one row per line), `.geojson` / `.json`
+/// (points, with the values in `property`, which only GeoJSON takes).
+pub fn read_file(
+    path: impl AsRef<Path>,
+    units: &str,
+    property: Option<&str>,
+) -> Result<Layer, Error> {
     let path = path.as_ref();
     if let Err(e) = crate::units::Unit::parse(units) {
         return Err(bad(e.detail, &e.fix));
@@ -57,22 +64,35 @@ pub fn read_file(path: impl AsRef<Path>, units: &str) -> Result<Layer, Error> {
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
+    let is_vector = matches!(ext.as_str(), "geojson" | "json");
+    if property.is_some() && !is_vector {
+        return Err(bad(
+            format!(
+                "{} is a grid: `property` only applies to GeoJSON",
+                path.display()
+            ),
+            "drop `property`",
+        ));
+    }
     let (raster, georef) = match ext.as_str() {
         "tif" | "tiff" => read_geotiff(path)?,
         "csv" => (read_csv(path)?, None),
-        "geojson" | "json" => {
-            return Err(bad(
-                format!(
-                    "{} is vector data, which needs a grid to land on",
-                    path.display()
-                ),
-                "rasterize it first (e.g. `gdal_rasterize`); GeoTIFF and CSV grids work now",
-            ))
+        _ if is_vector => {
+            let Some(property) = property else {
+                return Err(bad(
+                    format!(
+                        "{} is points: which property holds the values?",
+                        path.display()
+                    ),
+                    "name it, e.g. `property: \"rain\"`",
+                ));
+            };
+            return read_geojson(path, units, property);
         }
         _ => {
             return Err(bad(
                 format!("cannot tell the format of {}", path.display()),
-                "use a `.tif`/`.tiff` GeoTIFF or a `.csv` grid",
+                "use a `.tif`/`.tiff` GeoTIFF, a `.csv` grid or a `.geojson` of points",
             ))
         }
     };
@@ -94,8 +114,110 @@ pub fn read_file(path: impl AsRef<Path>, units: &str) -> Result<Layer, Error> {
             crs,
             resolution,
             bbox,
+            points: None,
         },
         georef,
+    })
+}
+
+/// A GeoJSON `FeatureCollection` (or one `Feature`) of `Point`s: a raster of `n` x 1 values from
+/// `property` (null or missing is nodata) and the points in the spec. Coordinates are in
+/// `EPSG:4326` (RFC 7946) unless the file has the older `crs` member.
+fn read_geojson(path: &Path, units: &str, property: &str) -> Result<Layer, Error> {
+    use serde_json::Value;
+    let text = std::fs::read_to_string(path).map_err(|e| {
+        bad(
+            format!("cannot read {}: {e}", path.display()),
+            "check the path",
+        )
+    })?;
+    let doc: Value = serde_json::from_str(&text).map_err(|e| {
+        bad(
+            format!("{} is not JSON: {e}", path.display()),
+            "check that the file is valid GeoJSON",
+        )
+    })?;
+    let features = match doc.get("type").and_then(Value::as_str) {
+        Some("FeatureCollection") => doc["features"].as_array().cloned().unwrap_or_default(),
+        Some("Feature") => vec![doc.clone()],
+        _ => {
+            return Err(bad(
+                format!(
+                    "{} is not a GeoJSON FeatureCollection or Feature",
+                    path.display()
+                ),
+                "write the points as a FeatureCollection of Point features",
+            ))
+        }
+    };
+    let mut points = Vec::with_capacity(features.len());
+    let mut values = Vec::with_capacity(features.len());
+    for (k, f) in features.iter().enumerate() {
+        let geometry = &f["geometry"];
+        if geometry["type"] != "Point" {
+            return Err(bad(
+                format!("feature {k} is a {}, not a Point", geometry["type"]),
+                "keep only Point features; polygons and lines need rasterizing first (e.g. `gdal_rasterize`)",
+            ));
+        }
+        // A 3D point keeps its place on the ground; the height is not a value here.
+        let xy = match geometry["coordinates"].as_array().map(Vec::as_slice) {
+            Some([x, y]) | Some([x, y, _]) => [
+                x.as_f64().unwrap_or(f64::NAN),
+                y.as_f64().unwrap_or(f64::NAN),
+            ],
+            _ => [f64::NAN, f64::NAN],
+        };
+        if !xy.iter().all(|v| v.is_finite()) {
+            return Err(bad(
+                format!("feature {k} has no usable coordinates"),
+                "give each Point `coordinates: [x, y]`",
+            ));
+        }
+        let value = match f["properties"].get(property) {
+            None | Some(Value::Null) => f64::NAN,
+            Some(v) => v.as_f64().ok_or_else(|| {
+                bad(
+                    format!("feature {k}: `{property}` is `{v}`, not a number"),
+                    "store the values as JSON numbers (null for nodata)",
+                )
+            })?,
+        };
+        points.push(xy);
+        values.push(value);
+    }
+    if points.is_empty() || points.len() > crate::points::MAX_POINTS {
+        return Err(bad(
+            format!("{} has {} points", path.display(), points.len()),
+            &format!(
+                "a points layer holds 1 to {} points",
+                crate::points::MAX_POINTS
+            ),
+        ));
+    }
+    let crs = match doc.pointer("/crs/properties/name").and_then(Value::as_str) {
+        None => "EPSG:4326".to_string(),
+        Some(name) if name.ends_with("CRS84") => "EPSG:4326".to_string(),
+        Some(name) => crate::graph::crs_canonical(name).map_err(|e| {
+            bad(
+                format!("the file's crs `{name}` is not an EPSG code"),
+                &e.fix.join("; "),
+            )
+        })?,
+    };
+    Ok(Layer {
+        raster: Raster::new(values.len(), 1, values)?,
+        spec: Spec {
+            variable: None,
+            units: units.to_string(),
+            kind: Kind::Source,
+            freq: None,
+            crs: Some(crs),
+            resolution: None,
+            bbox: None,
+            points: Some(points),
+        },
+        georef: None,
     })
 }
 

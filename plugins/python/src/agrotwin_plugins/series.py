@@ -6,7 +6,6 @@ which is what `Twin.run(inputs=...)` binds to an input of the same frequency.
 """
 
 import csv
-import math
 from datetime import date as Date
 from pathlib import Path
 
@@ -19,15 +18,12 @@ def _iso(day: str) -> str:
     return f"{Date.fromisoformat(day).isoformat()}T00:00:00Z"
 
 
-def aemet_series(store, station: str, variable: str, days: list[str], width: int, height: int):
-    """One station's daily values, the same on every pixel of a `width` x `height` grid."""
-    field = aemet.VARIABLES[variable][0]
-    values = []
-    for day in days:
-        row = store.day(station, day)
-        value = aemet._number(row[field]) if field in row else math.nan
-        values += [value] * (width * height)
-    return width, height, values, [_iso(d) for d in days]
+def aemet_series(store, station: str | list[str], variable: str, days: list[str]):
+    """Daily values of one or more stations: a points layer of `n` x 1 per day, the stations in
+    the order given (`aemet.points` gives their places for the input's `points`)."""
+    stations = [station] if isinstance(station, str) else station
+    values = [aemet.value(store.day(s, day), variable) for day in days for s in stations]
+    return len(stations), 1, values, [_iso(d) for d in days]
 
 
 def sentinel2_series(store, scenes: list[str], variable: str = "ndvi", cloud_max: float = 100):

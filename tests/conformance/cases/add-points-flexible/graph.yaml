@@ -1,0 +1,10 @@
+ir: agrotwin/1
+nodes:
+  # three spellings of the same places: [x, y] pairs are canonical
+  - { id: gauges, op: core/input@1, params: { units: mm, variable: rain, crs: 25830, points: [{ x: 500005, y: 4600015 }, { x: 500035, y: 4600005 }] } }
+  - { id: probes, op: core/input@1, params: { units: mm, crs: 25830, points: { type: MultiPoint, coordinates: [[500005, 4600015], [500035, 4600005]] } } }
+  - { id: total, op: core/add@1, inputs: [gauges, probes] }
+  - { id: field, op: core/input@1, params: { units: mm, crs: 25830, resolution: 10m, bbox: [500000, 4600000, 500040, 4600020] } }
+  # the catalog says rain upsamples bilinearly, which for scattered points is inverse distance
+  - { id: rain_map, op: core/on@1, inputs: [gauges, field] }
+  - { id: total_map, op: core/on@1, inputs: [total], params: { resolution: "10 metres", bbox: [500000, 4600000, 500040, 4600020], method: " Inverse Distance " } }

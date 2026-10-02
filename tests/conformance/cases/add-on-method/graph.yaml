@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  # no catalog variable, so the engine is not told how to spread it: nearest or idw
+  - { id: probes, op: core/input@1, params: { units: "m3/m3", crs: 25830, points: [[500005, 4600015]] } }
+  - { id: map, op: core/on@1, inputs: [probes], params: { resolution: 10m, bbox: [500000, 4600000, 500040, 4600020] } }

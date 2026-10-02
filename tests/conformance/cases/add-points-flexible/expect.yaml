@@ -1,0 +1,10 @@
+add: true
+specs:
+  gauges: {kind: source, crs: "EPSG:25830", points: [[500005, 4600015], [500035, 4600005]]}
+  total: {kind: pointwise, units: mm, points: [[500005, 4600015], [500035, 4600005]]}
+  rain_map: {kind: regrid, variable: rain, units: mm, crs: "EPSG:25830", resolution: 10m, bbox: [500000, 4600000, 500040, 4600020]}
+  total_map: {kind: regrid, resolution: 10m}
+normalized:
+  gauges: {points: "[[500005, 4600015], [500035, 4600005]]"}
+  probes: {points: "[[500005, 4600015], [500035, 4600005]]"}
+  total_map: {resolution: 10m, method: idw}

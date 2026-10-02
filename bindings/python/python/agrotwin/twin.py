@@ -60,7 +60,11 @@ class Twin:
         return layer
 
     def input(self, name: str, units: str = "1", **spec) -> Layer:
-        """A raster you bind when you run: `tw.input("rain", "mm", freq="daily")`."""
+        """A raster you bind when you run: `tw.input("rain", "mm", freq="daily")`.
+
+        With `points=[[x, y], ...]` and a `crs` it is a points layer (stations, probes), bound as
+        one value per point; `.on()` puts it on a grid.
+        """
         return self._new("core/input@1", name=name, units=units, **spec)
 
     def const(self, value: float, units: str = "1", name: str | None = None, **spec) -> Layer:
@@ -354,6 +358,29 @@ class Layer:
         }
         inputs = [self] if like is None else [self, like]
         return self.twin._new("core/regrid@1", inputs, **params)
+
+    def on(
+        self,
+        like: Layer | None = None,
+        resolution: str | None = None,
+        bbox=None,
+        method: str | None = None,
+        power: float | None = None,
+    ) -> Layer:
+        """A points layer on a grid of its CRS: `like`'s, or the one `resolution` and `bbox` give.
+
+        `method` is `nearest` or `idw` (inverse distance, `power` 2 by default); it defaults from
+        the catalog.
+        """
+        given = (
+            ("resolution", resolution),
+            ("bbox", bbox),
+            ("method", method),
+            ("power", power),
+        )
+        params = {k: v for k, v in given if v is not None}
+        inputs = [self] if like is None else [self, like]
+        return self.twin._new("core/on@1", inputs, **params)
 
     def resample(self, to: str, method: str | None = None) -> Layer:
         params = {"to": to, **({"method": method} if method else {})}

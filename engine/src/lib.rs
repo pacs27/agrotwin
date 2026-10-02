@@ -12,6 +12,7 @@ pub mod model;
 pub mod onnx;
 pub mod plan;
 pub mod plugin;
+pub mod points;
 #[cfg(feature = "gdal")]
 pub mod raster_io;
 pub mod sink;

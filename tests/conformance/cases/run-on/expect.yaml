@@ -1,0 +1,13 @@
+run: true
+inputs:
+  gauges: { width: 3, height: 1, data: [4, 1, null] }
+  field: { width: 4, height: 2, data: [0, 0, 0, 0, 1, 1, 1, 1] }
+tiles: [1, 2, 3, 256]
+tolerance: 1.0e-9
+outputs:
+  # pixel centres are at x = 5, 15, 25, 35 and y = 15 (top row), 5 (bottom row)
+  # nearest: the gauge at (5, 15) wins the left half, the one at (35, 5) the right
+  wet: { width: 4, height: 2, data: [4, 4, 1, 1, 5, 5, 2, 2] }
+  # inverse squared distance between 8 and 2 (the doubled readings; the gauge with none is left
+  # out); at (15, 15) the squared distances are 100 and 500: (8/100 + 2/500) / (1/100 + 1/500) = 7
+  idw: { width: 4, height: 2, data: [8, 7, 4, 2.6, 7.4, 6, 3, 2] }

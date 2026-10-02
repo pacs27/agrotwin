@@ -1,0 +1,6 @@
+{
+  "datos": [
+    {"indicativo": "5402", "nombre": "SYNTHETIC STATION", "provincia": "SYNTHETIC", "altitud": "90", "latitud": "375956N", "longitud": "035955W"},
+    {"indicativo": "5390Y", "nombre": "SYNTHETIC HILL", "provincia": "SYNTHETIC", "altitud": "410", "latitud": "380030N", "longitud": "040030W"}
+  ]
+}

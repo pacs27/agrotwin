@@ -19,6 +19,7 @@ use crate::expr::Expr;
 use crate::grid::{self, Bbox, Grid, Method};
 use crate::ir::{Graph, Node};
 use crate::plugin::Registry;
+use crate::points::{self, Point, PointMethod};
 use crate::time::{Freq, FREQ_HELP};
 use crate::units::{self, Terms, Unit};
 
@@ -35,7 +36,8 @@ pub enum Kind {
     /// Changes the time axis (`core/aggregate@1` with `dim: time`, `core/resample@1`): reads
     /// steps of a different period than it writes, so it runs over whole series.
     Temporal,
-    /// Changes the grid (`core/regrid@1`): reads pixels of another grid than it writes.
+    /// Changes the grid or the domain (`core/regrid@1`, `core/on@1`): reads pixels of another grid,
+    /// or points, than it writes.
     Regrid,
 }
 
@@ -58,6 +60,10 @@ pub struct Spec {
     /// `[xmin, ymin, xmax, ymax]` in the units of `crs`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bbox: Option<Bbox>,
+    /// Where the values of a points layer are, `[x, y]` in the units of `crs` (see
+    /// [`crate::points`]). A layer has points or a grid, never both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points: Option<Vec<Point>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -172,6 +178,7 @@ const OPS: &[(&str, Arity)] = &[
     ("core/aggregate@1", Arity::OneOrTwo),
     ("core/resample@1", Arity::Exactly(1)),
     ("core/regrid@1", Arity::OneOrTwo),
+    ("core/on@1", Arity::OneOrTwo),
 ];
 
 /// An open graph being built node by node.
@@ -294,6 +301,7 @@ impl Session {
             "core/aggregate@1" => self.infer_aggregate(node, &inputs)?,
             "core/resample@1" => self.infer_resample(node, inputs[0])?,
             "core/regrid@1" => self.infer_regrid(node, &inputs)?,
+            "core/on@1" => self.infer_on(node, &inputs)?,
             "core/add@1" => infer_add(node, &inputs)?,
             "core/mul@1" => infer_mul(node, &inputs)?,
             _ => infer_convert(node, inputs[0])?,
@@ -330,7 +338,8 @@ impl Session {
     }
 
     /// `core/const@1` (a number, broadcast over the grid) and `core/input@1` (a raster bound when
-    /// the graph runs) share their params, except that only the constant has a `value`.
+    /// the graph runs) share their params, except that only the constant has a `value` and only
+    /// the input can be `points`.
     fn infer_source(&self, node: &Node) -> Result<Spec, Error> {
         let is_const = node.op == "core/const@1";
         let allowed: &[&str] = if is_const {
@@ -344,7 +353,15 @@ impl Session {
                 "bbox",
             ]
         } else {
-            &["units", "variable", "freq", "crs", "resolution", "bbox"]
+            &[
+                "units",
+                "variable",
+                "freq",
+                "crs",
+                "resolution",
+                "bbox",
+                "points",
+            ]
         };
         check_params(node, allowed)?;
         if is_const && !node.params.get("value").is_some_and(Value::is_number) {
@@ -397,6 +414,13 @@ impl Session {
             bbox.as_ref(),
             "/params",
         )?;
+        let points = node
+            .params
+            .get("points")
+            .map(|v| points::points_canonical(v).expect("normalized by `add`"));
+        if let Some(p) = &points {
+            check_points(crs.as_deref(), resolution.is_some() || bbox.is_some(), p)?;
+        }
         Ok(Spec {
             variable: variable.map(str::to_string),
             units: units.to_string(),
@@ -405,6 +429,7 @@ impl Session {
             crs,
             resolution,
             bbox,
+            points,
         })
     }
 }
@@ -458,6 +483,41 @@ fn check_grid(
         };
         error(Code::InvalidParam, &format!("{at}/bbox"), why, fix)
     })
+}
+
+/// The rules for the locations of a points layer: a CRS to place them, no grid besides, and
+/// coordinates a geographic CRS can have.
+fn check_points(crs: Option<&str>, has_grid: bool, points: &[Point]) -> Result<(), Error> {
+    if has_grid {
+        return Err(error(
+            Code::InvalidParam,
+            "/params/points",
+            "a layer has points or a grid (`resolution`, `bbox`), not both",
+            "drop `resolution` and `bbox` from a points layer; put it on a grid with core/on@1",
+        ));
+    }
+    let Some(crs) = crs else {
+        return Err(error(
+            Code::InvalidParam,
+            "/params/points",
+            "points without `crs` are not anywhere",
+            "set `crs` (e.g. `EPSG:4326` for longitude and latitude)",
+        ));
+    };
+    if grid::crs_unit(crs) == Some("deg") {
+        if let Some(p) = points
+            .iter()
+            .find(|p| p[0].abs() > 180.0 || p[1].abs() > 90.0)
+        {
+            return Err(error(
+                Code::InvalidParam,
+                "/params/points",
+                format!("`[{}, {}]` is not a longitude and latitude", p[0], p[1]),
+                format!("in `{crs}` write each point as `[longitude, latitude]` in degrees"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A copy of `graph` with every node's parameters in their canonical spelling (see
@@ -544,6 +604,17 @@ pub fn normalize_node(
                 set(&mut out, "method", word(&t));
             }
         }
+        "core/on@1" => {
+            if let Some(t) = text(&out, "resolution") {
+                set(&mut out, "resolution", resolution_canonical(&t)?);
+            }
+            if let Some(t) = text(&out, "method") {
+                // Unknown words are left for `add` to refuse with the list of methods.
+                let w = word(&t);
+                let canonical = points::point_method_word(&w).map_or(w, str::to_string);
+                set(&mut out, "method", canonical);
+            }
+        }
         "core/aggregate@1" => {
             for key in ["dim", "stat"] {
                 if let Some(t) = text(&out, key) {
@@ -571,7 +642,7 @@ pub fn normalize_node(
     }
     if matches!(
         node.op.as_str(),
-        "core/const@1" | "core/input@1" | "core/regrid@1"
+        "core/const@1" | "core/input@1" | "core/regrid@1" | "core/on@1"
     ) {
         if let Some(value) = out.params.get("bbox") {
             let bbox = grid::bbox_canonical(value).map_err(|why| {
@@ -596,6 +667,32 @@ pub fn normalize_node(
             }
             out.params
                 .insert("bbox".to_string(), grid::bbox_value(&bbox));
+        }
+    }
+    if node.op == "core/input@1" {
+        if let Some(value) = out.params.get("points") {
+            let list = points::points_canonical(value).map_err(|why| {
+                error(
+                    Code::InvalidParam,
+                    "/params/points",
+                    why,
+                    "write `points: [[x, y], ...]` in the units of the CRS",
+                )
+            })?;
+            let pairs = value
+                .as_array()
+                .is_some_and(|a| a.iter().all(Value::is_array));
+            if !pairs {
+                changed.insert(
+                    "points".to_string(),
+                    Rewrite {
+                        from: value.to_string(),
+                        to: points::points_text(&list),
+                    },
+                );
+            }
+            out.params
+                .insert("points".to_string(), points::points_value(&list));
         }
     }
     Ok((out, changed))
@@ -672,6 +769,7 @@ pub(crate) struct Shared {
     pub crs: Option<String>,
     pub resolution: Option<String>,
     pub bbox: Option<Bbox>,
+    pub points: Option<Vec<Point>>,
 }
 
 /// The frequency and grid all inputs share, or `Misaligned` at the first input that disagrees.
@@ -710,8 +808,46 @@ pub(crate) fn unify_inputs(inputs: &[&Spec]) -> Result<Shared, Error> {
             (None, Some(y)) => shared.bbox = Some(*y),
             _ => {}
         }
+        let gridded = |s: &Spec| s.resolution.is_some() || s.bbox.is_some();
+        let on_grid = inputs[..j].iter().any(|s| gridded(s));
+        match (&shared.points, &spec.points) {
+            (Some(x), Some(y)) if x != y => {
+                return Err(error(
+                    Code::Misaligned,
+                    &format!("/inputs/{j}"),
+                    "the inputs are at different points",
+                    "put each points layer on one grid with core/on@1, then combine the grids",
+                ))
+            }
+            (Some(_), None) if gridded(spec) => return points_and_grid(j),
+            (None, Some(_)) if on_grid => return points_and_grid(j),
+            (None, Some(y)) => shared.points = Some(y.clone()),
+            _ => {}
+        }
     }
     Ok(shared)
+}
+
+fn points_and_grid(j: usize) -> Result<Shared, Error> {
+    Err(error(
+        Code::Misaligned,
+        &format!("/inputs/{j}"),
+        "one input is points and another a grid",
+        "put the points on the grid first with core/on@1 (inputs `[points, template]`)",
+    ))
+}
+
+/// Refuses a points layer where an op needs pixels.
+fn needs_grid(spec: &Spec, at: &str, op: &str) -> Result<(), Error> {
+    if spec.points.is_some() {
+        return Err(error(
+            Code::Misaligned,
+            at,
+            format!("{op} works on pixels and this layer is points"),
+            "put the points on a grid first with core/on@1",
+        ));
+    }
+    Ok(())
 }
 
 fn terms_of(spec: &Spec, j: usize) -> Result<Terms, Error> {
@@ -753,6 +889,7 @@ fn infer_expr(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
         crs: shared.crs,
         resolution: shared.resolution,
         bbox: shared.bbox,
+        points: shared.points,
     })
 }
 
@@ -798,6 +935,7 @@ fn infer_where(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
         crs: shared.crs,
         resolution: shared.resolution,
         bbox: shared.bbox,
+        points: shared.points,
     })
 }
 
@@ -844,6 +982,7 @@ fn infer_clip(node: &Node, input: &Spec) -> Result<Spec, Error> {
         crs: input.crs.clone(),
         resolution: input.resolution.clone(),
         bbox: input.bbox,
+        points: input.points.clone(),
     })
 }
 
@@ -960,6 +1099,7 @@ impl Session {
                 crs: values.crs.clone(),
                 resolution: values.resolution.clone(),
                 bbox: values.bbox,
+                points: values.points.clone(),
             });
         }
         match optional_str(node, "to")? {
@@ -981,6 +1121,7 @@ impl Session {
                 ))
             }
         }
+        needs_grid(values, "/inputs/0", "a per-zone aggregate")?;
         let zones = inputs[1];
         if !Unit::parse(&zones.units).is_ok_and(|u| u.is_dimensionless()) {
             return Err(error(
@@ -1002,6 +1143,7 @@ impl Session {
             crs: shared.crs,
             resolution: shared.resolution,
             bbox: shared.bbox,
+            points: shared.points,
         })
     }
 }
@@ -1057,6 +1199,7 @@ impl Session {
             crs: input.crs.clone(),
             resolution: input.resolution.clone(),
             bbox: input.bbox,
+            points: input.points.clone(),
         })
     }
 }
@@ -1077,6 +1220,7 @@ impl Session {
                 "regrid before aggregating",
             ));
         }
+        needs_grid(src, "/inputs/0", "regrid")?;
         let place = |spec: &Spec, at: &str| -> Result<(String, String, Bbox), Error> {
             match (&spec.crs, &spec.resolution, spec.bbox) {
                 (Some(c), Some(r), Some(b)) => Ok((c.clone(), r.clone(), b)),
@@ -1148,6 +1292,7 @@ impl Session {
             crs: Some(crs),
             resolution: Some(res),
             bbox: Some(bbox),
+            points: None,
         })
     }
 }
@@ -1195,6 +1340,143 @@ pub(crate) fn regrid_method(
             ),
         )
     })
+}
+
+impl Session {
+    /// `core/on@1`: a layer moved to another domain. This version puts a points layer on a grid in
+    /// the points' CRS: a template's (`[points, template]`) or the one `resolution` and `bbox`
+    /// give. See [`on_method`] for how pixels are filled.
+    fn infer_on(&self, node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
+        check_params(node, &["resolution", "bbox", "method", "power"])?;
+        let src = inputs[0];
+        let (Some(_), Some(crs)) = (&src.points, &src.crs) else {
+            return Err(error(
+                Code::InvalidParam,
+                "/inputs/0",
+                "core/on@1 puts points on a grid, and this layer is not points with a `crs`",
+                "to change the grid of a grid layer use core/regrid@1",
+            ));
+        };
+        let (to_crs, res, bbox, at) = if let Some(template) = inputs.get(1) {
+            if let Some(key) = ["resolution", "bbox"]
+                .into_iter()
+                .find(|k| node.params.contains_key(*k))
+            {
+                return Err(error(
+                    Code::InvalidParam,
+                    &format!("/params/{key}"),
+                    "the template layer (second input) already sets the grid",
+                    format!("drop `{key}`, or drop the template"),
+                ));
+            }
+            let (Some(c), Some(r), Some(b)) = (&template.crs, &template.resolution, template.bbox)
+            else {
+                return Err(error(
+                    Code::Misaligned,
+                    "/inputs/1",
+                    "the template is not a grid the engine can place",
+                    "use a template with `crs`, `resolution` and `bbox` (a file read with `read_file` has them)",
+                ));
+            };
+            (c.clone(), r.clone(), b, "/inputs/1")
+        } else {
+            let res = optional_str(node, "resolution")?.map(str::to_string);
+            let bbox = node
+                .params
+                .get("bbox")
+                .map(|v| grid::bbox_canonical(v).expect("normalized by `add`"));
+            let (Some(res), Some(bbox)) = (res, bbox) else {
+                return Err(error(
+                    Code::InvalidParam,
+                    "/params",
+                    "`core/on@1` needs the grid to go to",
+                    "set `resolution` and `bbox` (in the points' CRS), or pass a template layer as second input",
+                ));
+            };
+            (crs.clone(), res, bbox, "/params")
+        };
+        if to_crs != *crs {
+            return Err(error(
+                Code::Misaligned,
+                "/inputs/1",
+                format!("the points are in `{crs}` and the grid in `{to_crs}`"),
+                format!("give the points in `{to_crs}` (transform them with GDAL/PROJ, e.g. `ogr2ogr -t_srs {to_crs}`)"),
+            ));
+        }
+        check_grid(Some(crs), Some(&res), Some(&bbox), at)?;
+        on_method(&self.catalog, node, src)?;
+        Ok(Spec {
+            variable: src.variable.clone(),
+            units: src.units.clone(),
+            kind: Kind::Regrid,
+            freq: src.freq.clone(),
+            crs: Some(crs.clone()),
+            resolution: Some(res),
+            bbox: Some(bbox),
+            points: None,
+        })
+    }
+}
+
+/// How a `core/on@1` node fills the pixels: the `method` written (`nearest`, or `idw` with
+/// `power`, 2 by default), or the catalog's `upsample.space` for the variable, `nearest` kept and
+/// `bilinear` read as `idw`, its counterpart for scattered points.
+pub(crate) fn on_method(catalog: &Catalog, node: &Node, src: &Spec) -> Result<PointMethod, Error> {
+    let power = match node.params.get("power") {
+        None => None,
+        Some(v) => Some(
+            v.as_f64()
+                .filter(|p| *p > 0.0 && *p <= 10.0)
+                .ok_or_else(|| {
+                    error(
+                        Code::InvalidParam,
+                        "/params/power",
+                        format!("`power: {v}` is not a number in (0, 10]"),
+                        "set `power: 2` (higher gives near points more weight)",
+                    )
+                })?,
+        ),
+    };
+    let word = match optional_str(node, "method")? {
+        Some(m) if points::POINT_METHODS.contains(&m) => m,
+        Some(m) => {
+            return Err(error(
+                Code::InvalidParam,
+                "/params/method",
+                format!("unknown method `{m}`"),
+                format!("use one of: {}", points::POINT_METHODS.join(", ")),
+            ))
+        }
+        None => src
+            .variable
+            .as_deref()
+            .and_then(|a| catalog.get(a))
+            .and_then(|v| match v.upsample.space.as_deref() {
+                Some("nearest") => Some("nearest"),
+                Some("bilinear") => Some("idw"),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                error(
+                    Code::InvalidParam,
+                    "/params/method",
+                    "no `method` given and the catalog does not say how to spread this layer",
+                    "set `method: nearest` (each pixel takes its closest point) or `method: idw` (inverse distance)",
+                )
+            })?,
+    };
+    match (word, power) {
+        ("nearest", Some(_)) => Err(error(
+            Code::InvalidParam,
+            "/params/power",
+            "`power` only applies to `method: idw`",
+            "drop `power`, or set `method: idw`",
+        )),
+        ("nearest", None) => Ok(PointMethod::Nearest),
+        _ => Ok(PointMethod::Idw {
+            power: power.unwrap_or(points::IDW_POWER),
+        }),
+    }
 }
 
 /// The `to` of a resample: a frequency strictly finer than the input's. Returns it.
@@ -1273,6 +1555,7 @@ fn temporal_target(node: &Node, values: &Spec) -> Result<String, Error> {
 
 fn infer_focal_mean(node: &Node, input: &Spec) -> Result<Spec, Error> {
     check_params(node, &["radius"])?;
+    needs_grid(input, "/inputs/0", "a neighborhood mean")?;
     if focal_radius(node).is_none() {
         return Err(error(
             Code::InvalidParam,
@@ -1290,6 +1573,7 @@ fn infer_focal_mean(node: &Node, input: &Spec) -> Result<Spec, Error> {
         crs: input.crs.clone(),
         resolution: input.resolution.clone(),
         bbox: input.bbox,
+        points: input.points.clone(),
     })
 }
 
@@ -1349,6 +1633,7 @@ fn aligned(inputs: &[&Spec]) -> Result<Spec, Error> {
         crs: shared.crs,
         resolution: shared.resolution,
         bbox: shared.bbox,
+        points: shared.points,
     })
 }
 
@@ -1436,6 +1721,7 @@ fn infer_convert(node: &Node, input: &Spec) -> Result<Spec, Error> {
         crs: input.crs.clone(),
         resolution: input.resolution.clone(),
         bbox: input.bbox,
+        points: input.points.clone(),
     })
 }
 
@@ -1854,6 +2140,46 @@ mod tests {
         assert_eq!(
             (e.code, e.r#where.as_str()),
             (Code::InvalidParam, "/params/value")
+        );
+    }
+
+    #[test]
+    fn points_need_a_crs_and_stay_off_pixel_ops_until_they_are_on_a_grid() {
+        let mut s = Session::builtin();
+        let gauges = serde_json::json!({"units": "mm", "crs": 25830, "points": [[5, 15], [35, 5]]});
+        s.add(&node("g", "core/input@1", &[], gauges)).unwrap();
+        let refused = |s: &mut Session, op: &str, inputs: &[&str], params: Value| {
+            let e = s.add(&node("x", op, inputs, params)).unwrap_err();
+            (e.code, e.r#where, e.fix[0].contains("core/on@1"))
+        };
+        for (op, params) in [
+            ("core/focal_mean@1", serde_json::json!({})),
+            ("core/regrid@1", serde_json::json!({"resolution": "20m"})),
+        ] {
+            let got = refused(&mut s, op, &["g"], params);
+            assert_eq!(
+                got,
+                (Code::Misaligned, "/inputs/0".to_string(), true),
+                "{op}"
+            );
+        }
+        let nowhere = serde_json::json!({"units": "mm", "points": [[5, 15]]});
+        let e = s.add(&node("n", "core/input@1", &[], nowhere)).unwrap_err();
+        assert_eq!(e.r#where, "/params/points");
+        let both = serde_json::json!({"units": "mm", "crs": 25830, "resolution": "10m", "points": [[5, 15]]});
+        let e = s.add(&node("b", "core/input@1", &[], both)).unwrap_err();
+        assert_eq!(e.r#where, "/params/points");
+        let grid = serde_json::json!({"resolution": "10m", "bbox": [0, 0, 40, 20], "method": "nearest", "power": 2});
+        let e = s.add(&node("m", "core/on@1", &["g"], grid)).unwrap_err();
+        assert_eq!(
+            (e.code, e.r#where.as_str()),
+            (Code::InvalidParam, "/params/power")
+        );
+        let half = serde_json::json!({"resolution": "10m", "method": "idw"});
+        let e = s.add(&node("h", "core/on@1", &["g"], half)).unwrap_err();
+        assert_eq!(
+            (e.code, e.r#where.as_str()),
+            (Code::InvalidParam, "/params")
         );
     }
 }

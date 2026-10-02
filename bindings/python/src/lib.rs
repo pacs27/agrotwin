@@ -542,12 +542,19 @@ fn model_card<'py>(py: Python<'py>, yaml: &str) -> PyResult<Bound<'py, PyAny>> {
     )
 }
 
-/// Reads a GeoTIFF or CSV grid with the `file` connector: `{width, height, data, spec}`, NaN for
-/// nodata. The caller says the `units`; the spec is the one the engine would infer for the layer.
+/// Reads a GeoTIFF, a CSV grid or a GeoJSON of points (values from `property`) with the `file`
+/// connector: `{width, height, data, spec}`, NaN for nodata. The caller says the `units`; the spec
+/// is the one the engine would infer for the layer (a points layer lists its `points`).
 #[pyfunction]
-fn read_file<'py>(py: Python<'py>, path: &str, units: &str) -> PyResult<Bound<'py, PyDict>> {
-    let layer =
-        connector::read_file(std::path::Path::new(path), units).map_err(|e| exec_error(py, &e))?;
+#[pyo3(signature = (path, units, property=None))]
+fn read_file<'py>(
+    py: Python<'py>,
+    path: &str,
+    units: &str,
+    property: Option<&str>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let layer = connector::read_file(std::path::Path::new(path), units, property)
+        .map_err(|e| exec_error(py, &e))?;
     let out = PyDict::new(py);
     out.set_item("width", layer.raster.width)?;
     out.set_item("height", layer.raster.height)?;

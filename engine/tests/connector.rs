@@ -14,7 +14,7 @@ fn fixture(name: &str) -> PathBuf {
 
 #[test]
 fn a_csv_grid_is_a_source_layer() {
-    let layer = read_file(fixture("grid.csv"), "mm").unwrap();
+    let layer = read_file(fixture("grid.csv"), "mm", None).unwrap();
     assert_eq!((layer.raster.width, layer.raster.height), (3, 3));
     assert_eq!(layer.raster.data[0], 1.0);
     assert!(layer.raster.data[4].is_nan() && layer.raster.data[7].is_nan());
@@ -24,15 +24,39 @@ fn a_csv_grid_is_a_source_layer() {
 }
 
 #[test]
+fn a_geojson_of_points_is_a_points_layer() {
+    let layer = read_file(fixture("stations.geojson"), "mm", Some("rain")).unwrap();
+    assert_eq!((layer.raster.width, layer.raster.height), (3, 1));
+    assert_eq!(layer.raster.data[..2], [4.5, 1.5]);
+    assert!(layer.raster.data[2].is_nan()); // null is nodata
+    assert_eq!(layer.spec.crs.as_deref(), Some("EPSG:25830"));
+    assert_eq!(
+        layer.spec.points.as_deref(),
+        Some(
+            &[
+                [500_005.0, 4_600_015.0],
+                [500_035.0, 4_600_005.0],
+                [500_020.0, 4_600_010.0]
+            ][..]
+        )
+    );
+    assert!(layer.spec.resolution.is_none() && layer.georef.is_none());
+}
+
+#[test]
 fn bad_files_say_how_to_fix_them() {
-    for (file, units, why) in [
-        ("ragged.csv", "mm", "cells"),
-        ("grid.csv", "furlongs/fortnight", "furlongs"),
-        ("points.geojson", "mm", "vector"),
-        ("missing.csv", "mm", "cannot read"),
-        ("grid.xyz", "mm", "format"),
+    for (file, units, property, why) in [
+        ("ragged.csv", "mm", None, "cells"),
+        ("grid.csv", "furlongs/fortnight", None, "furlongs"),
+        ("grid.csv", "mm", Some("rain"), "only applies to GeoJSON"),
+        ("points.geojson", "mm", Some("rain"), "0 points"),
+        ("stations.geojson", "mm", None, "which property"),
+        ("stations.geojson", "mm", Some("id"), "not a number"),
+        ("parcel.geojson", "mm", Some("rain"), "not a Point"),
+        ("missing.csv", "mm", None, "cannot read"),
+        ("grid.xyz", "mm", None, "format"),
     ] {
-        let e = read_file(fixture(file), units).unwrap_err();
+        let e = read_file(fixture(file), units, property).unwrap_err();
         assert_eq!(e.code, Code::BadInput, "{file}");
         assert!(e.detail.contains(why) && !e.fix.is_empty(), "{file}: {e}");
     }
@@ -51,7 +75,7 @@ fn a_geotiff_keeps_its_grid_and_crs() {
     };
     let raster = Raster::new(2, 2, vec![1.0, f64::NAN, 3.0, 4.0]).unwrap();
     write_geotiff("/vsimem/connector.tif", &raster, &georef).unwrap();
-    let layer = read_file("/vsimem/connector.tif", "m").unwrap();
+    let layer = read_file("/vsimem/connector.tif", "m", None).unwrap();
     assert_eq!(layer.raster.data[0], 1.0);
     assert!(layer.raster.data[1].is_nan());
     assert_eq!(layer.spec.crs.as_deref(), Some("EPSG:32630"));

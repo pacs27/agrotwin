@@ -584,6 +584,7 @@ impl Operator for OnnxModel {
             crs: shared.crs,
             resolution: shared.resolution,
             bbox: shared.bbox,
+            points: shared.points,
         })
     }
 

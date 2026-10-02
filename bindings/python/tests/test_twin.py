@@ -1,5 +1,6 @@
 """`Twin` and `Layer` build IR and forward to the engine; they decide nothing themselves."""
 
+import json
 import math
 import re
 from pathlib import Path
@@ -94,6 +95,41 @@ def test_layers_on_different_grids_meet_through_regrid():
     assert (w, h, data) == (2, 1, [13.5, 25.5])
     plants = fine.regrid(resolution="20 metres", method="sum")
     assert plants.spec["bbox"] == [0, 0, 40, 20] and plants.spec["kind"] == "regrid"
+
+
+def test_stations_from_a_geojson_land_on_the_grid(tmp_path):
+    stations = tmp_path / "stations.geojson"
+    stations.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "Point", "coordinates": xy},
+                        "properties": {"rain": v},
+                    }
+                    for xy, v in [([-4.0005, 37.9995], 4.0), ([-3.9975, 37.9985], 1.0)]
+                ],
+            }
+        )
+    )
+    read = agrotwin.read_file(str(stations), "mm", property="rain")
+    assert (read["width"], read["height"], read["data"]) == (2, 1, [4.0, 1.0])
+    assert read["spec"]["crs"] == "EPSG:4326" and len(read["spec"]["points"]) == 2
+
+    tw = Twin()
+    gauges = tw.input("gauges", "mm", variable="rain", crs=4326, points=read["spec"]["points"])
+    field = tw.input(
+        "field", "mm", crs=4326, resolution="0.001deg", bbox=[-4.001, 37.998, -3.997, 38.0]
+    )
+    with pytest.raises(agrotwin.AgrotwinError) as e:
+        gauges + field
+    assert e.value.code == "Misaligned" and "core/on@1" in e.value.fix[0]
+    rain = gauges.on(like=field, method="nearest")
+    assert rain.spec["kind"] == "regrid" and rain.spec["resolution"] == "0.001deg"
+    w, h, data = rain.load({"gauges": [read["data"]], "field": [[0] * 4, [0] * 4]})
+    assert (w, h, data) == (4, 2, [4.0, 4.0, 1.0, 1.0, 4.0, 4.0, 1.0, 1.0])
 
 
 def test_explain_and_plan():

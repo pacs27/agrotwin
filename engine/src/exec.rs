@@ -1,7 +1,8 @@
 //! Local executor: runs a graph over rasters, one tile at a time.
 //!
-//! Every node has a grid: a bound input's raster, a `core/regrid@1` node's target, otherwise the
-//! one its inputs share (constants take the grid of whatever reads them). Each output's grid is
+//! Every node has a grid: a bound input's raster, a `core/regrid@1` or `core/on@1` node's target,
+//! otherwise the one its inputs share (constants take the grid of whatever reads them). A points
+//! layer is a raster of `n` x 1, one value per point; `core/on@1` reads all of it for every tile. Each output's grid is
 //! cut into square tiles. For each tile the executor evaluates the graph over that window, widened
 //! by the `halo` of every neighborhood op on the way down and mapped through every regrid onto the
 //! pixels of the grid below, so a tile's result does not depend on where the cuts fall.
@@ -21,6 +22,7 @@ use crate::graph::{self, Kind, Session, Spec};
 use crate::grid::{self, Grid, Method};
 use crate::ir::{Graph, Node};
 use crate::plugin::{Registry, Window};
+use crate::points::{Point, PointMethod};
 use crate::time::{Freq, FREQ_HELP};
 use crate::units::Unit;
 
@@ -206,6 +208,8 @@ struct Run<'a> {
     exprs: HashMap<usize, Expr>,
     /// The old grid, the new one and the method of each `core/regrid@1` node, by node index.
     regrids: HashMap<usize, (Grid, Grid, Method)>,
+    /// The points, the grid and the method of each `core/on@1` node, by node index.
+    ons: HashMap<usize, (Vec<Point>, Grid, PointMethod)>,
     inputs: &'a HashMap<String, Raster>,
     /// The grid size of each node, `None` for those that take the size of their reader.
     shapes: Vec<Option<Shape>>,
@@ -267,11 +271,12 @@ pub fn execute(
     let fallback = if sizes.len() == 1 { sizes[0] } else { (1, 1) };
     let catalog = crate::catalog::Catalog::builtin();
     let mut regrids = HashMap::new();
+    let mut ons = HashMap::new();
     for (i, node) in graph.nodes.iter().enumerate() {
-        if node.op != "core/regrid@1" {
+        if node.op != "core/regrid@1" && node.op != "core/on@1" {
             continue;
         }
-        // `add_graph` accepted the node, so both grids exist and the method is known.
+        // `add_graph` accepted the node, so both domains exist and the method is known.
         let (src, dst) = (&specs[&node.inputs[0]], &specs[&node.id]);
         let grid_of = |s: &Spec| {
             let (Some(b), Some(r)) = (&s.bbox, &s.resolution) else {
@@ -279,6 +284,12 @@ pub fn execute(
             };
             Grid::new(b, r).expect("checked by graph.add")
         };
+        if node.op == "core/on@1" {
+            let method = graph::on_method(&catalog, node, src)?;
+            let points = src.points.clone().expect("checked by graph.add");
+            ons.insert(i, (points, grid_of(dst), method));
+            continue;
+        }
         let to = dst.resolution.as_deref().unwrap_or_default();
         let method = graph::regrid_method(&catalog, node, src, to)?;
         regrids.insert(i, (grid_of(src), grid_of(dst), method));
@@ -327,6 +338,7 @@ pub fn execute(
         units,
         exprs,
         regrids,
+        ons,
         inputs,
         shapes,
         fallback,
@@ -412,6 +424,9 @@ fn node_shapes(
     plugins: &Registry,
 ) -> Result<Vec<Option<Shape>>, Error> {
     fn own_grid(spec: &Spec) -> Option<Shape> {
+        if let Some(points) = &spec.points {
+            return Some((points.len(), 1));
+        }
         let grid = Grid::new(spec.bbox.as_ref()?, spec.resolution.as_deref()?).ok()?;
         Some((grid.width, grid.height))
     }
@@ -434,22 +449,24 @@ fn node_shapes(
                 let r = &inputs[&node.id];
                 if let Some((w, h)) = own_grid(spec) {
                     if (w, h) != (r.width, r.height) {
+                        let (made, fix) = if spec.points.is_some() {
+                            ("its points make", "its `points`")
+                        } else {
+                            ("its bbox and resolution make", "its `bbox`/`resolution`")
+                        };
                         return Err(error(
                             Code::BadInput,
                             format!(
-                                "input `{}` is {}x{} but its bbox and resolution make it {w}x{h}",
+                                "input `{}` is {}x{} but {made} it {w}x{h}",
                                 node.id, r.width, r.height
                             ),
-                            format!(
-                                "bind a {w}x{h} raster to `{}`, or fix its `bbox`/`resolution`",
-                                node.id
-                            ),
+                            format!("bind a {w}x{h} raster to `{}`, or fix {fix}", node.id),
                         ));
                     }
                 }
                 Some((r.width, r.height))
             }
-            "core/regrid@1" => own_grid(spec),
+            "core/regrid@1" | "core/on@1" => own_grid(spec),
             op if node.inputs.is_empty() && plugins.get(op).is_some() => own_grid(spec),
             _ => {
                 let mut shared: Option<(Shape, &str)> = None;
@@ -678,6 +695,9 @@ fn as_input(node: &Node, spec: &Spec) -> Node {
     }
     if let Some(b) = &spec.bbox {
         params.insert("bbox".into(), grid::bbox_value(b));
+    }
+    if let Some(p) = &spec.points {
+        params.insert("points".into(), crate::points::points_value(p));
     }
     Node {
         id: node.id.clone(),
@@ -1139,6 +1159,18 @@ impl Run<'_> {
                     }
                 }
             }
+            "core/on@1" => {
+                let (points, dst, method) = &self.ons[&i];
+                let all = Region {
+                    x0: 0,
+                    y0: 0,
+                    x1: points.len(),
+                    y1: 1,
+                };
+                let values = self.eval(self.index[node.inputs[0].as_str()], all, cache)?;
+                let r = (region.x0, region.y0, region.x1, region.y1);
+                crate::points::to_grid(points, &values, dst, r, *method)
+            }
             other if self.plugins.get(other).is_some() => {
                 let op = self.plugins.get(other).expect("checked");
                 // A plugin that looks at neighbors (a detector reading a tile with context) is
@@ -1195,7 +1227,7 @@ impl Run<'_> {
             other => return Err(error(
                 Code::Invalid,
                 format!("the executor does not run `{other}`"),
-                "use core/const, input, add, mul, convert, focal_mean, expr, where, clip or regrid",
+                "use core/const, input, add, mul, convert, focal_mean, expr, where, clip, regrid or on",
             )),
         };
         let values = std::rc::Rc::new(values);
