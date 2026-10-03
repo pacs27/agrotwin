@@ -41,6 +41,18 @@ cases/run-focal-mean/
                  # outputs: {smooth: {data: [3.0, 3.5, ...]}}
 ```
 
+### Saved form (`.twin.yaml`)
+
+`fmt` cases (`fmt: true`, engine only) check the one file a twin is saved as: the graph, validated, with every param in its canonical spelling, written in one layout (`ir::dump`). `text` is exactly what the engine's `twin-fmt` prints and what a binding's `dump` (`Twin.save`) writes. Key order, spelling and comments of the input do not change it; node order is the author's.
+
+```
+cases/fmt-canonical/
+  expect.yaml    # fmt: true
+                 # text: |
+                 #   ir: agrotwin/1
+                 #   ...
+```
+
 ### Series (time)
 
 A `run` input with `times` (ISO 8601, ascending) is a series: `data` holds one raster per time,

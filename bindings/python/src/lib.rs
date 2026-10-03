@@ -560,19 +560,39 @@ fn run<'py>(
 fn validate(py: Python<'_>, graph: &Bound<'_, PyAny>) -> PyResult<()> {
     ir::from_value(&to_json(py, graph)?)
         .map(|_| ())
-        .map_err(|e| {
-            let err =
-                AgrotwinError::new_err((e.code.as_str(), e.r#where.clone(), e.detail.clone()));
-            let value = err.value(py);
-            let _ = value.setattr("code", e.code.as_str());
-            let _ = value.setattr("where", e.r#where);
-            let _ = value.setattr("detail", e.detail);
-            let _ = value.setattr(
-                "fix",
-                vec!["fix the graph so it validates against the Twin IR schema"],
-            );
-            err
-        })
+        .map_err(|e| ir_error(py, e))
+}
+
+fn ir_error(py: Python<'_>, e: ir::GraphError) -> PyErr {
+    let err = AgrotwinError::new_err((e.code.as_str(), e.r#where.clone(), e.detail.clone()));
+    let value = err.value(py);
+    let _ = value.setattr("code", e.code.as_str());
+    let _ = value.setattr("where", e.r#where);
+    let _ = value.setattr("detail", e.detail);
+    let _ = value.setattr(
+        "fix",
+        vec!["fix the graph so it validates against the Twin IR schema"],
+    );
+    err
+}
+
+/// A graph as `.twin.yaml` text: validated, every param in its canonical spelling, in the one
+/// layout every binding writes (`twin-fmt` prints the same).
+#[pyfunction]
+fn dump(py: Python<'_>, graph: &Bound<'_, PyAny>) -> PyResult<String> {
+    let graph = ir::from_value(&to_json(py, graph)?).map_err(|e| ir_error(py, e))?;
+    let graph = graph::normalize_graph(&graph).map_err(|e| engine_error(py, &e))?;
+    Ok(ir::dump(&graph))
+}
+
+/// `.twin.yaml` (or JSON) text as a graph: validated, params canonical, every node after its
+/// inputs, so a client can add the nodes one by one.
+#[pyfunction]
+fn loads<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
+    let graph = ir::load(text).map_err(|e| ir_error(py, e))?;
+    let graph = graph::normalize_graph(&graph).map_err(|e| engine_error(py, &e))?;
+    let graph = ir::in_dependency_order(&graph);
+    from_json(py, &serde_json::to_value(graph).unwrap_or(Value::Null))
 }
 
 /// The params that were not written canonically, per node, and how the engine read them:
@@ -751,6 +771,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(model_ref, m)?)?;
     m.add_function(wrap_pyfunction!(model_readme, m)?)?;
     m.add_function(wrap_pyfunction!(validate, m)?)?;
+    m.add_function(wrap_pyfunction!(dump, m)?)?;
+    m.add_function(wrap_pyfunction!(loads, m)?)?;
     m.add_function(wrap_pyfunction!(write, m)?)?;
     m.add_function(wrap_pyfunction!(normalized, m)?)?;
     m.add_function(wrap_pyfunction!(plan, m)?)?;

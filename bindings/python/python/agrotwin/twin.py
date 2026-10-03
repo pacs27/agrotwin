@@ -16,6 +16,8 @@ from typing import Any
 from . import _native
 
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# What a graph says about where and when it runs, besides its nodes (IR order).
+_CONTEXT = ("catalog", "area", "period", "crop")
 
 
 def _literal(x: float) -> str:
@@ -196,6 +198,55 @@ class Twin:
             return build
 
         return decorate
+
+    def __getitem__(self, name: str) -> Layer:
+        """A layer of this twin by its name: `tw["kc"]`, also after `Twin.load`."""
+        if name not in self._nodes:
+            raise KeyError(
+                f"{name!r} is not a layer of this twin (it has {', '.join(self._nodes)})"
+            )
+        return Layer(self, name)
+
+    # --- saving and loading ---------------------------------------------------------------
+
+    def save(self, path: str | Path, *layers: Layer) -> None:
+        """Writes the twin (or only what `layers` need) as a `.twin.yaml`.
+
+        The engine writes it: params in their canonical spelling, in the one layout every binding
+        and `twin-fmt` produce, so the same twin is the same file whoever saved it.
+        """
+        Path(path).write_text(_native.dump(self.graph(*layers)))
+
+    @classmethod
+    def load(
+        cls,
+        source: str | Path,
+        plugins: _native.Plugins | None = None,
+        store=None,
+        **context,
+    ) -> Twin:
+        """A twin from a `.twin.yaml` (a path, or its text), with its layers by name: `tw["kc"]`.
+
+        `context` replaces the file's `area`, `period`, `crop` or `catalog`, to run the same twin
+        somewhere else: `Twin.load("grove.twin.yaml", area="file://south.geojson")`. Ops that
+        are not built in (models, Python ops) must be in `plugins` first; a missing one is the
+        engine's `UnknownOp`, raised here.
+        """
+        unknown = set(context) - set(_CONTEXT)
+        if unknown:
+            raise TypeError(f"Twin.load() got unexpected arguments: {', '.join(sorted(unknown))}")
+        text = str(source)
+        if isinstance(source, Path) or "\n" not in text and Path(text).is_file():
+            text = Path(text).read_text()
+        graph = _native.loads(text)
+        twin = cls(plugins=plugins, store=store)
+        twin.context = {k: graph[k] for k in _CONTEXT if k in graph}
+        twin.context.update({k: v for k, v in context.items() if v is not None})
+        twin._nodes = {node["id"]: node for node in graph["nodes"]}
+        _native.add(twin.graph(), twin.plugins)
+        auto = [int(k[1:]) for k in twin._nodes if re.fullmatch(r"n[0-9]+", k)]
+        twin._count = max(auto, default=0)
+        return twin
 
     # --- asking the engine ----------------------------------------------------------------
 

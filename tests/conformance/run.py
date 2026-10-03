@@ -27,10 +27,17 @@ Every case is a directory under `cases/` with a `graph.yaml` and an `expect.yaml
     tolerance: 1.0e-9
     outputs: {metres: {data: [0.001, ...]}}                    # null is nodata
 
+`fmt` cases (engine only) save the graph as `.twin.yaml`: params canonical, one layout:
+
+    fmt: true
+    text: |                     # exactly what `twin-fmt` (and the binding's `dump`) writes
+      ir: agrotwin/1
+      ...
+
 Error codes and JSON-pointer locations are part of the contract: every binding must report the
 same ones. `--impl python` (default) runs the reference, `ir/validate.py`; `--impl python-binding` runs the
 engine through the Python binding (needs `agrotwin` installed); `--impl rust` runs the
-engine through its `twin-check`, `twin-add` and `twin-run` binaries.
+engine through its `twin-check`, `twin-add`, `twin-run` and `twin-fmt` binaries.
 """
 
 import argparse
@@ -163,6 +170,33 @@ def run_mismatch(expect: dict, graph_file: Path, impl: str = "rust") -> str | No
     return None
 
 
+def rust_fmt(graph_file: Path) -> str:
+    """The graph as the engine's `twin-fmt` writes it."""
+    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-engine", "--bin", "twin-fmt"]
+    out = subprocess.run(
+        [*cmd, "--", str(graph_file)], cwd=ROOT, capture_output=True, text=True, check=False
+    )
+    return out.stdout if out.returncode == 0 else f"twin-fmt failed: {out.stderr.strip()}"
+
+
+def binding_fmt(graph_file: Path) -> str:
+    """The graph as the binding's `dump` writes it (what `Twin.save` writes)."""
+    import agrotwin
+
+    try:
+        return agrotwin.dump(yaml.safe_load(graph_file.read_text()))
+    except agrotwin.AgrotwinError as e:
+        return f"dump failed: {e}"
+
+
+def fmt_mismatch(want: str, got: str) -> str | None:
+    if got == want:
+        return None
+    lines = zip(want.splitlines(), got.splitlines())
+    n, (w, g) = next(((i, p) for i, p in enumerate(lines, 1) if p[0] != p[1]), (0, ("", "")))
+    return f"line {n}: expected {w!r}, got {g!r}" if n else f"expected {want!r}, got {got!r}"
+
+
 def binding_error(e) -> dict:
     return {
         "code": e.code,
@@ -231,6 +265,7 @@ IMPLS = {
 }
 # The reference validator only validates; `graph.add` inference lives in the engine.
 ADD_IMPLS = {"rust": rust_add_outcome, "python-binding": binding_add_outcome}
+FMT_IMPLS = {"rust": rust_fmt, "python-binding": binding_fmt}
 SKIPPED = "skipped"
 
 
@@ -245,6 +280,10 @@ def run_case(case: Path, impl: str = "python") -> str | None:
         return f"missing graph: {graph_file}"
     if expect.get("run"):
         return run_mismatch(expect, graph_file, impl) if impl != "python" else SKIPPED
+    if expect.get("fmt"):
+        if impl not in FMT_IMPLS:
+            return SKIPPED
+        return fmt_mismatch(expect["text"], FMT_IMPLS[impl](graph_file))
     if expect.get("add"):
         if impl not in ADD_IMPLS:
             return SKIPPED

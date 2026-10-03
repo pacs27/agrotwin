@@ -1,0 +1,19 @@
+fmt: true
+text: |
+  ir: agrotwin/1
+  period: "2026"
+  crop: olive
+
+  nodes:
+    - id: ndvi
+      op: core/input@1
+      params: { crs: "EPSG:25830", freq: P1D, resolution: "10m", units: "1", variable: ndvi }
+    - id: lab
+      op: core/input@1
+      params:
+        crs: "EPSG:25830"
+        points: [[500005.0, 4200015.0], [500035.0, 4200005.0], [500015.0, 4200005.0]]
+        units: "%"
+        variable: om
+    - { id: at_lab, op: core/sample@1, inputs: [ndvi, lab], params: { method: bilinear } }
+    - { id: kc, op: core/expr@1, inputs: [ndvi], params: { expr: "1.44 * ndvi - 0.1" } }

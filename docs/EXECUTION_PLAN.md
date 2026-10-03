@@ -186,6 +186,27 @@ Phase 2's `points` adapter: a model learns from and predicts at places (lab samp
 
 ---
 
+## Phase 3 · Live twin
+
+Goal (docs/ROADMAP.md): from script to system. Done when case 11.3 (N prescription) recomputes by itself when a new scene arrives. Steps D22 onwards are the plan; each is detailed when it starts.
+
+### D21 · `.twin.yaml` ⇄ IR
+- [x] Engine: `ir::dump(graph)` writes a graph in one layout: the context (`ir`, `catalog`, `area`, `period`, `crop`), a blank line, then one flow mapping per node, or one field per line when the node is longer than 100 characters (params then one per line too). Params come out sorted; strings are bare only when YAML can read them back as nothing else (`core/expr@1`, `ndvi`), otherwise double-quoted (`"EPSG:25830"`, `"10m"`, `"%"`, `"2026"`). What it writes loads back to the same graph, and writing it again changes nothing; comments are not kept. Node order is the author's; `ir::in_dependency_order` puts each node after its inputs, keeping an order that already holds.
+- [x] `twin-fmt <file> [--write]`: validates, rewrites every param in its canonical spelling (`normalize_graph`) and prints the file (or writes it back).
+- [x] Python: `agrotwin.dump(graph)` and `agrotwin.loads(text)` (validated, canonical, dependency order); `Twin.save(path, *layers)`; `Twin.load(path_or_text, plugins=, store=, area=, period=, crop=, catalog=)` checks the whole graph with the engine at once and gives its layers by name (`tw["kc"]`); context arguments run the same twin somewhere else. Ops that are not built in must be registered in `plugins` first (an unregistered model is `UnknownOp`); recording where a model comes from (`uses: hf://...`) is phase 4.
+- **Check:** `just check`; `engine/tests/twin_yaml.rs` (every conformance graph and the IR example survive dump and load, also after normalizing; strings YAML would misread are quoted; the two layouts; dependency order); new case `fmt-canonical` (79/79 in Rust and through the binding; the runner compares `twin-fmt` and `agrotwin.dump` with the expected text); `bindings/python/tests/test_twin_yaml.py` (a saved twin loads back, runs the same and saves to the same file; key order and spelling do not change the file; `twin-fmt` prints what the binding saves; context overrides; a model op loads once its model is registered).
+
+### Planned
+- D22 · Node keys and a content-addressed cache: `key = hash(op, canonical params, input keys)`, with bound inputs keyed by their content; results stored per `(key, tile, time block)` in a local store; `plan` says what is cached, `run` skips it.
+- D23 · Incremental recomputation: sources say which times they hold; a new time invalidates only the time blocks that contain it and what depends on them; a run reports what it recomputed.
+- D24 · Scenarios: `tw.scenario(**replacements)`, a copy with some layers replaced that shares the cache of everything that does not depend on them.
+- D25 · Triggers: `tw.on(condition)`, `tw.every(schedule)`, `tw.on_new(source)` with `.output(...)`, and `tw.run(every=)`, driven by a clock that tests can move.
+- D26 · Field sinks in Rust: `isoxml/write@1` (ISO 11783-10 `TASKDATA` with a grid prescription, DDI from the catalog) and `modbus/write@1` (Modbus TCP, tested against an in-process server).
+- D27 · Case 11.3 operations: yield monitor points (`clean`: outliers, headland), interpolation to a grid, `management_zones` (k-means, kind `global`), and the N balance as a rule.
+- D28 · Case 11.3 end to end on synthetic data: a new scene arrives and the N prescription and its ISOXML are rewritten by themselves, recomputing only what changed.
+
+---
+
 ## Decisions after phase 0
 
 - **License: Apache-2.0**, confirmed by the owner (patent grant; compatible with CF/STAC/HF). `LICENSE` is the official unedited text.

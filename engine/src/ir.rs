@@ -297,6 +297,135 @@ fn visit(
     Ok(())
 }
 
+/// The same graph with every node after its inputs, keeping the written order where it already
+/// holds (a client that adds nodes as it builds them gets its own order back). `graph` must have
+/// passed [`load`].
+pub fn in_dependency_order(graph: &Graph) -> Graph {
+    let index: HashMap<&str, usize> = graph
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.id.as_str(), i))
+        .collect();
+    let mut done = vec![false; graph.nodes.len()];
+    let mut order = Vec::with_capacity(graph.nodes.len());
+    fn walk(
+        g: &Graph,
+        index: &HashMap<&str, usize>,
+        i: usize,
+        done: &mut [bool],
+        order: &mut Vec<usize>,
+    ) {
+        if std::mem::replace(&mut done[i], true) {
+            return;
+        }
+        for input in &g.nodes[i].inputs {
+            walk(g, index, index[input.as_str()], done, order);
+        }
+        order.push(i);
+    }
+    for i in 0..graph.nodes.len() {
+        walk(graph, &index, i, &mut done, &mut order);
+    }
+    Graph {
+        nodes: order.into_iter().map(|i| graph.nodes[i].clone()).collect(),
+        ..graph.clone()
+    }
+}
+
+/// Longest node line [`dump`] writes on one line before it splits the node over several.
+const WIDTH: usize = 100;
+
+/// The graph as a `.twin.yaml`, in one layout: the context, a blank line, then `nodes:` with one
+/// flow mapping per node (`- { id: kc, op: core/expr@1, inputs: [ndvi], params: { ... } }`), or
+/// one field per line when that is longer than 100 characters. Strings are bare unless YAML could
+/// read them as something else or they hold punctuation, then double-quoted. The output loads
+/// back to the same graph; comments of a hand-written file are not kept. Writes the params as
+/// they are: canonical spelling is [`crate::graph::normalize_graph`]'s job.
+pub fn dump(graph: &Graph) -> String {
+    let mut out = format!("ir: {}\n", scalar(&graph.ir));
+    for (key, value) in [
+        ("catalog", &graph.catalog),
+        ("area", &graph.area),
+        ("period", &graph.period),
+        ("crop", &graph.crop),
+    ] {
+        if let Some(v) = value {
+            out += &format!("{key}: {}\n", scalar(v));
+        }
+    }
+    out += "\nnodes:\n";
+    for node in &graph.nodes {
+        let mut fields = vec![("id", scalar(&node.id)), ("op", scalar(&node.op))];
+        if !node.inputs.is_empty() {
+            let inputs: Vec<String> = node.inputs.iter().map(|i| scalar(i)).collect();
+            fields.push(("inputs", format!("[{}]", inputs.join(", "))));
+        }
+        let params = (!node.params.is_empty()).then(|| flow(&Value::Object(node.params.clone())));
+        if let Some(p) = &params {
+            fields.push(("params", p.clone()));
+        }
+        let line: Vec<String> = fields.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+        let line = format!("  - {{ {} }}", line.join(", "));
+        if line.len() <= WIDTH {
+            out += &line;
+            out.push('\n');
+            continue;
+        }
+        for (n, (key, value)) in fields.iter().enumerate() {
+            let lead = if n == 0 { "  - " } else { "    " };
+            let one = format!("{lead}{key}: {value}");
+            if *key != "params" || one.len() <= WIDTH {
+                out += &one;
+                out.push('\n');
+                continue;
+            }
+            out += "    params:\n";
+            for (k, v) in &node.params {
+                out += &format!("      {}: {}\n", scalar(k), flow(v));
+            }
+        }
+    }
+    out
+}
+
+/// A value on one line, in YAML flow style.
+fn flow(value: &Value) -> String {
+    match value {
+        Value::String(s) => scalar(s),
+        Value::Array(items) => {
+            let items: Vec<String> = items.iter().map(flow).collect();
+            format!("[{}]", items.join(", "))
+        }
+        Value::Object(map) if map.is_empty() => "{}".into(),
+        Value::Object(map) => {
+            let items: Vec<String> = map
+                .iter()
+                .map(|(k, v)| format!("{}: {}", scalar(k), flow(v)))
+                .collect();
+            format!("{{ {} }}", items.join(", "))
+        }
+        other => other.to_string(),
+    }
+}
+
+/// A string bare when it can only be read back as that string (a name, an op id, a path without
+/// `:`), otherwise double-quoted with JSON escapes, which YAML reads the same way.
+fn scalar(s: &str) -> String {
+    let plain = s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '@'))
+        && !matches!(
+            s.to_ascii_lowercase().as_str(),
+            "true" | "false" | "null" | "yes" | "no" | "on" | "off" | "y" | "n"
+        );
+    if plain {
+        s.to_string()
+    } else {
+        Value::String(s.to_string()).to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
