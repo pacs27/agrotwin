@@ -18,10 +18,12 @@ use serde::Serialize;
 
 use std::sync::Arc;
 
+use crate::cache::{Cache, Entry};
 use crate::expr::Expr;
 use crate::graph::{self, Kind, Session, Spec};
 use crate::grid::{self, Grid, Method};
 use crate::ir::{Graph, Node};
+use crate::key::{self, Key};
 use crate::plugin::{Registry, Window};
 use crate::points::{Point, PointMethod, SampleMethod};
 use crate::reproject::Reprojection;
@@ -127,15 +129,31 @@ impl From<graph::Error> for Error {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Options {
     /// Side of the square tiles the output is cut into.
     pub tile: usize,
     /// Test hook: use this halo for every neighborhood op instead of the one in the manifest.
-    /// Setting it below the real halo breaks tile independence on purpose.
+    /// Setting it below the real halo breaks tile independence on purpose (and turns the cache
+    /// off, since the results are not the real ones).
     pub force_halo: Option<usize>,
     /// Plugin ops the graph may use besides the built-in ones.
     pub plugins: Arc<Registry>,
+    /// Where results are looked up by [`key`] before computing them, and stored after: each
+    /// output of `execute` (so each step of a series), and each time aggregate, resample and
+    /// temporal plugin of `execute_series`.
+    pub cache: Option<Arc<dyn Cache>>,
+}
+
+impl fmt::Debug for Options {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Options")
+            .field("tile", &self.tile)
+            .field("force_halo", &self.force_halo)
+            .field("plugins", &self.plugins)
+            .field("cache", &self.cache.is_some())
+            .finish()
+    }
 }
 
 impl Default for Options {
@@ -144,7 +162,14 @@ impl Default for Options {
             tile: 256,
             force_halo: None,
             plugins: Arc::new(Registry::new()),
+            cache: None,
         }
+    }
+}
+
+impl Options {
+    fn cache(&self) -> Option<&dyn Cache> {
+        self.cache.as_deref().filter(|_| self.force_halo.is_none())
     }
 }
 
@@ -375,6 +400,42 @@ pub fn execute(
         v
     };
 
+    // Outputs already in the cache are not computed.
+    let mut out: HashMap<String, Raster> = HashMap::new();
+    let keys = match options.cache() {
+        Some(_) => {
+            let data = graph
+                .nodes
+                .iter()
+                .filter(|n| n.op == "core/input@1")
+                .map(|n| (n.id.clone(), key::of_raster(&inputs[&n.id])))
+                .collect();
+            key::node_keys(graph, &data, &options.plugins)
+        }
+        None => HashMap::new(),
+    };
+    let key_of = |i: usize| keys.get(&graph.nodes[i].id).copied().flatten();
+    let outputs: Vec<usize> = match options.cache() {
+        None => outputs,
+        Some(cache) => outputs
+            .into_iter()
+            .filter(|&i| {
+                let node = &graph.nodes[i];
+                let parts = if node.op == "core/aggregate@1" { 2 } else { 1 };
+                let found = key_of(i).and_then(|k| cache.get(&k));
+                let Some(Entry { rasters, .. }) = found.filter(|e| e.rasters.len() == parts) else {
+                    return true;
+                };
+                let mut rasters = rasters.into_iter();
+                out.insert(node.id.clone(), rasters.next().expect("checked"));
+                if let Some(zones) = rasters.next() {
+                    out.insert(format!("{}:zones", node.id), zones);
+                }
+                false
+            })
+            .collect(),
+    };
+
     let units = specs
         .iter()
         .filter_map(|(id, s)| Unit::parse(&s.units).ok().map(|u| (id.clone(), u)))
@@ -411,7 +472,6 @@ pub fn execute(
     for &i in &outputs {
         by_shape.entry(run.shape(i)).or_default().push(i);
     }
-    let mut out: HashMap<String, Raster> = HashMap::new();
     let mut zonal: HashMap<usize, Zonal> = HashMap::new();
     for ((width, height), nodes) in by_shape {
         let (reduced, mapped): (Vec<usize>, Vec<usize>) = nodes
@@ -468,6 +528,21 @@ pub fn execute(
             Raster::new(labels.len(), 1, labels)?,
         );
         out.insert(node.id.clone(), Raster::new(values.len(), 1, values)?);
+    }
+    if let Some(cache) = options.cache() {
+        for &i in &outputs {
+            let Some(k) = key_of(i) else { continue };
+            let id = &graph.nodes[i].id;
+            let mut rasters = vec![out[id].clone()];
+            rasters.extend(out.get(&format!("{id}:zones")).cloned());
+            cache.put(
+                &k,
+                &Entry {
+                    times: vec![],
+                    rasters,
+                },
+            );
+        }
     }
     Ok(out)
 }
@@ -661,7 +736,7 @@ pub fn execute_series(
     }) {
         let node = g.nodes[i].clone();
         if let Some(op) = plugins.get(&node.op) {
-            let reduced = temporal_plugin(&g, &node, op.as_ref(), &series, &options)?;
+            let reduced = temporal_plugin(&g, &node, op.as_ref(), &series, &specs, &options)?;
             series.insert(node.id.clone(), reduced);
             g.nodes[i] = as_input(&node, &specs[&node.id]);
             continue;
@@ -687,12 +762,21 @@ pub fn execute_series(
             let mut out = execute(&above, bound, &[&source], options.clone())?;
             rasters.push(out.remove(&source).expect("asked for above"));
         }
+        let spec = &specs[&node.id];
+        let k = options.cache().and_then(|_| {
+            let data = [key::of_rasters(&times, &rasters)];
+            series_key(&node, &specs, &plugins, &data)
+        });
+        if let Some(found) = k.and_then(|k| cached_series(options.cache()?, &k)) {
+            series.insert(node.id.clone(), found);
+            g.nodes[i] = as_input(&node, spec);
+            continue;
+        }
         let to = node
             .params
             .get("to")
             .and_then(|v| v.as_str())
             .unwrap_or_default();
-        let spec = &specs[&node.id];
         let alias = specs.get(&source).and_then(|s| s.variable.as_deref());
         let catalog = crate::catalog::Catalog::builtin();
         let param = |name: &str| node.params.get(name).and_then(|v| v.as_str());
@@ -713,6 +797,9 @@ pub fn execute_series(
             let stat = param("stat").or_else(|| graph::catalog_stat(&catalog, alias?, "time"));
             reduce_time(&times, &rasters, to, stat.unwrap_or("mean"))?
         };
+        if let Some((cache, k)) = options.cache().zip(k) {
+            cache.put(&k, &entry_of(&reduced));
+        }
         series.insert(node.id.clone(), reduced);
         g.nodes[i] = as_input(&node, spec);
     }
@@ -779,6 +866,7 @@ fn temporal_plugin(
     node: &Node,
     op: &dyn crate::plugin::Operator,
     series: &HashMap<String, Series>,
+    specs: &HashMap<String, Spec>,
     options: &Options,
 ) -> Result<Series, Error> {
     let keep: Vec<String> = node
@@ -811,6 +899,16 @@ fn temporal_plugin(
             (width, height) = (raster.width, raster.height);
             column.extend_from_slice(&raster.data);
         }
+    }
+    let k = options.cache().and_then(|_| {
+        let data: Vec<Key> = flat
+            .iter()
+            .map(|column| key::of_flat(&times, width, height, column))
+            .collect();
+        series_key(node, specs, &options.plugins, &data)
+    });
+    if let Some(found) = k.and_then(|k| cached_series(options.cache()?, &k)) {
+        return Ok(found);
     }
     let slices: Vec<&[f64]> = flat.iter().map(Vec::as_slice).collect();
     let window = Window {
@@ -845,7 +943,43 @@ fn temporal_plugin(
         .chunks(cells.max(1))
         .map(|c| Raster::new(width, height, c.to_vec()))
         .collect::<Result<Vec<_>, _>>()?;
-    Series::new(times, rasters)
+    let result = Series::new(times, rasters)?;
+    if let Some((cache, k)) = options.cache().zip(k) {
+        cache.put(&k, &entry_of(&result));
+    }
+    Ok(result)
+}
+
+/// The key of what a time op makes of its input series (by content), or `None` for a plugin
+/// with no fingerprint. The input specs count too: the default `stat` of a time aggregate comes
+/// from its input's variable.
+fn series_key(
+    node: &Node,
+    specs: &HashMap<String, Spec>,
+    plugins: &Registry,
+    data: &[Key],
+) -> Option<Key> {
+    let mut fingerprint = match plugins.get(&node.op) {
+        Some(op) => op.fingerprint()?,
+        None => String::new(),
+    };
+    for id in &node.inputs {
+        fingerprint.push('\n');
+        fingerprint += &serde_json::to_string(specs.get(id)?).ok()?;
+    }
+    Some(key::of_op(&node.op, &node.params, &fingerprint, data))
+}
+
+fn cached_series(cache: &dyn Cache, k: &Key) -> Option<Series> {
+    let Entry { times, rasters } = cache.get(k)?;
+    Series::new(times, rasters).ok()
+}
+
+fn entry_of(series: &Series) -> Entry {
+    Entry {
+        times: series.times.clone(),
+        rasters: series.steps.clone(),
+    }
 }
 
 /// Whether `g.nodes[i]` depends on another time aggregate.
@@ -1218,7 +1352,7 @@ impl Zonal {
     }
 }
 
-type Cache = HashMap<(usize, Region), std::rc::Rc<Vec<f64>>>;
+type Memo = HashMap<(usize, Region), std::rc::Rc<Vec<f64>>>;
 
 impl Run<'_> {
     /// `(width, height)` of node `i`'s grid.
@@ -1238,7 +1372,7 @@ impl Run<'_> {
         &self,
         node: &Node,
         region: Region,
-        cache: &mut Cache,
+        cache: &mut Memo,
     ) -> Result<Vec<std::rc::Rc<Vec<f64>>>, Error> {
         node.inputs
             .iter()
@@ -1251,7 +1385,7 @@ impl Run<'_> {
         &self,
         i: usize,
         region: Region,
-        cache: &mut Cache,
+        cache: &mut Memo,
     ) -> Result<std::rc::Rc<Vec<f64>>, Error> {
         if let Some(hit) = cache.get(&(i, region)) {
             return Ok(hit.clone());

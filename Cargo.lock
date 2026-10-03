@@ -7,6 +7,7 @@ name = "agrotwin-engine"
 version = "0.0.0"
 dependencies = [
  "agrotwin-gdal",
+ "hmac-sha256",
  "ort",
  "serde",
  "serde_json",

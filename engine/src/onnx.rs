@@ -15,6 +15,8 @@ use crate::plugin::PluginError;
 
 struct OnnxRuntime {
     session: Mutex<Session>,
+    /// Hash of the weights file.
+    fingerprint: String,
 }
 
 fn failure(what: &str, e: &dyn std::fmt::Display) -> PluginError {
@@ -25,6 +27,10 @@ fn failure(what: &str, e: &dyn std::fmt::Display) -> PluginError {
 }
 
 impl Runtime for OnnxRuntime {
+    fn fingerprint(&self) -> Option<String> {
+        Some(self.fingerprint.clone())
+    }
+
     fn run(
         &self,
         shape: Vec<usize>,
@@ -79,8 +85,17 @@ impl OnnxModel {
                     "check that the file is an ONNX model and that it sits where the card says",
                 )
             })?;
+        let bytes = std::fs::read(weights).map_err(|e| {
+            err(
+                Code::InvalidParam,
+                "/assets",
+                format!("cannot read `{}`: {e}", weights.display()),
+                "check that the weights file exists and can be read",
+            )
+        })?;
         let runtime = OnnxRuntime {
             session: Mutex::new(session),
+            fingerprint: format!("onnx:{}", crate::key::of_bytes(&bytes)),
         };
         CardModel::new(card, catalog, Box::new(runtime))
     }

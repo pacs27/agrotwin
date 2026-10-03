@@ -1,6 +1,7 @@
 //! agrotwin engine. All semantics live here (invariant 2); bindings only forward.
 
 pub mod adapter;
+pub mod cache;
 pub mod catalog;
 pub mod connector;
 pub mod exec;
@@ -9,6 +10,7 @@ pub mod graph;
 pub mod grid;
 pub mod hub;
 pub mod ir;
+pub mod key;
 pub mod model;
 #[cfg(feature = "onnx")]
 pub mod onnx;

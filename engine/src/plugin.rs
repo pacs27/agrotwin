@@ -88,6 +88,14 @@ pub trait Operator: Send + Sync {
         0
     }
 
+    /// What identifies this op's code and data beyond its id and params (a version, a hash of
+    /// its weights), so its results can be cached ([`crate::key`]). `None`, the default, means
+    /// the same call may give another result next time: the op and everything that reads it are
+    /// always computed.
+    fn fingerprint(&self) -> Option<String> {
+        None
+    }
+
     /// For an op whose spec has kind `temporal`: the output over every time at once. Each input
     /// holds one `window.width * window.height` raster per time, one after the other, and so
     /// must the result; `times` are seconds since the epoch, ascending, the same for every

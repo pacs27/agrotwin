@@ -35,11 +35,16 @@ class Twin:
         crop=None,
         plugins: _native.Plugins | None = None,
         store=None,
+        cache: _native.Cache | str | Path | None = None,
     ):
         self.context = {k: v for k, v in (("area", area), ("period", period), ("crop", crop)) if v}
         self.plugins = plugins if plugins is not None else _native.Plugins()
         # Where `hf://` models come from (`agrotwin.hub`); huggingface.co when `None`.
         self.store = store
+        # Where results are kept by what they compute (`agrotwin.Cache`); a folder path works too.
+        self.cache = (
+            cache if cache is None or isinstance(cache, _native.Cache) else _native.Cache(cache)
+        )
         self._nodes: dict[str, dict] = {}
         self._count = 0
 
@@ -85,7 +90,13 @@ class Twin:
         """Any op by its id, core or plugin: `tw.op("agrotwin/aemet@1", station="5402", ...)`."""
         return self._new(op, inputs, name, **params)
 
-    def model(self, card, weights: str | Path | None = None, predict: Callable | None = None):
+    def model(
+        self,
+        card,
+        weights: str | Path | None = None,
+        predict: Callable | None = None,
+        version: str | None = None,
+    ):
         """A model as a function of layers: `om = tw.model("card.yaml", "w.onnx")(ndvi, et0, sm)`.
 
         `card` is a `twin-model.yaml` path or its text, with `weights` its ONNX file; a `Model`
@@ -100,13 +111,14 @@ class Twin:
         the tiling, scaling and merging.
 
         Either way the engine checks the layers against the card (variables, order, units,
-        resolution) when the call builds the graph.
+        resolution) when the call builds the graph. An ONNX model's results are cached by its
+        weights; a `predict` model's only when it has a `version`.
         """
         ref = None
         if hasattr(card, "onnx") and hasattr(card, "card"):  # a `Model` just trained
             return card._fn(self)
         if predict is not None:
-            op = self.plugins.register_model(_card_text(card), predict=predict)
+            op = self.plugins.register_model(_card_text(card), predict=predict, version=version)
             return self._model_fn(op, None)
         if weights is None:
             from . import hub
@@ -130,12 +142,14 @@ class Twin:
         units: str | None = None,
         inputs: int = 1,
         params: Iterable[str] = (),
+        version: str | None = None,
     ) -> Callable:
         """Registers a Python function as a pointwise op and returns a builder for it.
 
         The function gets one list of values per input, then the params as keywords, and
         returns a list. `units` is what the result is measured in (default: those of the first
-        input); frequency, CRS and resolution are the first input's.
+        input); frequency, CRS and resolution are the first input's. With a `version` its
+        results are cached (change it when the function changes); without one they are not.
         """
 
         def decorate(fn: Callable) -> Callable[..., Layer]:
@@ -145,7 +159,9 @@ class Twin:
             def compute(values, params, _window):
                 return fn(*values, **params)
 
-            self.plugins.register(op, infer, compute, inputs=(inputs, inputs), params=list(params))
+            self.plugins.register(
+                op, infer, compute, inputs=(inputs, inputs), params=list(params), version=version
+            )
 
             def build(*layers: Layer, name: str | None = None, **kw) -> Layer:
                 return self._new(op, layers, name, **kw)
@@ -161,6 +177,7 @@ class Twin:
         units: str | None = None,
         inputs: int | tuple[int, int] = 1,
         params: Iterable[str] = (),
+        version: str | None = None,
     ) -> Callable:
         """Registers a Python function as an op over time (a balance that carries state).
 
@@ -168,6 +185,7 @@ class Twin:
         values), then `times` (ISO 8601 strings) and the params as keywords, and returns the
         output rasters over time in the same layout. The result is a `temporal` layer measured
         in `units` (default: those of the first input), on the first input's frequency.
+        `version` makes its results cacheable, as in `layerfn`.
         """
         low, high = (inputs, inputs) if isinstance(inputs, int) else inputs
 
@@ -189,6 +207,7 @@ class Twin:
                 inputs=(low, high),
                 params=list(params),
                 compute_series=compute_series,
+                version=version,
             )
 
             def build(*layers: Layer, name: str | None = None, **kw) -> Layer:
@@ -223,6 +242,7 @@ class Twin:
         source: str | Path,
         plugins: _native.Plugins | None = None,
         store=None,
+        cache=None,
         **context,
     ) -> Twin:
         """A twin from a `.twin.yaml` (a path, or its text), with its layers by name: `tw["kc"]`.
@@ -239,7 +259,7 @@ class Twin:
         if isinstance(source, Path) or "\n" not in text and Path(text).is_file():
             text = Path(text).read_text()
         graph = _native.loads(text)
-        twin = cls(plugins=plugins, store=store)
+        twin = cls(plugins=plugins, store=store, cache=cache)
         twin.context = {k: graph[k] for k in _CONTEXT if k in graph}
         twin.context.update({k: v for k, v in context.items() if v is not None})
         twin._nodes = {node["id"]: node for node in graph["nodes"]}
@@ -275,7 +295,7 @@ class Twin:
         graph = self.graph(*layers)
         bound = {k: _raster(v) for k, v in (inputs or {}).items()}
         want = [layer.id for layer in layers] or None
-        return _native.run(graph, bound, want, self.plugins, tile)
+        return _native.run(graph, bound, want, self.plugins, tile, self.cache)
 
 
 def _card_text(card) -> str:

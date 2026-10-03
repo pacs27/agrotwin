@@ -7,6 +7,7 @@ alignment, validation, planning) lives in the engine and comes back as an `Agrot
 from . import hub
 from ._native import (
     AgrotwinError,
+    Cache,
     PluginFailure,
     Plugins,
     add,
@@ -29,6 +30,7 @@ from .twin import Layer, Twin
 
 __all__ = [
     "AgrotwinError",
+    "Cache",
     "Layer",
     "Model",
     "PluginFailure",

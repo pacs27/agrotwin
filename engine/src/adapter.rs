@@ -49,6 +49,12 @@ pub trait Runtime: Send + Sync {
         data: Vec<f32>,
         output: usize,
     ) -> Result<(Vec<i64>, Vec<f32>), PluginError>;
+
+    /// What identifies these weights (a hash of the file, a version), so the model's results can
+    /// be cached; `None` (the default) computes them every time.
+    fn fingerprint(&self) -> Option<String> {
+        None
+    }
 }
 
 /// One output of the card: what it is in the catalog's words.
@@ -589,6 +595,19 @@ fn nms(mut boxes: Vec<[f32; 5]>, iou: f32) -> Vec<[f32; 5]> {
 impl Operator for CardModel {
     fn manifest(&self) -> &Manifest {
         &self.manifest
+    }
+
+    /// The weights' fingerprint and the canonical card: another card or other weights under the
+    /// same op id never share a cached result.
+    fn fingerprint(&self) -> Option<String> {
+        let weights = self.runtime.fingerprint()?;
+        let card = crate::key::of_op(
+            "card",
+            &Default::default(),
+            &self.card.stac().to_string(),
+            &[],
+        );
+        Some(format!("{weights}\n{card}"))
     }
 
     fn halo(&self, _: &Params) -> usize {

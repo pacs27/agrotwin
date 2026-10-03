@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use agrotwin_engine::adapter;
+use agrotwin_engine::cache::{self, Cache as _};
 use agrotwin_engine::catalog;
 use agrotwin_engine::connector;
 use agrotwin_engine::exec::{self, Raster};
@@ -117,11 +118,17 @@ struct PyOperator {
     infer: Py<PyAny>,
     compute: Option<Py<PyAny>>,
     compute_series: Option<Py<PyAny>>,
+    /// What the author says identifies the code; with none, results are not cached.
+    version: Option<String>,
 }
 
 impl Operator for PyOperator {
     fn manifest(&self) -> &Manifest {
         &self.manifest
+    }
+
+    fn fingerprint(&self) -> Option<String> {
+        self.version.as_ref().map(|v| format!("python:{v}"))
     }
 
     fn infer(&self, inputs: &[&Spec], params: &Params) -> Result<Spec, graph::Error> {
@@ -273,9 +280,14 @@ fn onnx_model(py: Python<'_>, card: &str, weights: &str) -> PyResult<Arc<adapter
 /// several outputs.
 struct PyRuntime {
     predict: Py<PyAny>,
+    version: Option<String>,
 }
 
 impl adapter::Runtime for PyRuntime {
+    fn fingerprint(&self) -> Option<String> {
+        self.version.as_ref().map(|v| format!("python:{v}"))
+    }
+
     fn run(
         &self,
         shape: Vec<usize>,
@@ -363,9 +375,12 @@ impl Plugins {
     /// `compute_series(inputs, params, window, times)`: every input is the whole series, one
     /// raster per time one after the other, `window` has `width` and `height`, and `times` are
     /// ISO 8601 strings. It returns the output series in the same layout.
+    ///
+    /// `version` says what identifies the code (`"1"`, a git commit): results of an op with a
+    /// version are cached, and changing it recomputes them. Without one they never are.
     #[pyo3(signature = (
         op, infer, compute=None, inputs=(1, 1), params=Vec::new(), requires=Vec::new(),
-        compute_series=None,
+        compute_series=None, version=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn register(
@@ -377,6 +392,7 @@ impl Plugins {
         params: Vec<String>,
         requires: Vec<String>,
         compute_series: Option<Py<PyAny>>,
+        version: Option<String>,
     ) -> PyResult<()> {
         let manifest = Manifest {
             op,
@@ -389,6 +405,7 @@ impl Plugins {
             infer,
             compute,
             compute_series,
+            version,
         };
         self.registry
             .register(Arc::new(operator))
@@ -399,20 +416,24 @@ impl Plugins {
     /// or `predict`, a Python callable that runs it (a numpy array in, an array out; any
     /// framework). The engine's adapters do the rest either way. Returns the op id, e.g.
     /// `model/om_grove@1`; its inputs are the card's variables (or bands) in order.
-    #[pyo3(signature = (card, weights=None, predict=None))]
+    ///
+    /// Results of an ONNX model are cached by a hash of its weights and card; those of a
+    /// `predict` model only when it has a `version`, like any Python op.
+    #[pyo3(signature = (card, weights=None, predict=None, version=None))]
     fn register_model(
         &mut self,
         py: Python<'_>,
         card: &str,
         weights: Option<&str>,
         predict: Option<Py<PyAny>>,
+        version: Option<String>,
     ) -> PyResult<String> {
         let catalog = catalog::Catalog::builtin();
         let op = match (weights, predict) {
             (None, Some(predict)) => {
                 let card =
                     model::ModelCard::parse(card, &catalog).map_err(|e| engine_error(py, &e))?;
-                adapter::CardModel::new(card, &catalog, Box::new(PyRuntime { predict }))
+                adapter::CardModel::new(card, &catalog, Box::new(PyRuntime { predict, version }))
                     .map_err(|e| engine_error(py, &e))?
             }
             (Some(weights), None) => onnx_model(py, card, weights)?,
@@ -432,6 +453,40 @@ impl Plugins {
     /// Registered op ids, sorted.
     fn ids(&self) -> Vec<String> {
         self.registry.ids().into_iter().map(String::from).collect()
+    }
+}
+
+/// Results kept in a folder by what they compute (`agrotwin.Cache(path)`): a run with it computes
+/// only what no earlier run, twin or scenario that used the same folder already did.
+#[pyclass(name = "Cache")]
+struct PyCache {
+    inner: Arc<cache::DirCache>,
+}
+
+#[pymethods]
+impl PyCache {
+    #[new]
+    fn new(path: std::path::PathBuf) -> Self {
+        Self {
+            inner: Arc::new(cache::DirCache::new(path)),
+        }
+    }
+
+    #[getter]
+    fn path(&self) -> std::path::PathBuf {
+        self.inner.root().to_path_buf()
+    }
+
+    /// `{"hits": n, "misses": n}`: results found, and results computed, since this was made.
+    fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        from_json(
+            py,
+            &serde_json::to_value(self.inner.stats()).unwrap_or(Value::Null),
+        )
+    }
+
+    fn __repr__(&self) -> String {
+        format!("Cache({:?})", self.inner.root())
     }
 }
 
@@ -510,9 +565,10 @@ fn series_in(py: Python<'_>, id: &str, input: RasterIn) -> PyResult<exec::Series
 
 /// Executes a graph over rasters: `inputs` maps a node id to `(width, height, values)` (NaN is
 /// nodata), or `(width, height, values, times)` for a series. The result maps each requested
-/// node (default: every one) to the same shape.
+/// node (default: every one) to the same shape. With a `cache`, results it holds are not
+/// computed again, and new ones are added to it.
 #[pyfunction]
-#[pyo3(signature = (graph, inputs, want=None, plugins=None, tile=256))]
+#[pyo3(signature = (graph, inputs, want=None, plugins=None, tile=256, cache=None))]
 fn run<'py>(
     py: Python<'py>,
     graph: &Bound<'py, PyAny>,
@@ -520,6 +576,7 @@ fn run<'py>(
     want: Option<Vec<String>>,
     plugins: Option<&Bound<'py, Plugins>>,
     tile: usize,
+    cache: Option<&Bound<'py, PyCache>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let graph = graph_of(py, graph)?;
     let mut series = HashMap::new();
@@ -530,6 +587,7 @@ fn run<'py>(
     let options = exec::Options {
         tile,
         plugins: registry_of(plugins),
+        cache: cache.map(|c| c.borrow().inner.clone() as Arc<dyn cache::Cache>),
         ..exec::Options::default()
     };
     let want = want.unwrap_or_default();
@@ -778,6 +836,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(plan, m)?)?;
     m.add_function(wrap_pyfunction!(explain, m)?)?;
     m.add_class::<Plugins>()?;
+    m.add_class::<PyCache>()?;
     m.add("AgrotwinError", m.py().get_type::<AgrotwinError>())?;
     m.add("PluginFailure", m.py().get_type::<PluginFailure>())?;
     Ok(())
