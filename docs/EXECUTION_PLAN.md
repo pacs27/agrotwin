@@ -286,7 +286,7 @@ Goal (docs/ROADMAP.md): from script to system. Done when case 11.3 (N prescripti
 - [x] The inspector has a box per param `describe` lists, with its summary, an example or default, and the spellings the engine also reads; the text is sent as written (JSON when it parses, else the text) for the engine to normalize. Renaming a node renames it where it is read, `core/expr` formulas included. A `boundary` is drawn on the map.
 - [x] Run on map: `/api/output` writes the selected layer as one GeoJSON per time; the map shows its cells on one colour scale (viridis, with a legend in the layer's units) over satellite or street tiles, a slider over its times, and the fields of the graph; the status line says how many steps were computed and how many came from the cache.
 - [x] Files: the server's twin file is opened at start and saved with Save (Cmd/Ctrl-S), written canonically by the engine; without one, Open reads a `.twin.yaml` (`/api/load`) and Save downloads it (`/api/dump`).
-- [x] `just check` runs `just web`; CI sets up Node (`.nvmrc`) and pnpm (`packageManager`).
+- [x] `just check` runs `just web` (Node from `.nvmrc`, pnpm from `packageManager`).
 - Not yet: `core/input` layers cannot be bound from the editor (only sources that read their own data run); cells are drawn as circles from GeoJSON points (a raster comes when the server serves tiles); per-zone and point layers are not styled; one error at a time; no cancel or progress for a long run (a Sentinel-2 period takes minutes on a slow link); twin-level fields (`area`, `period`) are not edited; layout is not saved with the twin.
 - **Check:** `just check` (now with `just web`: 14 Vitest tests over the graph model (ids, order sent, connect/cycle/detach, rename in formulas, errors to nodes and params, layout), params as sent, port colours and slots, series times, cell sizes and the ramp); by hand in Chrome against `just editor` on a synthetic twin: a field drawn on the map for `openmeteo/et0@1`, the engine's `InvalidParam` for `start` shown with its fix until it was given, six days of `etc = 0.7 * et0` on the map with the slider and a legend in mm/d, and a `core/mul@1` connected by dragging refused with `WrongArity` at its node.
 
@@ -303,6 +303,7 @@ Reprioritized by the owner (2026-10-03): first a framework that works on real da
 
 - **License: Apache-2.0**, confirmed by the owner (patent grant; compatible with CF/STAC/HF). `LICENSE` is the official unedited text.
 - **Language:** README and `docs/*.md` translated to English (owner-approved), so the repo is ready to go public. Section numbers are unchanged; anchors were regenerated and checked.
+- **No hosted CI** (owner, 2026-10-04): `.github/workflows/ci.yml` was removed; `just check` run locally before each commit is the only gate. Earlier steps that cite CI runs are kept as history.
 
 ---
 

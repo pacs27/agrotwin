@@ -6,7 +6,7 @@ The design lives in the [README](README.md); the order of work is in [docs/EXECU
 
 1. Open an issue if the change touches the **variable catalog**, the **Twin IR** or a new **operation**: these are contracts shared by every language.
 2. One change = one short PR, with its check (tests or command output) in the description.
-3. `just check` must pass (format, lint, tests and conformance) once it exists; until then, CI.
+3. `just check` must pass (format, lint, tests, conformance and the web editor); there is no hosted CI.
 
 ## Project rules
 
