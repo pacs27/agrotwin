@@ -52,6 +52,8 @@ fn graph(nodes: Vec<Node>) -> Graph {
         area: None,
         period: None,
         crop: None,
+        triggers: vec![],
+        scenarios: Default::default(),
         nodes,
     }
 }

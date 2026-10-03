@@ -1,0 +1,13 @@
+# Triggers and scenarios are part of the twin file, written in one spelling.
+ir: agrotwin/1
+scenarios:
+  wet: { rain: { layer: more_rain } }
+  dry: { irrigation: 0 }
+triggers:
+  - { uri: "file:///srv/water/", format: GeoJSON, layer: water, every: "Mon 7:00" }
+  - { "on": water, format: cog, uri: "file:///srv/water.tif" }
+nodes:
+  - { id: rain, op: core/input@1, params: { units: mm, crs: "epsg:32630", bbox: [0, 0, 20, 20], resolution: 10 m } }
+  - { id: irrigation, op: core/input@1, params: { units: mm, crs: "EPSG:32630", bbox: [0, 0, 20, 20], resolution: 10 m } }
+  - { id: more_rain, op: core/expr@1, inputs: [rain], params: { expr: rain * 1.2 } }
+  - { id: water, op: core/expr@1, inputs: [rain, irrigation], params: { expr: rain + irrigation } }

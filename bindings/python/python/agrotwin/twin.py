@@ -75,6 +75,9 @@ class Twin:
         # and what each one remembers between ticks.
         self.triggers: list[dict] = []
         self._state: list = []
+        # Scenarios saved with the twin, by name: the layers each replaces, as the engine wrote
+        # them back (`{"dry": {"irrigation": 0}}`).
+        self.scenarios: dict[str, dict] = {}
 
     # --- building -------------------------------------------------------------------------
 
@@ -295,8 +298,11 @@ class Twin:
             )
         return Layer(self, name)
 
-    def scenario(self, **replacements) -> Twin:
+    def scenario(self, name: str | None = None, /, **replacements) -> Twin:
         """A copy of the twin with some layers replaced: `dry = tw.scenario(irrigation=0)`.
+
+        With a `name`, the scenario is kept in `tw.scenarios` and saved with the twin
+        (`tw.scenario("dry", irrigation=0)`); a name alone opens a saved one (`tw.scenario("dry")`).
 
         A layer is replaced by a number, in its own units, or by another layer of this twin,
         converted to them: `tw.scenario(n_dose=tw["n_dose"] * 1.2)`. A replacement built from the
@@ -307,14 +313,22 @@ class Twin:
         as it was, so with the twin's `cache` those results, a model's included, are not
         computed again: `dry.last_run` shows what was.
         """
+        if name is not None and not replacements:
+            if name not in self.scenarios:
+                saved = ", ".join(self.scenarios) or "none"
+                raise KeyError(f"{name!r} is not a scenario of this twin (saved: {saved})")
+            replacements = self.scenarios[name]
         replace = {}
-        for name, value in replacements.items():
+        for id, value in replacements.items():
             if isinstance(value, Layer):
                 if value.twin is not self:
-                    raise ValueError(f"{name}: the replacement must be a layer of this twin")
+                    raise ValueError(f"{id}: the replacement must be a layer of this twin")
                 value = {"layer": value.id}
-            replace[name] = value
+            replace[id] = value
         graph, renamed = _native.scenario(self.graph(), replace, self.plugins)
+        if name is not None:
+            whole = {**self.graph(), "scenarios": {**self.scenarios, name: replace}}
+            self.scenarios = _native.canonical(whole, self.plugins).get("scenarios", {})
         twin = Twin(plugins=self.plugins, store=self.store, cache=self.cache)
         twin.context = dict(self.context)
         twin._nodes = {node["id"]: node for node in graph["nodes"]}
@@ -369,9 +383,10 @@ class Twin:
         """Writes the twin (or only what `layers` need) as a `.twin.yaml`.
 
         The engine writes it: params in their canonical spelling, in the one layout every binding
-        and `twin-fmt` produce, so the same twin is the same file whoever saved it.
+        and `twin-fmt` produce, so the same twin is the same file whoever saved it. The whole twin
+        keeps its `triggers` and `scenarios`; only some `layers` leave them out.
         """
-        Path(path).write_text(_native.dump(self.graph(*layers)))
+        Path(path).write_text(_native.dump(self.graph(*layers), self.plugins))
 
     @classmethod
     def load(
@@ -400,7 +415,12 @@ class Twin:
         twin.context = {k: graph[k] for k in _CONTEXT if k in graph}
         twin.context.update({k: v for k, v in context.items() if v is not None})
         twin._nodes = {node["id"]: node for node in graph["nodes"]}
+        twin.triggers = graph.get("triggers", [])
+        twin.scenarios = graph.get("scenarios", {})
         _native.add(twin.graph(), twin.plugins)
+        whole = _native.canonical(twin.graph(), twin.plugins)
+        twin.triggers = whole.get("triggers", [])
+        twin.scenarios = whole.get("scenarios", {})
         auto = [int(k[1:]) for k in twin._nodes if re.fullmatch(r"n[0-9]+", k)]
         twin._count = max(auto, default=0)
         return twin
@@ -408,10 +428,15 @@ class Twin:
     # --- asking the engine ----------------------------------------------------------------
 
     def graph(self, *layers: Layer) -> dict:
-        """The IR of everything `layers` depend on (all of it if none are given)."""
+        """The IR of everything `layers` depend on; with none, the whole twin, its triggers and
+        scenarios included."""
         keep = self._ancestors(layers) if layers else set(self._nodes)
         graph: dict[str, Any] = {"ir": "agrotwin/1", **self.context}
         graph["nodes"] = [n for k, n in self._nodes.items() if k in keep]
+        if not layers and self.triggers:
+            graph["triggers"] = self.triggers
+        if not layers and self.scenarios:
+            graph["scenarios"] = self.scenarios
         return graph
 
     def _ancestors(self, layers: Iterable[Layer]) -> set[str]:

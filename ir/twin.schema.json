@@ -12,7 +12,22 @@
     "area": { "type": "string" },
     "period": { "type": "string" },
     "crop": { "type": "string" },
-    "nodes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Node" } }
+    "nodes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Node" } },
+    "triggers": {
+      "description": "Outputs the twin writes by itself. What they mean is checked by the engine.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/Trigger" }
+    },
+    "scenarios": {
+      "description": "Named scenarios: the layers each replaces, by node id.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/NodeId" },
+      "additionalProperties": {
+        "type": "object",
+        "propertyNames": { "$ref": "#/$defs/NodeId" },
+        "additionalProperties": { "$ref": "#/$defs/Replacement" }
+      }
+    }
   },
   "$defs": {
     "NodeId": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
@@ -31,6 +46,32 @@
         "inputs": { "type": "array", "items": { "$ref": "#/$defs/NodeId" } },
         "params": { "type": "object" }
       }
+    },
+    "Trigger": {
+      "description": "Exactly one of on, every or on_new says when it fires (checked by the engine).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "on": { "$ref": "#/$defs/NodeId" },
+        "every": { "type": "string" },
+        "on_new": { "$ref": "#/$defs/NodeId" },
+        "layer": { "$ref": "#/$defs/NodeId" },
+        "format": { "type": "string" },
+        "uri": { "type": "string" },
+        "options": { "type": "object" }
+      }
+    },
+    "Replacement": {
+      "description": "A number in the units of the layer it replaces, or another layer of the graph.",
+      "oneOf": [
+        { "type": "number" },
+        {
+          "type": "object",
+          "required": ["layer"],
+          "additionalProperties": false,
+          "properties": { "layer": { "$ref": "#/$defs/NodeId" } }
+        }
+      ]
     },
     "Kind": {
       "enum": [

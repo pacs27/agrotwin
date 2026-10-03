@@ -1,0 +1,27 @@
+fmt: true
+text: |
+  ir: agrotwin/1
+
+  nodes:
+    - id: rain
+      op: core/input@1
+      params: { bbox: [0.0, 0.0, 20.0, 20.0], crs: "EPSG:32630", resolution: "10m", units: mm }
+    - id: irrigation
+      op: core/input@1
+      params: { bbox: [0.0, 0.0, 20.0, 20.0], crs: "EPSG:32630", resolution: "10m", units: mm }
+    - { id: more_rain, op: core/expr@1, inputs: [rain], params: { expr: "rain * 1.2" } }
+    - id: water
+      op: core/expr@1
+      inputs: [rain, irrigation]
+      params: { expr: "rain + irrigation" }
+
+  triggers:
+    - every: "R/1970-01-05T07:00:00Z/P1W"
+      layer: water
+      format: geojson
+      uri: "file:///srv/water/"
+    - { "on": water, layer: water, format: cog, uri: "file:///srv/water.tif" }
+
+  scenarios:
+    dry: { irrigation: 0 }
+    wet: { rain: { layer: more_rain } }

@@ -8,9 +8,25 @@ export interface IrNode {
   params?: Record<string, unknown>;
 }
 
+/** An output the twin writes by itself; the engine reads it and writes it back canonical. */
+export interface Trigger {
+  on?: string;
+  every?: string;
+  on_new?: string;
+  layer?: string;
+  format?: string;
+  uri?: string;
+  options?: Record<string, unknown>;
+}
+
+/** What a scenario puts in place of a layer: a number in its units, or another layer. */
+export type Replacement = number | { layer: string };
+
 export interface Graph {
   ir: string;
   nodes: IrNode[];
+  triggers?: Trigger[];
+  scenarios?: Record<string, Record<string, Replacement>>;
   // `catalog`, `area`, `period`, `crop`: kept as read.
   [key: string]: unknown;
 }
@@ -50,14 +66,23 @@ export function addNode(graph: Graph, op: string, params: Record<string, unknown
   return [replace(graph, [...graph.nodes, added]), id];
 }
 
-/** Without the node, and without it among the inputs of the others. */
+/**
+ * Without the node, without it among the inputs of the others, and without the replacements of it
+ * or by it. A trigger that names it stays, for the engine to say so.
+ */
 export function removeNode(graph: Graph, id: string): Graph {
-  return replace(
+  const out = replace(
     graph,
     graph.nodes
       .filter((n) => n.id !== id)
       .map((n) => (n.inputs?.includes(id) ? { ...n, inputs: n.inputs.filter((i) => i !== id) } : n)),
   );
+  if (!graph.scenarios) return out;
+  const uses = ([k, r]: [string, Replacement]) => k === id || (typeof r === "object" && r.layer === id);
+  const scenarios = Object.fromEntries(
+    Object.entries(graph.scenarios).map(([name, rs]) => [name, Object.fromEntries(Object.entries(rs).filter((e) => !uses(e)))]),
+  );
+  return { ...out, scenarios };
 }
 
 /** Whether `to` is reached from `from` through inputs (so `from` → `to` would be a cycle back). */
@@ -126,7 +151,8 @@ export function rename(graph: Graph, from: string, to: string): Graph | string {
   if (!validId(to)) return `\`${to}\` is not an id: write lowercase letters, digits and _, starting with a letter`;
   if (node(graph, to)) return `\`${to}\` is taken`;
   const word = new RegExp(`\\b${from}\\b`, "g");
-  return replace(
+  const id = (x: string | undefined) => (x === from ? to : x);
+  const out = replace(
     graph,
     graph.nodes.map((n) => {
       const inputs = n.inputs?.map((i) => (i === from ? to : i));
@@ -137,6 +163,65 @@ export function rename(graph: Graph, from: string, to: string): Graph | string {
       return { ...n, id: n.id === from ? to : n.id, inputs, params };
     }),
   );
+  if (graph.triggers) {
+    out.triggers = graph.triggers.map((t) => {
+      const renamed = { ...t, on: id(t.on), on_new: id(t.on_new), layer: id(t.layer) };
+      for (const k of ["on", "on_new", "layer"] as const) if (renamed[k] === undefined) delete renamed[k];
+      return renamed;
+    });
+  }
+  if (graph.scenarios) {
+    out.scenarios = Object.fromEntries(
+      Object.entries(graph.scenarios).map(([name, rs]) => [
+        name,
+        Object.fromEntries(
+          Object.entries(rs).map(([k, r]) => [id(k)!, typeof r === "object" ? { layer: id(r.layer)! } : r]),
+        ),
+      ]),
+    );
+  }
+  return out;
+}
+
+/** Trigger `i` replaced, appended when `i` is past the end, or removed when `undefined`. */
+export function setTrigger(graph: Graph, i: number, trigger: Trigger | undefined): Graph {
+  const triggers = [...(graph.triggers ?? [])];
+  if (trigger === undefined) triggers.splice(i, 1);
+  else triggers[Math.min(i, triggers.length)] = trigger;
+  return { ...graph, triggers };
+}
+
+/** A new scenario with nothing replaced yet, or why it cannot be. */
+export function addScenario(graph: Graph, name: string): Graph | string {
+  if (!validId(name)) return `\`${name}\` is not a name: write lowercase letters, digits and _, starting with a letter`;
+  if (graph.scenarios?.[name]) return `there is a scenario \`${name}\` already`;
+  return { ...graph, scenarios: { ...graph.scenarios, [name]: {} } };
+}
+
+export function removeScenario(graph: Graph, name: string): Graph {
+  const scenarios = { ...graph.scenarios };
+  delete scenarios[name];
+  return { ...graph, scenarios };
+}
+
+/** Layer `id` replaced in scenario `name`, or no longer replaced when `undefined`. */
+export function setReplacement(graph: Graph, name: string, id: string, with_: Replacement | undefined): Graph {
+  const rs = { ...graph.scenarios?.[name] };
+  if (with_ === undefined) delete rs[id];
+  else rs[id] = with_;
+  return { ...graph, scenarios: { ...graph.scenarios, [name]: rs } };
+}
+
+/** A replacement as typed: a number, or the id of another layer; empty is none. */
+export function readReplacement(text: string): Replacement | undefined {
+  const t = text.trim();
+  if (!t) return undefined;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : { layer: t };
+}
+
+export function showReplacement(r: Replacement | undefined): string {
+  return r === undefined ? "" : typeof r === "number" ? String(r) : r.layer;
 }
 
 /**
@@ -163,10 +248,13 @@ export function ordered(graph: Graph): Graph {
   return replace(graph, out);
 }
 
-/** The graph as sent to the engine: ordered, with empty `inputs` and `params` left out. */
+/**
+ * The graph as sent to the engine: ordered, with empty `inputs`, `params`, `triggers` and
+ * `scenarios` left out.
+ */
 export function toIr(graph: Graph): Graph {
   const g = ordered(graph);
-  return {
+  const out: Graph = {
     ...g,
     ir: g.ir || IR,
     nodes: g.nodes.map((n) => {
@@ -176,12 +264,27 @@ export function toIr(graph: Graph): Graph {
       return out;
     }),
   };
+  if (!g.triggers?.length) delete out.triggers;
+  if (!g.scenarios || !Object.keys(g.scenarios).length) delete out.scenarios;
+  return out;
 }
 
 /** The node an engine error is about: `where` is a JSON pointer into the graph as sent. */
 export function nodeAt(sent: Graph, where: string | null | undefined): string | undefined {
   const m = /^\/nodes\/(\d+)(\/|$)/.exec(where ?? "");
   return m ? sent.nodes[Number(m[1])]?.id : undefined;
+}
+
+/** The trigger and field an error is about (`/triggers/1/every` → `[1, "every"]`). */
+export function triggerAt(where: string | null | undefined): [number, string | undefined] | undefined {
+  const m = /^\/triggers\/(\d+)(?:\/([^/]+))?/.exec(where ?? "");
+  return m ? [Number(m[1]), m[2]] : undefined;
+}
+
+/** The scenario and layer an error is about (`/scenarios/dry/rain` → `["dry", "rain"]`). */
+export function scenarioAt(where: string | null | undefined): [string, string | undefined] | undefined {
+  const m = /^\/scenarios\/([^/]+)(?:\/([^/]+))?/.exec(where ?? "");
+  return m ? [m[1], m[2]] : undefined;
 }
 
 /** The param an error is about (`/nodes/0/params/freq` → `freq`). */

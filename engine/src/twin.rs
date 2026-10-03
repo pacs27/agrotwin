@@ -1,0 +1,153 @@
+//! A twin as it is saved: the graph, the outputs it writes by itself (triggers) and its named
+//! scenarios, checked together and written in one spelling. Every writer of `.twin.yaml`
+//! (`twin-fmt`, the bindings' `dump`) goes through [`canonical`], so a trigger or a scenario that
+//! does not fit its graph is refused like a node is, with a fix, and a saved file reads the same
+//! whoever wrote it.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use serde_json::{json, Map, Value};
+
+use crate::graph::{self, Error};
+use crate::ir::Graph;
+use crate::plugin::Registry;
+use crate::scenario::{self, Replacement};
+use crate::trigger;
+
+/// `graph` with every param, trigger and scenario canonical. Triggers are read by
+/// [`trigger::triggers`] (errors at `/triggers/<i>/<field>`); each scenario is built by
+/// [`scenario::scenario`] over the graph without its triggers and scenarios, and its errors
+/// point at `/scenarios/<name>/<id>` (or `/scenarios/<name>` when the scenario as a whole does
+/// not hold together).
+pub fn canonical(graph: &Graph, plugins: Arc<Registry>) -> Result<Graph, Error> {
+    let mut out = graph::normalize_graph(graph)?;
+    let base = Graph {
+        triggers: vec![],
+        scenarios: BTreeMap::new(),
+        ..out.clone()
+    };
+    if !out.triggers.is_empty() {
+        let list = trigger::triggers(&base, &Value::Array(out.triggers.clone()), plugins.clone())?;
+        out.triggers = list.iter().map(trigger::Trigger::to_value).collect();
+    }
+    for (name, replace) in out.scenarios.iter_mut() {
+        let at = format!("/scenarios/{name}");
+        let moved = |mut e: Error| {
+            e.r#where = match e.r#where.strip_prefix("/replace") {
+                Some(rest) => format!("{at}{rest}"),
+                None => at.clone(),
+            };
+            e
+        };
+        let read = scenario::replacements(&Value::Object(replace.clone())).map_err(moved)?;
+        scenario::scenario(&base, &read, plugins.clone()).map_err(moved)?;
+        *replace = written(replace, &read);
+    }
+    Ok(out)
+}
+
+/// Replacements in the one form they are written: a number as it was given, a layer as
+/// `{layer: <id>}`.
+fn written(given: &Map<String, Value>, read: &BTreeMap<String, Replacement>) -> Map<String, Value> {
+    read.iter()
+        .map(|(id, r)| {
+            let value = match r {
+                Replacement::Value(_) => given[id].clone(),
+                Replacement::Layer(with) => json!({ "layer": with }),
+            };
+            (id.clone(), value)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::Code;
+    use crate::ir;
+
+    fn twin(extra: &str) -> Graph {
+        let text = format!(
+            "ir: agrotwin/1
+nodes:
+  - {{ id: rain, op: core/input@1, params: {{ units: mm, crs: EPSG:32630, bbox: [0, 0, 20, 20], resolution: 10 m, freq: daily }} }}
+  - {{ id: wetter, op: core/expr@1, inputs: [rain], params: {{ expr: rain * 1.2 }} }}
+{extra}"
+        );
+        ir::load(&text).unwrap()
+    }
+
+    fn check(extra: &str) -> Result<Graph, Error> {
+        canonical(&twin(extra), Arc::new(Registry::empty()))
+    }
+
+    #[test]
+    fn triggers_and_scenarios_are_written_canonically() {
+        let g = check(
+            "triggers:
+  - { every: Mon 7:00, layer: wetter, format: GeoJSON, uri: file:///tmp/w/ }
+scenarios:
+  dry: { rain: 0 }
+  more: { rain: { layer: wetter } }",
+        )
+        .unwrap();
+        assert_eq!(g.triggers[0]["every"], "R/1970-01-05T07:00:00Z/P1W");
+        assert_eq!(g.triggers[0]["format"], "geojson");
+        assert_eq!(g.scenarios["dry"]["rain"], json!(0));
+        assert_eq!(g.scenarios["more"]["rain"], json!({ "layer": "wetter" }));
+        let text = ir::dump(&g);
+        assert!(text.contains("\ntriggers:\n  - { every: "), "{text}");
+        assert!(
+            text.contains(
+                "\nscenarios:\n  dry: { rain: 0 }\n  more: { rain: { layer: wetter } }\n"
+            ),
+            "{text}"
+        );
+        assert_eq!(ir::load(&text).unwrap(), g);
+    }
+
+    #[test]
+    fn a_trigger_or_a_scenario_that_does_not_fit_is_refused_with_a_fix() {
+        let e = check("triggers:\n  - { every: 1m, layer: wetter, format: geojson, uri: /tmp/w/ }")
+            .unwrap_err();
+        assert_eq!(
+            (e.code, e.r#where.as_str()),
+            (Code::InvalidParam, "/triggers/0/every")
+        );
+        let e = check("scenarios:\n  dry: { snow: 0 }").unwrap_err();
+        assert_eq!(
+            (e.code, e.r#where.as_str()),
+            (Code::UnknownInput, "/scenarios/dry/snow")
+        );
+        let e = check("scenarios:\n  dry: { rain: { layer: nope } }").unwrap_err();
+        assert_eq!(e.r#where, "/scenarios/dry/rain");
+        assert!(!e.fix.is_empty());
+    }
+
+    #[test]
+    fn the_schema_refuses_what_is_not_a_trigger_or_a_scenario() {
+        let load = |extra: &str| {
+            ir::load(&format!(
+                "ir: agrotwin/1\nnodes: [{{ id: a, op: core/input@1 }}]\n{extra}"
+            ))
+        };
+        assert_eq!(
+            load("triggers: [{ when: daily }]").unwrap_err().r#where,
+            "/triggers/0"
+        );
+        assert_eq!(
+            load("triggers: [{ every: 7 }]").unwrap_err().r#where,
+            "/triggers/0/every"
+        );
+        assert_eq!(
+            load("scenarios: { Dry: { a: 0 } }").unwrap_err().r#where,
+            "/scenarios/Dry"
+        );
+        assert_eq!(
+            load("scenarios: { dry: { a: low } }").unwrap_err().r#where,
+            "/scenarios/dry/a"
+        );
+        assert!(load("scenarios: { dry: { a: 0.5 } }").is_ok());
+    }
+}

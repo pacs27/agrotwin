@@ -71,6 +71,28 @@ def test_unknown_node_field_is_rejected(graph):
         validate.validate_graph(graph)
 
 
+def test_triggers_and_scenarios_validate(graph):
+    graph["triggers"] = [{"every": "daily", "layer": "etc", "format": "geojson", "uri": "out/"}]
+    graph["scenarios"] = {"no_irrigation": {"irrigation": 0}, "wetter": {"rain": {"layer": "etc"}}}
+    validate.validate_graph(graph)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"triggers": [{"when": "daily"}]},
+        {"triggers": [{"every": 7}]},
+        {"scenarios": {"Dry": {"rain": 0}}},
+        {"scenarios": {"dry": {"rain": "low"}}},
+        {"scenarios": {"dry": {"rain": {"layer": "etc", "times": 2}}}},
+    ],
+)
+def test_bad_triggers_and_scenarios_are_rejected(graph, extra):
+    graph.update(extra)
+    with pytest.raises(jsonschema.ValidationError):
+        validate.validate_graph(graph)
+
+
 def test_duplicate_ids_are_rejected(graph):
     graph["nodes"].append(copy.deepcopy(node(graph, "kc")))
     with pytest.raises(ValueError, match="duplicate"):
@@ -153,7 +175,7 @@ def test_proto_compiles_and_matches_schema_graph(proto):
     assert fields(proto["Graph"]) == props(validate.SCHEMA)
 
 
-@pytest.mark.parametrize("name", ["Node", "LayerSpec", "Error", "Added"])
+@pytest.mark.parametrize("name", ["Node", "Trigger", "LayerSpec", "Error", "Added"])
 def test_proto_message_matches_schema_def(proto, name):
     assert fields(proto[name]) == props(validate.SCHEMA["$defs"][name])
 

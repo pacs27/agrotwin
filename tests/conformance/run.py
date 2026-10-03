@@ -60,6 +60,7 @@ and `twin-triggers` binaries.
 import argparse
 import json
 import math
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -198,26 +199,41 @@ def run_mismatch(expect: dict, graph_file: Path, impl: str = "rust") -> str | No
     return None
 
 
-def rust_fmt(graph_file: Path) -> str:
-    """The graph as the engine's `twin-fmt` writes it."""
-    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-engine", "--bin", "twin-fmt"]
+def rust_fmt(graph_file: Path) -> str | dict:
+    """The graph as the engine's `twin-fmt` writes it, or its error as `{code, where, fix}`."""
+    cmd = ["cargo", "run", "--features", "gdal", "--quiet", "-p", "agrotwin-engine"]
     out = subprocess.run(
-        [*cmd, "--", str(graph_file)], cwd=ROOT, capture_output=True, text=True, check=False
+        [*cmd, "--bin", "twin-fmt", "--", str(graph_file)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
     )
-    return out.stdout if out.returncode == 0 else f"twin-fmt failed: {out.stderr.strip()}"
+    if out.returncode == 0:
+        return out.stdout
+    first, *rest = out.stderr.strip().splitlines() or [""]
+    m = re.match(r"(\w+) at (\S*): ", first)
+    if not m:
+        return f"twin-fmt failed: {out.stderr.strip()}"
+    fix = [line.strip().removeprefix("fix: ") for line in rest if line.strip().startswith("fix:")]
+    return {"valid": False, "error": {"code": m[1], "where": m[2], "fix": fix}}
 
 
-def binding_fmt(graph_file: Path) -> str:
+def binding_fmt(graph_file: Path) -> str | dict:
     """The graph as the binding's `dump` writes it (what `Twin.save` writes)."""
     import agrotwin
 
     try:
         return agrotwin.dump(yaml.safe_load(graph_file.read_text()))
     except agrotwin.AgrotwinError as e:
-        return f"dump failed: {e}"
+        return {"valid": False, "error": binding_error(e)}
 
 
-def fmt_mismatch(want: str, got: str) -> str | None:
+def fmt_mismatch(want: str | dict, got: str | dict) -> str | None:
+    if isinstance(want, dict) or isinstance(got, dict):
+        if not isinstance(want, dict):
+            return f"expected text, got {got}"
+        return add_mismatch({"error": want}, got if isinstance(got, dict) else {"valid": True})
     if got == want:
         return None
     lines = zip(want.splitlines(), got.splitlines())
@@ -411,7 +427,8 @@ def run_case(case: Path, impl: str = "python") -> str | None:
     if expect.get("fmt"):
         if impl not in FMT_IMPLS:
             return SKIPPED
-        return fmt_mismatch(expect["text"], FMT_IMPLS[impl](graph_file))
+        want = expect["text"] if "text" in expect else expect["error"]
+        return fmt_mismatch(want, FMT_IMPLS[impl](graph_file))
     if "scenario" in expect:
         if impl not in SCENARIO_IMPLS:
             return SKIPPED

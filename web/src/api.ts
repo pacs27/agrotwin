@@ -1,6 +1,6 @@
 // The routes of `agrotwin serve` (bindings/python/python/agrotwin/serve.py), typed.
 
-import type { Graph } from "./graph";
+import type { Graph, Replacement, Trigger } from "./graph";
 
 export interface EngineError {
   code: string;
@@ -42,12 +42,20 @@ export interface Variable {
   units: string;
 }
 
+export interface TriggerDoc {
+  when: { key: "on" | "every" | "on_new"; summary: string }[];
+  schedule: { summary: string; spellings: { from: string; to: string }[] };
+  formats: { format: string; options: { name: string; what: string }[] }[];
+  uri: string;
+}
+
 export interface Describe {
   format: string;
   engine: string;
   catalog: string;
   ops: OpDoc[];
   variables: Variable[];
+  triggers: TriggerDoc;
 }
 
 export interface Spec {
@@ -62,6 +70,21 @@ export interface Spec {
 }
 
 export type Report = Record<string, { computed: number; cached: number }>;
+
+/** What `graph.add` answers: every node's spec, and the twin's triggers and scenarios canonical. */
+export interface Added {
+  specs: Record<string, Spec>;
+  triggers: Trigger[];
+  scenarios: Record<string, Record<string, Replacement>>;
+}
+
+/** A tick of the saved twin: what fired (`trigger` is its index), and when each fires next. */
+export interface Ticked {
+  now: string;
+  fired: { trigger: number; layer: string; path: string }[];
+  report: Report;
+  next: (string | null)[];
+}
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   let res: Response;
@@ -94,9 +117,10 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 export const api = {
   describe: () => call<Describe>("GET", "/api/describe"),
-  add: (graph: Graph) => call<{ specs: Record<string, Spec> }>("POST", "/api/add", { graph }),
-  output: (graph: Graph, layer: string, format: string, series: boolean) =>
-    call<{ files: string[]; report: Report }>("POST", "/api/output", { graph, layer, format, series }),
+  add: (graph: Graph) => call<Added>("POST", "/api/add", { graph }),
+  output: (graph: Graph, layer: string, format: string, series: boolean, scenario?: string) =>
+    call<{ files: string[]; report: Report }>("POST", "/api/output", { graph, layer, format, series, scenario }),
+  tick: (now?: string) => call<Ticked>("POST", "/api/tick", now ? { now } : {}),
   load: (text: string) => call<Graph>("POST", "/api/load", { text }),
   dump: (graph: Graph) => call<{ text: string }>("POST", "/api/dump", { graph }),
   twin: () => call<Graph>("GET", "/api/twin"),

@@ -1,0 +1,6 @@
+# `1m` is a minute or a month: the engine does not guess.
+ir: agrotwin/1
+nodes:
+  - { id: rain, op: core/input@1, params: { units: mm, crs: "EPSG:32630", bbox: [0, 0, 20, 20], resolution: 10 m } }
+triggers:
+  - { every: 1m, layer: rain, format: geojson, uri: "file:///srv/rain/" }

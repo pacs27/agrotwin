@@ -5,15 +5,19 @@ engine's answer (or its error, with `fix`) as JSON. Nothing here knows what a un
 node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
 
     GET  /api/describe            ops, ports, params, catalog, units, triggers
-    POST /api/add      {graph}    the spec of every node, or the first error
+    POST /api/add      {graph}    the spec of every node and the twin's triggers and scenarios
+                                  canonical, or the first error
     POST /api/plan     {graph}    the steps the engine would run, without reading data
     POST /api/run      {graph, want?, inputs?}            values of the wanted layers
-    POST /api/output   {graph, layer, format, series?, options?, inputs?}
-                                  writes the layer (cog, geojson, isoxml) under /files/
+    POST /api/output   {graph, layer, format, series?, options?, inputs?, scenario?}
+                                  writes the layer (cog, geojson, isoxml) under /files/, of
+                                  the graph or of one of its scenarios
     POST /api/load     {text}     `.twin.yaml` text as a graph
     POST /api/dump     {graph}    a graph as canonical `.twin.yaml` text
     GET  /api/twin                the twin file the server was started with, as a graph
     PUT  /api/twin     {graph}    writes that file, canonically
+    POST /api/tick     {now?}     ticks the triggers saved in that file once, at `now` (default:
+                                  the time it is), and says what fired and when each fires next
     GET  /files/<path>            a file written by /api/output
     GET  /<path>                  the web editor (`web`), when there is one
 
@@ -21,7 +25,8 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
 with the times of a series as a fourth item. Errors answer `{"error": {code, where, detail, fix}}`:
 422 for what the engine refused, 400 for a body that is not what the route reads, 404 for a path
 it does not serve. The server listens on 127.0.0.1 by default and writes only under its folder of
-outputs and to its twin file.
+outputs and to its twin file, and where the triggers saved in that file write: `/api/tick` takes
+no graph, so a request cannot choose a path or a device.
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ import math
 import mimetypes
 import tempfile
 import threading
+from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -107,6 +113,9 @@ class Server(ThreadingHTTPServer):
         self.outputs.mkdir(parents=True, exist_ok=True)
         self.web = Path(web).resolve() if web is not None else None
         self.plugins = plugins if plugins is not None else _native.Plugins()
+        # The triggers last ticked and what they remember between ticks; new triggers start over.
+        self._ticks: tuple[list, list] = ([], [])
+        self._tick_lock = threading.Lock()
 
     @property
     def url(self) -> str:
@@ -129,7 +138,14 @@ class Server(ThreadingHTTPServer):
         return _native.describe(self.plugins)
 
     def add(self, body) -> dict:
-        return {"specs": _native.add(_field(body, "graph"), self.plugins)}
+        graph = _field(body, "graph")
+        specs = _native.add(graph, self.plugins)
+        twin = _native.canonical(graph, self.plugins)
+        return {
+            "specs": specs,
+            "triggers": twin.get("triggers", []),
+            "scenarios": twin.get("scenarios", {}),
+        }
 
     def plan(self, body) -> dict:
         return _native.plan(_field(body, "graph"), self.plugins)
@@ -147,6 +163,8 @@ class Server(ThreadingHTTPServer):
 
     def output(self, body) -> dict:
         graph, layer, format = _field(body, "graph"), _field(body, "layer"), _field(body, "format")
+        if body.get("scenario") is not None:
+            graph = self._scenario(graph, body["scenario"])
         ext = _FILES.get(str(format).strip().lower())
         if ext is None:
             raise BadRequest(
@@ -167,11 +185,20 @@ class Server(ThreadingHTTPServer):
         ]
         return {"files": files, "report": report}
 
+    def _scenario(self, graph, name) -> dict:
+        scenarios = graph.get("scenarios") or {} if isinstance(graph, dict) else {}
+        if name not in scenarios:
+            raise BadRequest(
+                f"`{name}` is not a scenario of the graph",
+                f"name one of its `scenarios` ({', '.join(scenarios) or 'it has none'})",
+            )
+        return _native.scenario(graph, scenarios[name], self.plugins)[0]
+
     def load(self, body) -> dict:
         return _native.loads(_field(body, "text"))
 
     def dump(self, body) -> dict:
-        return {"text": _native.dump(_field(body, "graph"))}
+        return {"text": _native.dump(_field(body, "graph"), self.plugins)}
 
     def get_twin(self, _body) -> dict:
         path = self._twin_file()
@@ -181,9 +208,31 @@ class Server(ThreadingHTTPServer):
 
     def put_twin(self, body) -> dict:
         path = self._twin_file()
-        text = _native.dump(_field(body, "graph"))
+        text = _native.dump(_field(body, "graph"), self.plugins)
         path.write_text(text)
         return {"text": text}
+
+    def tick(self, body) -> dict:
+        now = body.get("now") if isinstance(body, dict) else None
+        now = now or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        graph = self.get_twin(None)
+        triggers = graph.get("triggers", [])
+        if not triggers:
+            raise BadRequest(
+                "the twin file has no triggers",
+                "add a trigger to the twin and save it, then tick",
+                HTTPStatus.UNPROCESSABLE_ENTITY,
+            )
+        with self._tick_lock:
+            last, state = self._ticks
+            state = state if last == triggers else []
+            fired, state, report = _native.tick(
+                graph, triggers, state, now, {}, self.plugins, cache=self.cache
+            )
+            self._ticks = (triggers, state)
+        canonical = _native.canonical(graph, self.plugins)["triggers"]
+        after = [_native.next_time(t["every"], now) if "every" in t else None for t in canonical]
+        return {"now": now, "fired": fired, "report": report, "next": after}
 
     def _twin_file(self) -> Path:
         if self.twin is None:
@@ -205,6 +254,7 @@ _ROUTES = {
     ("POST", "/api/dump"): Server.dump,
     ("GET", "/api/twin"): Server.get_twin,
     ("PUT", "/api/twin"): Server.put_twin,
+    ("POST", "/api/tick"): Server.tick,
 }
 
 

@@ -2,9 +2,10 @@
 // output (right) to an input (left) to connect, drag a connected input away to detach it, drag the
 // background to pan, wheel to zoom.
 
-import type { OpDoc, Spec } from "./api";
+import type { OpDoc, Report, Spec } from "./api";
 import { portColor, portKey } from "./colors";
-import { connect, disconnect, layers, type Graph, type IrNode } from "./graph";
+import { esc } from "./html";
+import { connect, disconnect, layers, showReplacement, type Graph, type IrNode, type Replacement } from "./graph";
 
 const W = 200;
 const HEAD = 46;
@@ -19,6 +20,10 @@ export interface View {
   selected?: string;
   edge?: string;
   failed?: string;
+  /** What the last run or tick computed and read from the cache, by node. */
+  report?: Report;
+  /** The layers the scenario on show replaces. */
+  replaced?: Record<string, Replacement>;
 }
 
 export interface Hooks {
@@ -28,10 +33,6 @@ export interface Hooks {
 }
 
 type Point = { x: number; y: number };
-
-function esc(text: string): string {
-  return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-}
 
 /** The input slots a node shows: one per port of its op, and one more for an open-ended op. */
 export function slots(n: IrNode, op: OpDoc | undefined): string[] {
@@ -44,6 +45,12 @@ export function slots(n: IrNode, op: OpDoc | undefined): string[] {
     );
   }
   return Array.from({ length: op.inputs.max }, (_, i) => names[i] ?? `in ${i + 1}`);
+}
+
+/** What a run did at a node (`2 computed · 3 cached`); nothing when it did not reach it. */
+export function ranText(ran: { computed: number; cached: number } | undefined): string {
+  if (!ran || ran.computed + ran.cached === 0) return "";
+  return [ran.computed && `${ran.computed} computed`, ran.cached && `${ran.cached} cached`].filter(Boolean).join(" · ");
 }
 
 function describeSpec(spec: Spec | undefined): string {
@@ -106,9 +113,24 @@ export class Editor {
       const names = slots(n, op);
       const height = HEAD + Math.max(1, names.length) * ROW + 8;
       const spec = specs[n.id];
-      const cls = ["node", n.id === view.selected && "selected", n.id === view.failed && "failed", !op && "unknown"]
+      const swap = view.replaced?.[n.id];
+      const ran = view.report?.[n.id];
+      const cls = [
+        "node",
+        n.id === view.selected && "selected",
+        n.id === view.failed && "failed",
+        !op && "unknown",
+        swap !== undefined && "replaced",
+      ]
         .filter(Boolean)
         .join(" ");
+      const badge = ranText(ran)
+        ? `<text class="ran${ran!.computed ? " computed" : ""}" x="2" y="-7">${esc(ranText(ran))}</text>`
+        : "";
+      const replaced =
+        swap !== undefined
+          ? `<text class="swap" x="${W - 14}" y="17" text-anchor="end">= ${esc(showReplacement(swap))}</text>`
+          : "";
       const ports = names
         .map((name, i) => {
           const from = n.inputs?.[i];
@@ -125,6 +147,7 @@ export class Editor {
         <rect class="head" width="${W}" height="${HEAD - 6}" rx="6" />
         <text class="id" x="10" y="17">${esc(n.id)}</text>
         <text class="op" x="10" y="33">${esc(n.op)}</text>
+        ${replaced}${badge}
         <title>${esc(op?.summary ?? "not an op this engine knows")}\n${esc(describeSpec(spec))}</title>
         ${ports}
         <g class="port out" data-node="${esc(n.id)}">

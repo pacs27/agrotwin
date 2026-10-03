@@ -263,8 +263,11 @@ pub fn scenario(
         };
         nodes.push(new);
     }
+    // A scenario computes layers; the twin's own triggers and scenarios are not part of it.
     let out = ir::in_dependency_order(&Graph {
         nodes,
+        triggers: vec![],
+        scenarios: BTreeMap::new(),
         ..graph.clone()
     });
     session().add_graph(&out).map_err(|mut e| {

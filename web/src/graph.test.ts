@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   addNode,
+  addScenario,
   connect,
   disconnect,
   emptyGraph,
@@ -8,10 +9,16 @@ import {
   newId,
   nodeAt,
   paramAt,
+  readReplacement,
   removeNode,
+  removeScenario,
   rename,
+  scenarioAt,
   setParam,
+  setReplacement,
+  setTrigger,
   toIr,
+  triggerAt,
   type Graph,
 } from "./graph";
 
@@ -107,5 +114,42 @@ describe("graph", () => {
     const cyclic: Graph = { ir: "agrotwin/1", nodes: [{ id: "a", op: "core/expr@1", inputs: ["a"] }] };
     expect(layers(cyclic).has("a")).toBe(true);
   });
-});
 
+  it("keeps triggers and scenarios, and sends them only when there are some", () => {
+    let g = setTrigger(field(), 5, { every: "daily", layer: "etc", format: "geojson", uri: "out/" });
+    g = setTrigger(g, 1, { on: "kc", format: "cog", uri: "kc.tif" });
+    expect(g.triggers?.map((t) => t.on ?? t.every)).toEqual(["daily", "kc"]);
+    g = addScenario(g, "dry") as Graph;
+    expect(addScenario(g, "dry")).toMatch(/already/);
+    expect(addScenario(g, "Dry")).toMatch(/not a name/);
+    g = setReplacement(g, "dry", "et0", readReplacement(" 0 ")!);
+    g = setReplacement(g, "dry", "kc", readReplacement("ndvi")!);
+    expect(g.scenarios).toEqual({ dry: { et0: 0, kc: { layer: "ndvi" } } });
+    expect(readReplacement("  ")).toBeUndefined();
+    expect(toIr(g).scenarios).toEqual(g.scenarios);
+    expect(toIr(g).triggers).toHaveLength(2);
+
+    const empty = removeScenario(setTrigger(g, 0, undefined), "dry");
+    expect(toIr(setTrigger(empty, 0, undefined))).not.toHaveProperty("triggers");
+    expect(toIr(empty)).not.toHaveProperty("scenarios");
+  });
+
+  it("renames and removes a node in triggers and scenarios too", () => {
+    let g = setTrigger(field(), 0, { on: "kc", layer: "kc", format: "cog", uri: "kc.tif" });
+    g = setReplacement(addScenario(g, "dry") as Graph, "dry", "et0", { layer: "kc" });
+    g = setReplacement(g, "dry", "kc", 0.5);
+    const r = rename(g, "kc", "kc2") as Graph;
+    expect(r.triggers).toEqual([{ on: "kc2", layer: "kc2", format: "cog", uri: "kc.tif" }]);
+    expect(r.scenarios).toEqual({ dry: { et0: { layer: "kc2" }, kc2: 0.5 } });
+    const d = removeNode(g, "kc");
+    expect(d.scenarios).toEqual({ dry: {} });
+    expect(d.triggers).toHaveLength(1);
+  });
+
+  it("finds the trigger and the scenario of an engine error", () => {
+    expect(triggerAt("/triggers/1/every")).toEqual([1, "every"]);
+    expect(triggerAt("/triggers/0")).toEqual([0, undefined]);
+    expect(scenarioAt("/scenarios/dry/rain")).toEqual(["dry", "rain"]);
+    expect(scenarioAt("/nodes/0")).toBeUndefined();
+  });
+});

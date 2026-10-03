@@ -1,10 +1,33 @@
 // The editor page: a palette of the engine's ops, the node canvas, the inspector and the map.
 // Every change is sent to `graph.add`, so ports, specs and errors are always the engine's.
 
-import { api, ApiError, type Describe, type EngineError, type OpDoc, type Spec } from "./api";
+import {
+  api,
+  ApiError,
+  type Describe,
+  type EngineError,
+  type OpDoc,
+  type Report,
+  type Spec,
+  type Ticked,
+  type TriggerDoc,
+} from "./api";
 import { Editor } from "./editor";
-import { addNode, disconnect, emptyGraph, nodeAt, removeNode, setParam, toIr, type Graph } from "./graph";
-import { errorHtml, Inspector } from "./inspector";
+import {
+  addNode,
+  disconnect,
+  emptyGraph,
+  nodeAt,
+  removeNode,
+  scenarioAt,
+  setParam,
+  toIr,
+  triggerAt,
+  type Graph,
+  type Trigger,
+} from "./graph";
+import { errorHtml } from "./html";
+import { Inspector } from "./inspector";
 import { ResultMap } from "./map";
 import "./style.css";
 
@@ -21,6 +44,13 @@ const state = {
   busy: false,
   twinFile: false,
   dirty: false,
+  /** The scenario on show: runs and the canvas are of it. */
+  scenario: undefined as string | undefined,
+  /** What the last run or tick computed and read from the cache, by node. */
+  report: undefined as Report | undefined,
+  canonical: [] as Trigger[],
+  doc: undefined as TriggerDoc | undefined,
+  ticked: undefined as Ticked | undefined,
 };
 const undo: Graph[] = [];
 const redo: Graph[] = [];
@@ -62,16 +92,25 @@ const inspector = new Inspector($("#inspector"), {
   run: (id) => run(id),
   remove: (id) => change(removeNode(state.graph, id), null),
   draw: (id, param) => drawField(id, param),
+  scenario: (name) => showScenario(name),
+  tick: () => void tick(),
 });
 const map = new ResultMap($("#map"));
 
 function render(): void {
-  editor.render(state);
+  const replaced = state.scenario ? state.graph.scenarios?.[state.scenario] : undefined;
+  editor.render({ ...state, replaced });
   inspector.render(state);
+  const pick = $<HTMLSelectElement>("#scenario");
+  const names = Object.keys(state.graph.scenarios ?? {});
+  pick.innerHTML = `<option value="">Base</option>${names.map((n) => `<option>${n}</option>`).join("")}`;
+  pick.value = state.scenario ?? "";
+  pick.hidden = !names.length;
   $("#save").textContent = state.twinFile ? "Save" : "Download";
   $<HTMLButtonElement>("#save").classList.toggle("dirty", state.dirty);
   const banner = $("#banner");
-  banner.innerHTML = state.error && !state.selected ? errorHtml(state.error) : "";
+  const inPanel = triggerAt(state.error?.where) || scenarioAt(state.error?.where);
+  banner.innerHTML = state.error && !state.selected && !inPanel ? errorHtml(state.error) : "";
   banner.hidden = !banner.innerHTML;
 }
 
@@ -89,6 +128,7 @@ function change(graph: Graph, select?: string | null, record = true): void {
   }
   state.graph = graph;
   state.dirty = true;
+  if (state.scenario && !graph.scenarios?.[state.scenario]) state.scenario = undefined;
   if (select !== undefined) state.selected = select ?? undefined;
   if (state.selected && !graph.nodes.some((n) => n.id === state.selected)) state.selected = undefined;
   state.edge = undefined;
@@ -108,19 +148,24 @@ async function check(): Promise<void> {
     return render();
   }
   try {
-    const { specs } = await api.add(sent);
+    const { specs, triggers } = await api.add(sent);
     if (ticket !== checking) return;
-    Object.assign(state, { specs, error: undefined, failed: undefined });
+    Object.assign(state, { specs, canonical: triggers, error: undefined, failed: undefined });
     status(`${sent.nodes.length} nodes, all checked by the engine`, "ok");
   } catch (e) {
     if (ticket !== checking) return;
     const error = e instanceof ApiError ? e.error : { code: "Error", where: null, detail: String(e), fix: ["reload the page"] };
     const failed = nodeAt(sent, error.where);
+    // The nodes the engine did not refuse keep their specs: those before the node it refused, or
+    // all of them when it refused a trigger or a scenario.
     let specs: Record<string, Spec> = {};
-    const before = failed ? sent.nodes.findIndex((n) => n.id === failed) : 0;
-    if (before > 0) specs = await api.add({ ...sent, nodes: sent.nodes.slice(0, before) }).then((a) => a.specs, () => ({}));
+    const nodes = sent.nodes.slice(0, failed ? sent.nodes.findIndex((n) => n.id === failed) : error.where?.startsWith("/nodes") ? 0 : undefined);
+    const bare: Graph = { ...sent, nodes };
+    delete bare.triggers;
+    delete bare.scenarios;
+    if (nodes.length) specs = await api.add(bare).then((a) => a.specs, () => ({}));
     if (ticket !== checking) return;
-    Object.assign(state, { specs, error, failed });
+    Object.assign(state, { specs, canonical: [], error, failed });
     status(`${error.code}${failed ? ` in ${failed}` : ""}: ${error.detail}`, "bad");
   }
   render();
@@ -129,21 +174,56 @@ async function check(): Promise<void> {
 async function run(id: string): Promise<void> {
   state.busy = true;
   render();
-  status(`Running ${id}…`);
+  const of = state.scenario ? ` in scenario ${state.scenario}` : "";
+  status(`Running ${id}${of}…`);
   const started = performance.now();
   try {
-    const { files, report } = await api.output(toIr(state.graph), id, "geojson", true);
+    const { files, report } = await api.output(toIr(state.graph), id, "geojson", true, state.scenario);
+    state.report = report;
     await map.show(id, files, state.specs[id]);
     const r = Object.values(report).reduce((a, b) => ({ computed: a.computed + b.computed, cached: a.cached + b.cached }), {
       computed: 0,
       cached: 0,
     });
     const secs = ((performance.now() - started) / 1000).toFixed(1);
-    status(`${id}: ${files.length} time${files.length === 1 ? "" : "s"} in ${secs} s (${r.computed} steps computed, ${r.cached} from the cache)`, "ok");
+    status(
+      `${id}${of}: ${files.length} time${files.length === 1 ? "" : "s"} in ${secs} s (${r.computed} steps computed, ${r.cached} from the cache; each node says what it did)`,
+      "ok",
+    );
   } catch (e) {
     if (e instanceof ApiError) {
       state.error = e.error;
       state.failed = nodeAt(toIr(state.graph), e.error.where) ?? (e.error.where ? undefined : id);
+      status(`${e.error.code}: ${e.error.detail}`, "bad");
+    } else status(String(e), "bad");
+  } finally {
+    state.busy = false;
+    render();
+  }
+}
+
+function showScenario(name: string | undefined): void {
+  state.scenario = name;
+  state.report = undefined;
+  map.clear();
+  status(name ? `Scenario ${name}: select a layer to replace it, Run on map to see it.` : "The twin as it is (no scenario).");
+  render();
+}
+
+/** Saves the twin, then ticks what the saved file says: the server takes no triggers from a request. */
+async function tick(): Promise<void> {
+  if (state.dirty && !(await save())) return;
+  state.busy = true;
+  render();
+  try {
+    const t = await api.tick();
+    Object.assign(state, { ticked: t, report: t.report });
+    const what = t.fired.map((f) => `${f.layer} → ${f.path}`).join(", ");
+    status(t.fired.length ? `Tick: wrote ${what}` : "Tick: nothing was due.", "ok");
+  } catch (e) {
+    if (e instanceof ApiError) {
+      state.error = e.error;
+      state.failed = nodeAt(toIr(state.graph), e.error.where);
       status(`${e.error.code}: ${e.error.detail}`, "bad");
     } else status(String(e), "bad");
   } finally {
@@ -198,7 +278,7 @@ function palette(doc: Describe): void {
 
 // --- files ---------------------------------------------------------------------------------
 
-async function save(): Promise<void> {
+async function save(): Promise<boolean> {
   try {
     if (state.twinFile) {
       await api.saveTwin(toIr(state.graph));
@@ -214,8 +294,10 @@ async function save(): Promise<void> {
     }
     state.dirty = false;
     render();
+    return true;
   } catch (e) {
     status(e instanceof ApiError ? `${e.error.code}: ${e.error.detail}` : String(e), "bad");
+    return false;
   }
 }
 
@@ -226,6 +308,7 @@ function open(graph: Graph, what: string): void {
   undo.length = 0;
   redo.length = 0;
   map.clear();
+  Object.assign(state, { scenario: undefined, report: undefined, ticked: undefined });
   change(graph, null, false);
   state.dirty = false;
   editor.fit();
@@ -244,6 +327,7 @@ $<HTMLInputElement>("#file").onchange = async (e) => {
   (e.target as HTMLInputElement).value = "";
 };
 $("#save").onclick = () => void save();
+$<HTMLSelectElement>("#scenario").onchange = (e) => showScenario((e.target as HTMLSelectElement).value || undefined);
 $("#layout").onclick = () => {
   editor.place(state.graph, true);
   remember(editor.at);
@@ -292,6 +376,7 @@ async function start(): Promise<void> {
   try {
     const doc = await api.describe();
     state.ops = new Map(doc.ops.map((o) => [o.op, o]));
+    state.doc = doc.triggers;
     $("#version").textContent = `engine ${doc.engine} · catalog ${doc.catalog}`;
     palette(doc);
   } catch (e) {

@@ -14,6 +14,19 @@ message Graph {
   string period = 4;             // optional, e.g. "2026"
   string crop = 5;               // optional crop alias or EPPO code
   repeated Node nodes = 6;
+  repeated Trigger triggers = 7;                       // outputs the twin writes by itself
+  map<string, google.protobuf.Struct> scenarios = 8;   // name -> {node id: number | {layer: id}}
+}
+
+// Exactly one of on, every, on_new says when it fires; the engine checks what they mean.
+message Trigger {
+  string on = 1;                 // a layer: fires when it starts to hold
+  string every = 2;              // a schedule, written "R/<first time>/<period>"
+  string on_new = 3;             // a core/input: fires when its data change
+  string layer = 4;              // the layer written
+  string format = 5;             // geojson | cog | isoxml | modbus
+  string uri = 6;                // file:///path, a folder ending in "/", or modbus://host:port
+  google.protobuf.Struct options = 7;
 }
 
 message Node {

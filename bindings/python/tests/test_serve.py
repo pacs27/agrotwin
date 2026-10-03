@@ -123,6 +123,47 @@ def test_the_twin_file_is_loaded_and_saved_canonically(server, tmp_path):
     assert status == 422 and answer["error"]["fix"]
 
 
+def test_scenarios_and_triggers_of_the_twin_file(server, tmp_path):
+    twin = graph()
+    twin["scenarios"] = {"bare": {"kc": 0.2}}
+    twin["triggers"] = [
+        {"every": "daily", "layer": "kc", "format": "GeoJSON", "uri": f"{tmp_path}/kc/"}
+    ]
+    status, answer = call(server, "/api/add", {"graph": twin})
+    assert status == 200 and answer["specs"]["kc"]["units"] == "1"
+    assert answer["triggers"][0]["every"] == "R/1970-01-01T00:00:00Z/P1D"
+    assert answer["triggers"][0]["format"] == "geojson"
+    assert answer["scenarios"] == {"bare": {"kc": 0.2}}
+    bad = {**twin, "scenarios": {"bare": {"kc": {"layer": "nope"}}}}
+    status, answer = call(server, "/api/add", {"graph": bad})
+    assert status == 422 and answer["error"]["where"] == "/scenarios/bare/kc"
+
+    # A layer of a scenario, and what that run computed: the replaced layer only.
+    body = {"graph": twin, "layer": "kc", "format": "geojson", "inputs": {"ndvi": NDVI}}
+    status, base = call(server, "/api/output", body)
+    status, bare = call(server, "/api/output", {**body, "scenario": "bare"})
+    assert status == 200 and bare["files"] != base["files"]
+    _, kc = call(server, bare["files"][0])
+    assert {f["properties"]["kc"] for f in json.loads(kc)["features"]} == {0.2}
+    status, answer = call(server, "/api/output", {**body, "scenario": "wet"})
+    assert status == 400 and "bare" in answer["error"]["fix"][0]
+
+    # Ticks run the triggers saved in the twin file, nothing a request sends.
+    status, answer = call(server, "/api/tick", {})
+    assert status == 422 and "save" in answer["error"]["fix"][0]
+    twin["nodes"][0] = {"id": "ndvi", "op": "core/const@1", "params": {"value": 0.5, **GRID}}
+    status, _ = call(server, "/api/twin", {"graph": twin}, method="PUT")
+    assert status == 200
+    # Times before the first tick do not fire; the next midnight does.
+    status, first = call(server, "/api/tick", {"now": "2026-09-02T06:00:00Z"})
+    assert status == 200 and first["fired"] == []
+    assert first["next"] == ["2026-09-03T00:00:00Z"]
+    status, then = call(server, "/api/tick", {"now": "2026-09-03T01:00:00Z"})
+    assert status == 200 and [f["layer"] for f in then["fired"]] == ["kc"]
+    assert then["report"]["kc"]["computed"] == 1
+    assert len(list((tmp_path / "kc").iterdir())) == 1
+
+
 def test_the_server_says_what_it_does_not_serve(server):
     status, page = call(server, "/")
     assert status == 200 and page == b"<h1>editor</h1>"

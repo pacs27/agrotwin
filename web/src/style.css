@@ -10,6 +10,7 @@
   --node: #ffffff;
   --node-head: #eef3ef;
   --grid: #e6e9ee;
+  --swap: #7c3aed;
   color-scheme: light;
 }
 
@@ -26,6 +27,7 @@
     --node: #222831;
     --node-head: #26332b;
     --grid: #1f242b;
+    --swap: #a78bfa;
     color-scheme: dark;
   }
 }
@@ -264,6 +266,23 @@ main {
 .node.unknown .head {
   fill: var(--bad-bg);
 }
+.node.replaced .box {
+  stroke: var(--swap);
+  stroke-width: 2.5;
+  stroke-dasharray: 6 3;
+}
+.node text.swap {
+  fill: var(--swap);
+  font: 600 12px ui-monospace, Menlo, monospace;
+}
+.node text.ran {
+  fill: var(--muted);
+  font-size: 11px;
+}
+.node text.ran.computed {
+  fill: var(--accent);
+  font-weight: 600;
+}
 .node {
   cursor: grab;
 }
@@ -450,6 +469,125 @@ main {
 .error ul {
   margin: 2px 0 0;
   padding-left: 18px;
+}
+
+#scenario {
+  width: auto;
+  font: inherit;
+  border-color: var(--swap);
+  color: var(--swap);
+}
+.ran-line {
+  margin: 0 4px 10px;
+  color: var(--accent);
+}
+.hint-text {
+  margin: 0 4px 8px;
+  color: var(--muted);
+}
+.swap-box {
+  margin: 0 4px 10px;
+  padding: 8px;
+  border: 1px dashed var(--swap);
+  border-radius: 6px;
+}
+.swap-box .name {
+  display: block;
+  margin-bottom: 4px;
+}
+.swap-box b {
+  color: var(--swap);
+}
+.swap-box.bad input {
+  border-color: var(--bad);
+  background: var(--bad-bg);
+}
+.scenarios,
+.triggers {
+  list-style: none;
+  padding: 0;
+  margin: 0 4px 8px;
+}
+.scenarios li,
+.triggers li {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 8px;
+  margin-bottom: 6px;
+}
+.scenarios li.on {
+  border-color: var(--swap);
+  border-style: dashed;
+}
+.scenarios li.on b {
+  color: var(--swap);
+}
+.swaps {
+  margin-top: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.triggers li.failed {
+  border-color: var(--bad);
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.row select {
+  width: auto;
+}
+.row .grow {
+  flex: 1;
+  min-width: 0;
+}
+.row .grow select {
+  width: 100%;
+}
+.row .label {
+  color: var(--muted);
+  width: 36px;
+  flex: none;
+}
+.row .bad input,
+.row .bad select,
+.row.bad input {
+  border-color: var(--bad);
+  background: var(--bad-bg);
+}
+.opts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 6px;
+  align-items: center;
+  margin-bottom: 4px;
+}
+.opt {
+  display: contents;
+}
+.opt span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.triggers small {
+  display: block;
+  color: var(--muted);
+  margin: 2px 0;
+  word-break: break-all;
+}
+.triggers small.fired {
+  color: var(--accent);
+}
+.add-row {
+  display: flex;
+  gap: 6px;
+  margin: 0 4px 10px;
+}
+.add-row button {
+  white-space: nowrap;
 }
 
 /* Narrow windows: one column that scrolls, the canvas and the map first. */

@@ -19,6 +19,7 @@ use agrotwin_engine::plugin::{Manifest, Operator, Params, PluginError, Registry,
 use agrotwin_engine::scenario as scenarios;
 use agrotwin_engine::time;
 use agrotwin_engine::trigger;
+use agrotwin_engine::twin;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -721,13 +722,32 @@ fn ir_error(py: Python<'_>, e: ir::GraphError) -> PyErr {
     err
 }
 
-/// A graph as `.twin.yaml` text: validated, every param in its canonical spelling, in the one
-/// layout every binding writes (`twin-fmt` prints the same).
+/// A graph as `.twin.yaml` text: validated, every param, trigger and scenario in its canonical
+/// spelling, in the one layout every binding writes (`twin-fmt` prints the same).
 #[pyfunction]
-fn dump(py: Python<'_>, graph: &Bound<'_, PyAny>) -> PyResult<String> {
+#[pyo3(signature = (graph, plugins=None))]
+fn dump(
+    py: Python<'_>,
+    graph: &Bound<'_, PyAny>,
+    plugins: Option<&Bound<'_, Plugins>>,
+) -> PyResult<String> {
     let graph = ir::from_value(&to_json(py, graph)?).map_err(|e| ir_error(py, e))?;
-    let graph = graph::normalize_graph(&graph).map_err(|e| engine_error(py, &e))?;
+    let graph = twin::canonical(&graph, registry_of(plugins)).map_err(|e| engine_error(py, &e))?;
     Ok(ir::dump(&graph))
+}
+
+/// The graph as it is saved: validated, every param canonical, its triggers and scenarios checked
+/// against it and written canonically. The first error is raised with its fix.
+#[pyfunction]
+#[pyo3(signature = (graph, plugins=None))]
+fn canonical<'py>(
+    py: Python<'py>,
+    graph: &Bound<'py, PyAny>,
+    plugins: Option<&Bound<'py, Plugins>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let graph = ir::from_value(&to_json(py, graph)?).map_err(|e| ir_error(py, e))?;
+    let graph = twin::canonical(&graph, registry_of(plugins)).map_err(|e| engine_error(py, &e))?;
+    from_json(py, &serde_json::to_value(graph).unwrap_or(Value::Null))
 }
 
 /// `.twin.yaml` (or JSON) text as a graph: validated, params canonical, every node after its
@@ -1104,6 +1124,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(model_readme, m)?)?;
     m.add_function(wrap_pyfunction!(validate, m)?)?;
     m.add_function(wrap_pyfunction!(dump, m)?)?;
+    m.add_function(wrap_pyfunction!(canonical, m)?)?;
     m.add_function(wrap_pyfunction!(loads, m)?)?;
     m.add_function(wrap_pyfunction!(scenario, m)?)?;
     m.add_function(wrap_pyfunction!(triggers, m)?)?;

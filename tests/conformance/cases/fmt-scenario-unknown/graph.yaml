@@ -1,0 +1,6 @@
+# A scenario replaces layers of its graph.
+ir: agrotwin/1
+nodes:
+  - { id: rain, op: core/input@1, params: { units: mm } }
+scenarios:
+  dry: { irrigation: 0 }

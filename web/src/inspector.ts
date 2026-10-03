@@ -1,48 +1,41 @@
 // The inspector: the selected node's id, op, params (a box per param `describe` lists), the spec
 // the engine inferred, and the engine's error with its fix.
 
-import type { EngineError, OpDoc, Param, Spec } from "./api";
+import type { OpDoc, Param, Report, Spec } from "./api";
 import { portColor } from "./colors";
-import { slots } from "./editor";
-import { node, paramAt, rename, setParam, type Graph } from "./graph";
+import { ranText, slots } from "./editor";
+import {
+  node,
+  paramAt,
+  readReplacement,
+  rename,
+  scenarioAt,
+  setParam,
+  setReplacement,
+  showReplacement,
+  type Graph,
+} from "./graph";
+import { errorHtml, esc, prose } from "./html";
+import { TwinPanel, type TwinHooks, type TwinView } from "./twin-panel";
 import { multiline, placeholder, read, show } from "./params";
 
-export interface InspectorView {
-  graph: Graph;
+export interface InspectorView extends TwinView {
   specs: Record<string, Spec>;
   ops: Map<string, OpDoc>;
   selected?: string;
-  error?: EngineError;
   failed?: string;
-  busy: boolean;
+  report?: Report;
 }
 
-export interface InspectorHooks {
+export interface InspectorHooks extends TwinHooks {
   change(graph: Graph, select?: string): void;
-  refuse(reason: string): void;
   run(id: string): void;
   remove(id: string): void;
   draw(id: string, param: string): void;
 }
 
-function esc(text: string): string {
-  return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-}
-
-/** `code` spans for text written with backticks, as the engine writes its messages. */
-function prose(text: string): string {
-  return esc(text).replace(/`([^`]+)`/g, "<code>$1</code>");
-}
-
 function clip(text: string): string {
   return text.length > 40 ? `${text.slice(0, 39)}…` : text;
-}
-
-export function errorHtml(error: EngineError): string {
-  const fix = error.fix.map((f) => `<li>${prose(f)}</li>`).join("");
-  const where = error.where ? ` <span class="where">at ${esc(error.where)}</span>` : "";
-  return `<div class="error"><div><b>${esc(error.code)}</b>${where}</div><p>${prose(error.detail)}</p>
-    <div class="fix">Fix</div><ul>${fix}</ul></div>`;
 }
 
 function specHtml(spec: Spec | undefined): string {
@@ -54,10 +47,14 @@ function specHtml(spec: Spec | undefined): string {
 }
 
 export class Inspector {
+  private twin: TwinPanel;
+
   constructor(
     private root: HTMLElement,
     private hooks: InspectorHooks,
-  ) {}
+  ) {
+    this.twin = new TwinPanel(hooks);
+  }
 
   render(view: InspectorView): void {
     const n = view.selected ? node(view.graph, view.selected) : undefined;
@@ -97,15 +94,26 @@ export class Inspector {
           ${box}<small>${prose(p.summary ?? "")}</small>${spellings}</label>`;
       })
       .join("");
+    const ran = ranText(view.report?.[n.id]);
+    const name = view.scenario;
+    const swapError = scenarioAt(view.error?.where);
+    const swapMine = name && swapError?.[0] === name && swapError[1] === n.id ? view.error : undefined;
+    const swap = name
+      ? `<div class="swap-box${swapMine ? " bad" : ""}"><label><span class="name">In scenario <b>${esc(name)}</b>, replace with</span>
+          <input data-swap value="${esc(showReplacement(view.graph.scenarios?.[name]?.[n.id]))}"
+            placeholder="a number${spec?.units && spec.units !== "1" ? ` in ${esc(spec.units)}` : ""}, or another layer's id" spellcheck="false" /></label>
+          ${swapMine ? errorHtml(swapMine) : ""}</div>`
+      : "";
     this.root.innerHTML = `
       <div class="title"><input class="node-id" value="${esc(n.id)}" spellcheck="false" title="Node id" /></div>
       <div class="op-name">${esc(n.op)}${op ? ` <span class="muted">${esc(op.origin)} · ${esc(op.kinds.join(", "))}</span>` : ""}</div>
       <p class="summary">${op ? prose(op.summary) : "Not an op this engine knows (see the error)."}</p>
       <div class="actions">
-        <button class="primary" data-run ${view.busy ? "disabled" : ""}>Run on map</button>
+        <button class="primary" data-run ${view.busy ? "disabled" : ""}>Run on map${name ? ` (${esc(name)})` : ""}</button>
         <button data-remove>Delete</button>
       </div>
-      ${mine ? errorHtml(mine) : ""}
+      ${ran ? `<p class="ran-line">Last run: ${esc(ran)}</p>` : ""}
+      ${mine ? errorHtml(mine) : ""}${swap}
       ${inputs ? `<h3>Inputs</h3><ul class="inputs">${inputs}</ul>` : ""}
       ${params.length ? `<h3>Params</h3>${fields}` : ""}
       <h3>Spec <span class="muted">from the engine</span></h3>${specHtml(spec)}`;
@@ -131,17 +139,24 @@ export class Inspector {
         this.hooks.draw(id, b.dataset.draw!);
       };
     }
+    const swapBox = this.root.querySelector<HTMLInputElement>("[data-swap]");
+    if (swapBox && name) {
+      swapBox.onchange = () => this.hooks.change(setReplacement(view.graph, name, id, readReplacement(swapBox.value)));
+    }
     this.root.querySelector<HTMLButtonElement>("[data-run]")!.onclick = () => this.hooks.run(id);
     this.root.querySelector<HTMLButtonElement>("[data-remove]")!.onclick = () => this.hooks.remove(id);
   }
 
   private overview(view: InspectorView): void {
-    const loose = view.error && !view.failed ? errorHtml(view.error) : "";
+    const shown = view.error && (scenarioAt(view.error.where) || /^\/triggers\//.test(view.error.where ?? ""));
+    const loose = view.error && !view.failed && !shown ? errorHtml(view.error) : "";
     const count = view.graph.nodes.length;
     this.root.innerHTML = `<div class="title"><b>Twin</b></div>
       <p class="summary">${count} node${count === 1 ? "" : "s"}. Select a node to edit its params and see its spec;
       drag from an output (right) to an input (left) to connect; Delete removes the selection.</p>
       ${loose}
-      ${view.error && view.failed ? `<p>The engine refused <b>${esc(view.failed)}</b>: select it to see the fix.</p>` : ""}`;
+      ${view.error && view.failed ? `<p>The engine refused <b>${esc(view.failed)}</b>: select it to see the fix.</p>` : ""}
+      ${this.twin.html(view)}`;
+    this.twin.bind(this.root, view);
   }
 }

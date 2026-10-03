@@ -1,8 +1,11 @@
 //! `twin-fmt <graph.twin.yaml> [--write]`: validate a graph, rewrite every param in its canonical
-//! spelling and print it in the one `.twin.yaml` layout (`ir::dump`), or write it back with
+//! spelling (triggers and scenarios checked against it too) and print it in the one `.twin.yaml` layout (`ir::dump`), or write it back with
 //! `--write`. Every binding saves a twin through the same writer, so this is what they produce.
 
-use agrotwin_engine::{graph, ir};
+use std::sync::Arc;
+
+use agrotwin_engine::plugin::Registry;
+use agrotwin_engine::{ir, twin};
 
 fn fail(code: &str, at: &str, detail: &str, fix: &[String]) -> ! {
     eprintln!("{code} at {at}: {detail}");
@@ -30,7 +33,7 @@ fn main() {
         let fix = ["fix the graph so it validates against the Twin IR schema".to_string()];
         fail(e.code.as_str(), &e.r#where, &e.detail, &fix)
     });
-    let graph = graph::normalize_graph(&graph)
+    let graph = twin::canonical(&graph, Arc::new(Registry::default()))
         .unwrap_or_else(|e| fail(e.code.as_str(), &e.r#where, &e.detail, &e.fix));
     let out = ir::dump(&graph);
     if write {

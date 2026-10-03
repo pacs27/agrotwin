@@ -53,6 +53,8 @@ cases/fmt-canonical/
                  #   ...
 ```
 
+A twin file also holds its `triggers` and named `scenarios`; the engine checks them against the graph and writes them canonically after the nodes (`fmt-twin-file`). An `fmt` case may expect `error: {code, where}` instead of `text` (a trigger at `/triggers/<i>/<field>`, a scenario at `/scenarios/<name>/<id>`), with a fix.
+
 ### Scenarios
 
 `scenario` cases (engine only) replace layers of the graph: `scenario` maps a node id to a number (a constant in that layer's units, on its grid and frequency) or to `{layer: <id>}` (another layer, converted to those units). `text` is the scenario as `twin-fmt` prints it, and `renamed` the replaced layers a replacement still reads (`n_dose * 1.2` replacing `n_dose` reads the original, now `n_dose_base`). Errors point at `/replace/<id>`. The runner calls the engine's `twin-scenario` and the binding's `scenario`.
