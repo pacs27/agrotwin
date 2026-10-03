@@ -1,0 +1,15 @@
+# A replacement built from the layer it replaces reads the original, renamed.
+scenario: {rain: {layer: wetter}}
+renamed: {rain: rain_base}
+text: |
+  ir: agrotwin/1
+
+  nodes:
+    - { id: rain_base, op: core/input@1, params: { freq: P1D, units: mm } }
+    - { id: wetter, op: core/expr@1, inputs: [rain_base], params: { expr: "rain_base * 1.2" } }
+    - { id: rain, op: core/convert@1, inputs: [wetter], params: { to: mm } }
+    - { id: irrigation, op: core/input@1, params: { freq: P1D, units: mm } }
+    - id: water
+      op: core/expr@1
+      inputs: [rain, irrigation]
+      params: { expr: "rain + irrigation" }

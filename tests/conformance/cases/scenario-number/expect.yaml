@@ -1,0 +1,28 @@
+# A number stands for the layer in its units, on its grid and frequency.
+scenario: {irrigation: 0}
+renamed: {}
+text: |
+  ir: agrotwin/1
+
+  nodes:
+    - id: rain
+      op: core/input@1
+      params:
+        bbox: [0.0, 0.0, 20.0, 10.0]
+        crs: "EPSG:25830"
+        freq: P1D
+        resolution: "10m"
+        units: mm
+    - id: irrigation
+      op: core/const@1
+      params:
+        bbox: [0.0, 0.0, 20.0, 10.0]
+        crs: "EPSG:25830"
+        freq: P1D
+        resolution: "10m"
+        units: mm
+        value: 0.0
+    - id: water
+      op: core/expr@1
+      inputs: [rain, irrigation]
+      params: { expr: "rain + irrigation" }

@@ -49,6 +49,8 @@ class Twin:
         self._count = 0
         # What the last run did, by node: `{"computed": n, "cached": n}`.
         self.last_run: dict[str, dict] = {}
+        # Inputs a scenario renamed: bound by their old name, sent under the new one.
+        self._moved: dict[str, str] = {}
 
     # --- building -------------------------------------------------------------------------
 
@@ -220,13 +222,47 @@ class Twin:
 
         return decorate
 
-    def __getitem__(self, name: str) -> Layer:
-        """A layer of this twin by its name: `tw["kc"]`, also after `Twin.load`."""
+    def __getitem__(self, name: str | Layer) -> Layer:
+        """A layer of this twin by its name: `tw["kc"]`, also after `Twin.load`.
+
+        A layer of another twin gives the layer of the same name here: `dry[balance]` is
+        `balance` in the scenario `dry`.
+        """
+        if isinstance(name, Layer):
+            name = name.id
         if name not in self._nodes:
             raise KeyError(
                 f"{name!r} is not a layer of this twin (it has {', '.join(self._nodes)})"
             )
         return Layer(self, name)
+
+    def scenario(self, **replacements) -> Twin:
+        """A copy of the twin with some layers replaced: `dry = tw.scenario(irrigation=0)`.
+
+        A layer is replaced by a number, in its own units, or by another layer of this twin,
+        converted to them: `tw.scenario(n_dose=tw["n_dose"] * 1.2)`. A replacement built from the
+        layer it replaces reads the original one. Layers keep their names (`dry["balance"]`,
+        `dry[balance]`) and inputs are bound as before.
+
+        The engine rewrites the graph and leaves every node that does not read a replaced layer
+        as it was, so with the twin's `cache` those results, a model's included, are not
+        computed again: `dry.last_run` shows what was.
+        """
+        replace = {}
+        for name, value in replacements.items():
+            if isinstance(value, Layer):
+                if value.twin is not self:
+                    raise ValueError(f"{name}: the replacement must be a layer of this twin")
+                value = {"layer": value.id}
+            replace[name] = value
+        graph, renamed = _native.scenario(self.graph(), replace, self.plugins)
+        twin = Twin(plugins=self.plugins, store=self.store, cache=self.cache)
+        twin.context = dict(self.context)
+        twin._nodes = {node["id"]: node for node in graph["nodes"]}
+        twin._count = self._count
+        twin._moved = {old: renamed.get(new, new) for old, new in self._moved.items()}
+        twin._moved.update({k: v for k, v in renamed.items() if k not in self._moved.values()})
+        return twin
 
     # --- saving and loading ---------------------------------------------------------------
 
@@ -299,7 +335,7 @@ class Twin:
         came from the cache (`{"etc": {"computed": 1, "cached": 29}}`).
         """
         graph = self.graph(*layers)
-        bound = {k: _raster(v) for k, v in (inputs or {}).items()}
+        bound = {self._moved.get(k, k): _raster(v) for k, v in (inputs or {}).items()}
         want = [layer.id for layer in layers] or None
         out, self.last_run = _native.run(
             graph, bound, want, self.plugins, tile, self.cache, report=True

@@ -16,6 +16,8 @@
 //! A comparison gives 1 or 0 (dimensionless). Units are checked here, so a formula that adds
 //! `mm` to `K` is rejected at `graph.add` with a fix, like any other op.
 
+use std::collections::HashMap;
+
 use crate::units::Terms;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -350,6 +352,25 @@ impl Expr {
         Ok(e)
     }
 
+    /// `text` with the inputs in `names` renamed (`rain + 1` → `rain_base + 1`), the rest
+    /// untouched. Function names (`max(`) are not inputs and keep their name.
+    pub fn rename(text: &str, names: &HashMap<String, String>) -> Result<String, ParseError> {
+        let toks = lex(text)?;
+        let mut out = String::with_capacity(text.len());
+        let mut from = 0;
+        for (k, (pos, tok)) in toks.iter().enumerate() {
+            let Tok::Name(name) = tok else { continue };
+            let call = matches!(toks.get(k + 1), Some((_, Tok::Op("("))));
+            if let Some(new) = names.get(name).filter(|_| !call) {
+                out.push_str(&text[from..*pos]);
+                out.push_str(new);
+                from = pos + name.len();
+            }
+        }
+        out.push_str(&text[from..]);
+        Ok(out)
+    }
+
     /// Units of the result given the units of each input, or why they do not work out.
     pub fn units(&self, inputs: &[Terms]) -> Result<Terms, UnitIssue> {
         match self {
@@ -523,6 +544,13 @@ mod tests {
 
     fn eval(text: &str, inputs: &[&str], vars: &[f64]) -> f64 {
         Expr::parse(text, &names(inputs)).unwrap().eval(vars)
+    }
+
+    #[test]
+    fn rename_touches_inputs_only() {
+        let to = HashMap::from([("max".to_string(), "top".to_string())]);
+        let renamed = Expr::rename("max(max, 2e-3) +max", &to).unwrap();
+        assert_eq!(renamed, "max(top, 2e-3) +top");
     }
 
     #[test]

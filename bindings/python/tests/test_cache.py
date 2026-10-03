@@ -42,7 +42,8 @@ def test_a_second_run_does_not_compute_again(tmp_path):
     assert len(calls) == 3  # one per day
     assert tw["etc"].load(INPUTS) == first
     assert len(calls) == 3
-    assert tw.cache.stats() == {"hits": 3, "misses": 3}
+    # Each day the first run missed `etc` and the `kc` result it reads; the second found `etc`.
+    assert tw.cache.stats() == {"hits": 3, "misses": 6}
 
     # Another twin with the same folder (a saved twin loaded again, a colleague's script).
     tw.save(tmp_path / "grove.twin.yaml")

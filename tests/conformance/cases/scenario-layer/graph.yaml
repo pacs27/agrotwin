@@ -1,0 +1,6 @@
+ir: agrotwin/1
+nodes:
+  - {id: rain, op: core/input@1, params: {units: mm, freq: P1D}}
+  - {id: irrigation, op: core/input@1, params: {units: mm, freq: P1D}}
+  - {id: wetter, op: core/expr@1, inputs: [rain], params: {expr: rain * 1.2}}
+  - {id: water, op: core/expr@1, inputs: [rain, irrigation], params: {expr: rain + irrigation}}

@@ -34,10 +34,20 @@ Every case is a directory under `cases/` with a `graph.yaml` and an `expect.yaml
       ir: agrotwin/1
       ...
 
+`scenario` cases (engine only) replace layers of the graph, by a number or by another layer:
+
+    scenario: {irrigation: 0, rain: {layer: wetter}}
+    renamed: {rain: rain_base}  # replaced layers a replacement still reads, and their new id
+    text: |                     # the scenario, as `twin-fmt` writes it
+      ...
+    # or
+    error: {code: UnitMismatch, where: /replace/irrigation}   # with a fix
+
 Error codes and JSON-pointer locations are part of the contract: every binding must report the
 same ones. `--impl python` (default) runs the reference, `ir/validate.py`; `--impl python-binding` runs the
 engine through the Python binding (needs `agrotwin` installed); `--impl rust` runs the
-engine through its `twin-check`, `twin-add`, `twin-run` and `twin-fmt` binaries.
+engine through its `twin-check`, `twin-add`, `twin-run`, `twin-fmt` and `twin-scenario`
+binaries.
 """
 
 import argparse
@@ -197,6 +207,42 @@ def fmt_mismatch(want: str, got: str) -> str | None:
     return f"line {n}: expected {w!r}, got {g!r}" if n else f"expected {want!r}, got {got!r}"
 
 
+def rust_scenario(graph_file: Path, replace: dict) -> dict:
+    """The scenario as the engine's `twin-scenario` prints it."""
+    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-engine", "--bin", "twin-scenario"]
+    done = subprocess.run(
+        [*cmd, "--", str(graph_file), json.dumps(replace)],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        check=False,
+    )
+    if done.returncode != 0:
+        return {"valid": False, "error": {"code": "RunnerFailure", "where": done.stderr.strip()}}
+    return json.loads(done.stdout)
+
+
+def binding_scenario(graph_file: Path, replace: dict) -> dict:
+    """The binding's `scenario`, in the shape `twin-scenario` prints."""
+    import agrotwin
+
+    try:
+        graph, renamed = agrotwin.scenario(yaml.safe_load(graph_file.read_text()), replace)
+        return {"valid": True, "text": agrotwin.dump(graph), "renamed": renamed}
+    except agrotwin.AgrotwinError as e:
+        return {"valid": False, "error": binding_error(e)}
+
+
+def scenario_mismatch(want: dict, got: dict) -> str | None:
+    if "error" in want:
+        return add_mismatch(want, got)
+    if not got.get("valid"):
+        return f"expected a scenario, got {got}"
+    if got["renamed"] != want.get("renamed", {}):
+        return f"renamed: expected {want.get('renamed', {})}, got {got['renamed']}"
+    return fmt_mismatch(want["text"], got["text"])
+
+
 def binding_error(e) -> dict:
     return {
         "code": e.code,
@@ -266,6 +312,7 @@ IMPLS = {
 # The reference validator only validates; `graph.add` inference lives in the engine.
 ADD_IMPLS = {"rust": rust_add_outcome, "python-binding": binding_add_outcome}
 FMT_IMPLS = {"rust": rust_fmt, "python-binding": binding_fmt}
+SCENARIO_IMPLS = {"rust": rust_scenario, "python-binding": binding_scenario}
 SKIPPED = "skipped"
 
 
@@ -284,6 +331,10 @@ def run_case(case: Path, impl: str = "python") -> str | None:
         if impl not in FMT_IMPLS:
             return SKIPPED
         return fmt_mismatch(expect["text"], FMT_IMPLS[impl](graph_file))
+    if "scenario" in expect:
+        if impl not in SCENARIO_IMPLS:
+            return SKIPPED
+        return scenario_mismatch(expect, SCENARIO_IMPLS[impl](graph_file, expect["scenario"]))
     if expect.get("add"):
         if impl not in ADD_IMPLS:
             return SKIPPED

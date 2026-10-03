@@ -11,7 +11,7 @@
 //! Limits of this first executor: rasters live in memory (GDAL reads them whole, see
 //! `raster_io`), there is no fusion or caching between tiles, and nodata is `NaN`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use serde::Serialize;
@@ -140,8 +140,8 @@ pub struct Options {
     /// Plugin ops the graph may use besides the built-in ones.
     pub plugins: Arc<Registry>,
     /// Where results are looked up by [`key`] before computing them, and stored after: each
-    /// output of `execute` (so each step of a series), and each time aggregate, resample and
-    /// temporal plugin of `execute_series`.
+    /// output of `execute` (so each step of a series) and each plugin result it reads, and each
+    /// time aggregate, resample and temporal plugin of `execute_series`.
     pub cache: Option<Arc<dyn Cache>>,
     /// Filled with what the run computed and what it read from the cache, by node.
     pub report: Option<Arc<Report>>,
@@ -282,6 +282,8 @@ struct Run<'a> {
     /// The old and new grids, CRSs and method of each `core/reproject@1` node, by node index.
     reprojections: HashMap<usize, Reprojection>,
     inputs: &'a HashMap<String, Raster>,
+    /// Whole results of plugin nodes found in the cache, by node index: read like an input.
+    kept: HashMap<usize, Raster>,
     /// The grid size of each node, `None` for those that take the size of their reader.
     shapes: Vec<Option<Shape>>,
     /// Size for a node that has none of its own and is asked for directly.
@@ -484,6 +486,47 @@ pub fn execute(
             .collect(),
     };
 
+    // What those outputs read from plugin ops (models, connectors, Python ops) is looked up by
+    // key too, and kept once computed: a scenario that leaves a model's inputs alone does not
+    // run the model again. Built-in ops are cheap to recompute and are not kept.
+    let mut kept: HashMap<usize, Raster> = HashMap::new();
+    let mut extra: Vec<usize> = Vec::new();
+    if let Some(cache) = options.cache() {
+        let asked: HashSet<usize> = outputs.iter().copied().collect();
+        let mut seen = HashSet::new();
+        let mut todo: Vec<usize> = outputs.clone();
+        while let Some(j) = todo.pop() {
+            if !seen.insert(j) {
+                continue;
+            }
+            let node = &graph.nodes[j];
+            let reads = node.inputs.iter().map(|id| index[id.as_str()]);
+            let keyed = key_of(j)
+                .filter(|_| !asked.contains(&j) && options.plugins.get(&node.op).is_some());
+            let (Some(k), Some((w, h))) = (keyed, shapes[j]) else {
+                todo.extend(reads);
+                continue;
+            };
+            let found = cache
+                .get(&k)
+                .and_then(|e| match <[Raster; 1]>::try_from(e.rasters) {
+                    Ok([r]) if (r.width, r.height) == (w, h) => Some(r),
+                    _ => None,
+                });
+            match found {
+                Some(r) => {
+                    options.note(&node.id, true);
+                    kept.insert(j, r);
+                }
+                None => {
+                    extra.push(j);
+                    todo.extend(reads);
+                }
+            }
+        }
+    }
+    let outputs: Vec<usize> = outputs.into_iter().chain(extra.iter().copied()).collect();
+
     let units = specs
         .iter()
         .filter_map(|(id, s)| Unit::parse(&s.units).ok().map(|u| (id.clone(), u)))
@@ -508,6 +551,7 @@ pub fn execute(
         samples,
         reprojections,
         inputs,
+        kept,
         shapes,
         fallback,
         force_halo: options.force_halo,
@@ -594,6 +638,9 @@ pub fn execute(
                 },
             );
         }
+    }
+    for &i in &extra {
+        out.remove(&graph.nodes[i].id);
     }
     Ok(out)
 }
@@ -1520,6 +1567,16 @@ impl Zonal {
 
 type Memo = HashMap<(usize, Region), std::rc::Rc<Vec<f64>>>;
 
+/// The values of `raster` over `region`, row-major.
+fn window(raster: &Raster, region: Region) -> Vec<f64> {
+    let mut v = Vec::with_capacity(region.width() * region.height());
+    for y in region.y0..region.y1 {
+        let at = y * raster.width;
+        v.extend_from_slice(&raster.data[at + region.x0..at + region.x1]);
+    }
+    v
+}
+
 impl Run<'_> {
     /// `(width, height)` of node `i`'s grid.
     fn shape(&self, i: usize) -> Shape {
@@ -1559,19 +1616,12 @@ impl Run<'_> {
         let node = &self.graph.nodes[i];
         let (w, h) = (region.width(), region.height());
         let values = match node.op.as_str() {
+            _ if self.kept.contains_key(&i) => window(&self.kept[&i], region),
             "core/const@1" => {
                 let v = node.params["value"].as_f64().unwrap_or(f64::NAN);
                 vec![v; w * h]
             }
-            "core/input@1" => {
-                let raster = &self.inputs[&node.id];
-                let mut v = Vec::with_capacity(w * h);
-                for y in region.y0..region.y1 {
-                    let at = y * raster.width;
-                    v.extend_from_slice(&raster.data[at + region.x0..at + region.x1]);
-                }
-                v
-            }
+            "core/input@1" => window(&self.inputs[&node.id], region),
             "core/add@1" | "core/mul@1" => {
                 let a = self.eval(self.index[node.inputs[0].as_str()], region, cache)?;
                 let b = self.eval(self.index[node.inputs[1].as_str()], region, cache)?;

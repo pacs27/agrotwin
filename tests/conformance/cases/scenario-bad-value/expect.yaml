@@ -1,0 +1,3 @@
+# A replacement is a number or `{layer: <id>}`; a word is neither.
+scenario: {irrigation: none}
+error: {code: InvalidParam, where: /replace/irrigation}

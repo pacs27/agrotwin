@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - {id: rain, op: core/input@1, params: {units: mm, freq: daily, crs: "epsg:25830", resolution: 10 m, bbox: [0, 0, 20, 10]}}
+  - {id: irrigation, op: core/input@1, params: {units: mm, freq: daily, crs: "epsg:25830", resolution: 10 m, bbox: [0, 0, 20, 10]}}
+  - {id: water, op: core/expr@1, inputs: [rain, irrigation], params: {expr: rain + irrigation}}

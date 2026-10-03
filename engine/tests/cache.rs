@@ -148,7 +148,14 @@ fn a_second_run_reads_what_the_first_computed() {
         2 * calls,
         "nothing computed"
     );
-    assert_eq!(cache.stats(), Stats { hits: 1, misses: 1 });
+    // `more` was missing, and so was `twice`, the plugin result it reads; then `more` was found.
+    assert_eq!(cache.stats(), Stats { hits: 1, misses: 2 });
+
+    // Another formula over the same plugin result: the formula is computed, the plugin is not.
+    let other = ir::load(&POINTWISE.replace("twice + 1", "twice * 3")).unwrap();
+    let tripled = execute(&other, &inputs, &["more"], options(&ops, Some(&cache))).unwrap();
+    assert_eq!(tripled["more"].data, [6.0, 12.0, 18.0]);
+    assert_eq!(ops.double.load(Ordering::SeqCst), 2 * calls);
 
     // Other names, same computation: found. Other data: computed.
     let renamed = ir::load(

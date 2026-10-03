@@ -16,6 +16,7 @@ use agrotwin_engine::graph::{self, Code, Session, Spec};
 use agrotwin_engine::ir::{self, Graph};
 use agrotwin_engine::model;
 use agrotwin_engine::plugin::{Manifest, Operator, Params, PluginError, Registry, Window};
+use agrotwin_engine::scenario as scenarios;
 use agrotwin_engine::time;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
@@ -735,6 +736,27 @@ fn loads<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
     from_json(py, &serde_json::to_value(graph).unwrap_or(Value::Null))
 }
 
+/// The graph with layers replaced: `replace` maps a node id to a number (in that layer's units)
+/// or to `{"layer": <id>}`, another layer of the graph. Returns `(graph, renamed)`, where
+/// `renamed` maps each replaced layer a replacement still reads to its new id (an input that
+/// moved is bound under that id).
+#[pyfunction]
+#[pyo3(signature = (graph, replace, plugins=None))]
+fn scenario<'py>(
+    py: Python<'py>,
+    graph: &Bound<'py, PyAny>,
+    replace: &Bound<'py, PyAny>,
+    plugins: Option<&Bound<'py, Plugins>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let graph = graph_of(py, graph)?;
+    let replace =
+        scenarios::replacements(&to_json(py, replace)?).map_err(|e| engine_error(py, &e))?;
+    let s = scenarios::scenario(&graph, &replace, registry_of(plugins))
+        .map_err(|e| engine_error(py, &e))?;
+    let graph = from_json(py, &serde_json::to_value(s.graph).unwrap_or(Value::Null))?;
+    Ok((graph, s.renamed).into_pyobject(py)?.into_any())
+}
+
 /// The params that were not written canonically, per node, and how the engine read them:
 /// `{node: {param: {from, to, ...}}}`. Empty for a graph already in canonical form.
 #[pyfunction]
@@ -913,6 +935,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(validate, m)?)?;
     m.add_function(wrap_pyfunction!(dump, m)?)?;
     m.add_function(wrap_pyfunction!(loads, m)?)?;
+    m.add_function(wrap_pyfunction!(scenario, m)?)?;
     m.add_function(wrap_pyfunction!(write, m)?)?;
     m.add_function(wrap_pyfunction!(normalized, m)?)?;
     m.add_function(wrap_pyfunction!(plan, m)?)?;

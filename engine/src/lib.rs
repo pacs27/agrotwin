@@ -20,6 +20,7 @@ pub mod points;
 #[cfg(feature = "gdal")]
 pub mod raster_io;
 mod reproject;
+pub mod scenario;
 pub mod sink;
 pub mod time;
 pub mod units;

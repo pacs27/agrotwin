@@ -53,6 +53,18 @@ cases/fmt-canonical/
                  #   ...
 ```
 
+### Scenarios
+
+`scenario` cases (engine only) replace layers of the graph: `scenario` maps a node id to a number (a constant in that layer's units, on its grid and frequency) or to `{layer: <id>}` (another layer, converted to those units). `text` is the scenario as `twin-fmt` prints it, and `renamed` the replaced layers a replacement still reads (`n_dose * 1.2` replacing `n_dose` reads the original, now `n_dose_base`). Errors point at `/replace/<id>`. The runner calls the engine's `twin-scenario` and the binding's `scenario`.
+
+```
+cases/scenario-layer/
+  expect.yaml    # scenario: {rain: {layer: wetter}}
+                 # renamed: {rain: rain_base}
+                 # text: |
+                 #   ...
+```
+
 ### Series (time)
 
 A `run` input with `times` (ISO 8601, ascending) is a series: `data` holds one raster per time,
