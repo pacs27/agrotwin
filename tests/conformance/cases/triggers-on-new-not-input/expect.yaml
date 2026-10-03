@@ -1,0 +1,4 @@
+# New data arrive to inputs; a computed layer changes with them.
+triggers:
+  - {on_new: dry, layer: dry, format: geojson, uri: /out/}
+error: {code: InvalidParam, where: /triggers/0/on_new}

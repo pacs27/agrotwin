@@ -18,6 +18,7 @@ use agrotwin_engine::model;
 use agrotwin_engine::plugin::{Manifest, Operator, Params, PluginError, Registry, Window};
 use agrotwin_engine::scenario as scenarios;
 use agrotwin_engine::time;
+use agrotwin_engine::trigger;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -757,6 +758,102 @@ fn scenario<'py>(
     Ok((graph, s.renamed).into_pyobject(py)?.into_any())
 }
 
+/// The triggers of a graph (`[{"every": "monday 07:00", "layer": "etc", "format": "geojson",
+/// "uri": "file:///reports/"}, ...]`), checked against it and written canonically.
+#[pyfunction]
+#[pyo3(signature = (graph, triggers, plugins=None))]
+fn triggers<'py>(
+    py: Python<'py>,
+    graph: &Bound<'py, PyAny>,
+    triggers: &Bound<'py, PyAny>,
+    plugins: Option<&Bound<'py, Plugins>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let graph = graph_of(py, graph)?;
+    let list = trigger::triggers(&graph, &to_json(py, triggers)?, registry_of(plugins))
+        .map_err(|e| engine_error(py, &e))?;
+    let list: Vec<Value> = list.iter().map(|t| t.to_value()).collect();
+    from_json(py, &Value::Array(list))
+}
+
+fn instant(py: Python<'_>, text: &str) -> PyResult<i64> {
+    time::parse_time(text).ok_or_else(|| {
+        exec_error(
+            py,
+            &exec::Error {
+                code: exec::Code::BadInput,
+                detail: format!("`{text}` is not a time"),
+                fix: "give an ISO 8601 time, e.g. `2026-07-06T07:00:00Z`".into(),
+            },
+        )
+    })
+}
+
+/// Checks the triggers at `now` (ISO 8601) with `inputs` bound as in `run`, and writes the
+/// outputs of those that fire. `state` is what the last tick returned (`[]` before the first).
+/// Returns `(fired, state, report)`: `fired` lists `{trigger, layer, path}`, `report` is what
+/// the tick computed and read from the cache, by node.
+#[pyfunction]
+#[pyo3(signature = (graph, triggers, state, now, inputs, plugins=None, tile=256, cache=None))]
+#[allow(clippy::too_many_arguments)]
+fn tick<'py>(
+    py: Python<'py>,
+    graph: &Bound<'py, PyAny>,
+    triggers: &Bound<'py, PyAny>,
+    state: &Bound<'py, PyAny>,
+    now: &str,
+    inputs: HashMap<String, RasterIn>,
+    plugins: Option<&Bound<'py, Plugins>>,
+    tile: usize,
+    cache: Option<&Bound<'py, PyCache>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let graph = graph_of(py, graph)?;
+    let registry = registry_of(plugins);
+    let list = trigger::triggers(&graph, &to_json(py, triggers)?, registry.clone())
+        .map_err(|e| engine_error(py, &e))?;
+    let mut state: Vec<trigger::State> = serde_json::from_value(to_json(py, state)?)
+        .map_err(|e| PyException::new_err(format!("not a trigger state: {e}")))?;
+    let now = instant(py, now)?;
+    let mut series = HashMap::new();
+    for (id, input) in inputs {
+        let s = series_in(py, &id, input)?;
+        series.insert(id, s);
+    }
+    let report = Arc::new(exec::Report::default());
+    let options = exec::Options {
+        tile,
+        plugins: registry,
+        cache: cache.map(|c| c.borrow().inner.clone() as Arc<dyn cache::Cache>),
+        report: Some(report.clone()),
+        ..exec::Options::default()
+    };
+    let fired = trigger::tick(&graph, &list, &mut state, now, &series, options)
+        .map_err(|e| exec_error(py, &e))?;
+    let json = |v: serde_json::Result<Value>| from_json(py, &v.unwrap_or(Value::Null));
+    let out = (
+        json(serde_json::to_value(fired))?,
+        json(serde_json::to_value(state))?,
+        json(serde_json::to_value(report.counts()))?,
+    );
+    Ok(out.into_pyobject(py)?.into_any())
+}
+
+/// The first time `schedule` (any spelling `every` takes) fires after `now`, both ISO 8601.
+#[pyfunction]
+fn next_time(py: Python<'_>, schedule: &str, now: &str) -> PyResult<String> {
+    let s = trigger::Schedule::parse(schedule).map_err(|fix| {
+        engine_error(
+            py,
+            &graph::Error {
+                code: Code::InvalidParam,
+                r#where: "/every".into(),
+                detail: format!("`{schedule}` is not a schedule"),
+                fix: vec![fix],
+            },
+        )
+    })?;
+    Ok(time::format_time(s.after(instant(py, now)?)))
+}
+
 /// The params that were not written canonically, per node, and how the engine read them:
 /// `{node: {param: {from, to, ...}}}`. Empty for a graph already in canonical form.
 #[pyfunction]
@@ -936,6 +1033,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dump, m)?)?;
     m.add_function(wrap_pyfunction!(loads, m)?)?;
     m.add_function(wrap_pyfunction!(scenario, m)?)?;
+    m.add_function(wrap_pyfunction!(triggers, m)?)?;
+    m.add_function(wrap_pyfunction!(tick, m)?)?;
+    m.add_function(wrap_pyfunction!(next_time, m)?)?;
     m.add_function(wrap_pyfunction!(write, m)?)?;
     m.add_function(wrap_pyfunction!(normalized, m)?)?;
     m.add_function(wrap_pyfunction!(plan, m)?)?;

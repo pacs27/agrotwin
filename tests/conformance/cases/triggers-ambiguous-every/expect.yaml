@@ -1,0 +1,4 @@
+# `1m` is a minute or a month: the engine does not guess.
+triggers:
+  - {every: 1m, layer: dry, format: geojson, uri: /dry.geojson}
+error: {code: InvalidParam, where: /triggers/0/every}

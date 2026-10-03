@@ -1,0 +1,14 @@
+# Schedules and formats in other spellings are written in one; `on` writes its own layer.
+# (`"on"` is quoted: YAML 1.1 readers such as PyYAML take a bare `on` for `true`.)
+triggers:
+  - {every: Mon 7:00, layer: ndvi_parcel, format: GeoJSON, uri: file:///reports/}
+  - {every: 1h, layer: dry, format: cog, uri: /maps/dry.tif}
+  - {every: R/2026-07-01T06:00+02:00/P1D, layer: ndvi_parcel, format: geojson, uri: /daily/}
+  - {"on": dry, format: geojson, uri: /alarm.geojson, options: {property: dry_now}}
+  - {on_new: ndvi, layer: ndvi_parcel, format: geojson, uri: /new/}
+canonical:
+  - {every: R/1970-01-05T07:00:00Z/P1W, layer: ndvi_parcel, format: geojson, uri: file:///reports/}
+  - {every: R/1970-01-01T00:00:00Z/PT1H, layer: dry, format: cog, uri: /maps/dry.tif}
+  - {every: R/2026-07-01T04:00:00Z/P1D, layer: ndvi_parcel, format: geojson, uri: /daily/}
+  - {"on": dry, layer: dry, format: geojson, uri: /alarm.geojson, options: {property: dry_now}}
+  - {on_new: ndvi, layer: ndvi_parcel, format: geojson, uri: /new/}

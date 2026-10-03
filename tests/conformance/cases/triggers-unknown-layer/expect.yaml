@@ -1,0 +1,4 @@
+# A trigger writes a layer of its graph.
+triggers:
+  - {every: daily, layer: ndvi_sector, format: geojson, uri: /out/}
+error: {code: UnknownInput, where: /triggers/0/layer}

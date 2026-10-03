@@ -65,6 +65,16 @@ cases/scenario-layer/
                  #   ...
 ```
 
+### Triggers
+
+`triggers` cases (engine only) read the outputs a twin writes by itself: `triggers` is the list as a client sends it (`{on: <layer>}`, `{every: <schedule>}` or `{on_new: <input>}`, with `layer`, `format`, `uri` and `options`), and `canonical` the list the engine writes back, every schedule as `R/<first time>/<period>`. Errors point at `/triggers/<i>/<field>`. Quote the key `"on"`: YAML 1.1 readers (PyYAML) take a bare `on` for `true`. The runner calls the engine's `twin-triggers` and the binding's `triggers`.
+
+```
+cases/triggers-flexible/
+  expect.yaml    # triggers: [{every: Mon 7:00, layer: ndvi_parcel, format: GeoJSON, ...}]
+                 # canonical: [{every: R/1970-01-05T07:00:00Z/P1W, ..., format: geojson, ...}]
+```
+
 ### Series (time)
 
 A `run` input with `times` (ISO 8601, ascending) is a series: `data` holds one raster per time,

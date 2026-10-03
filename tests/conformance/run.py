@@ -43,11 +43,18 @@ Every case is a directory under `cases/` with a `graph.yaml` and an `expect.yaml
     # or
     error: {code: UnitMismatch, where: /replace/irrigation}   # with a fix
 
+`triggers` cases (engine only) read the outputs a twin writes by itself:
+
+    triggers: [{every: monday 07:00, layer: etc, format: GeoJSON, uri: file:///r/}]
+    canonical: [{every: R/1970-01-05T07:00:00Z/P1W, layer: etc, format: geojson, uri: ...}]
+    # or
+    error: {code: InvalidParam, where: /triggers/0/every}   # with a fix
+
 Error codes and JSON-pointer locations are part of the contract: every binding must report the
 same ones. `--impl python` (default) runs the reference, `ir/validate.py`; `--impl python-binding` runs the
 engine through the Python binding (needs `agrotwin` installed); `--impl rust` runs the
-engine through its `twin-check`, `twin-add`, `twin-run`, `twin-fmt` and `twin-scenario`
-binaries.
+engine through its `twin-check`, `twin-add`, `twin-run`, `twin-fmt`, `twin-scenario`
+and `twin-triggers` binaries.
 """
 
 import argparse
@@ -243,6 +250,42 @@ def scenario_mismatch(want: dict, got: dict) -> str | None:
     return fmt_mismatch(want["text"], got["text"])
 
 
+def rust_triggers(graph_file: Path, triggers: list) -> dict:
+    """The triggers as the engine's `twin-triggers` prints them."""
+    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-engine", "--bin", "twin-triggers"]
+    done = subprocess.run(
+        [*cmd, "--", str(graph_file), json.dumps(triggers)],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        check=False,
+    )
+    if done.returncode != 0:
+        return {"valid": False, "error": {"code": "RunnerFailure", "where": done.stderr.strip()}}
+    return json.loads(done.stdout)
+
+
+def binding_triggers(graph_file: Path, triggers: list) -> dict:
+    """The binding's `triggers`, in the shape `twin-triggers` prints."""
+    import agrotwin
+
+    try:
+        graph = yaml.safe_load(graph_file.read_text())
+        return {"valid": True, "triggers": agrotwin.triggers(graph, triggers)}
+    except agrotwin.AgrotwinError as e:
+        return {"valid": False, "error": binding_error(e)}
+
+
+def triggers_mismatch(want: dict, got: dict) -> str | None:
+    if "error" in want:
+        return add_mismatch(want, got)
+    if not got.get("valid"):
+        return f"expected triggers, got {got}"
+    if got["triggers"] != want["canonical"]:
+        return f"expected {want['canonical']}, got {got['triggers']}"
+    return None
+
+
 def binding_error(e) -> dict:
     return {
         "code": e.code,
@@ -313,6 +356,7 @@ IMPLS = {
 ADD_IMPLS = {"rust": rust_add_outcome, "python-binding": binding_add_outcome}
 FMT_IMPLS = {"rust": rust_fmt, "python-binding": binding_fmt}
 SCENARIO_IMPLS = {"rust": rust_scenario, "python-binding": binding_scenario}
+TRIGGERS_IMPLS = {"rust": rust_triggers, "python-binding": binding_triggers}
 SKIPPED = "skipped"
 
 
@@ -335,6 +379,10 @@ def run_case(case: Path, impl: str = "python") -> str | None:
         if impl not in SCENARIO_IMPLS:
             return SKIPPED
         return scenario_mismatch(expect, SCENARIO_IMPLS[impl](graph_file, expect["scenario"]))
+    if "triggers" in expect:
+        if impl not in TRIGGERS_IMPLS:
+            return SKIPPED
+        return triggers_mismatch(expect, TRIGGERS_IMPLS[impl](graph_file, expect["triggers"]))
     if expect.get("add"):
         if impl not in ADD_IMPLS:
             return SKIPPED

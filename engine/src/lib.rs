@@ -23,6 +23,7 @@ mod reproject;
 pub mod scenario;
 pub mod sink;
 pub mod time;
+pub mod trigger;
 pub mod units;
 
 /// Version of the engine crate, as reported to every binding.

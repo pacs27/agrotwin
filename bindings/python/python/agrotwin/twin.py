@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from . import _native
+from .clock import Clock
 
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # What a graph says about where and when it runs, besides its nodes (IR order).
@@ -36,6 +37,7 @@ class Twin:
         plugins: _native.Plugins | None = None,
         store=None,
         cache: _native.Cache | str | Path | None = None,
+        clock: Clock | None = None,
     ):
         self.context = {k: v for k, v in (("area", area), ("period", period), ("crop", crop)) if v}
         self.plugins = plugins if plugins is not None else _native.Plugins()
@@ -51,6 +53,12 @@ class Twin:
         self.last_run: dict[str, dict] = {}
         # Inputs a scenario renamed: bound by their old name, sent under the new one.
         self._moved: dict[str, str] = {}
+        # What time it is for `tick` and `run(every=)`; a `TestClock` in tests.
+        self.clock = clock if clock is not None else Clock()
+        # Outputs written by themselves (`on`, `every`, `on_new`), as the engine wrote them back,
+        # and what each one remembers between ticks.
+        self.triggers: list[dict] = []
+        self._state: list = []
 
     # --- building -------------------------------------------------------------------------
 
@@ -264,6 +272,46 @@ class Twin:
         twin._moved.update({k: v for k, v in renamed.items() if k not in self._moved.values()})
         return twin
 
+    # --- outputs that write themselves ----------------------------------------------------
+
+    def on(self, condition: Layer) -> When:
+        """Writes when `condition` starts to hold (some value of its latest step is neither 0 nor
+        nodata): `tw.on(ndvi < 0.3).output("geojson", "file:///srv/alarm.geojson")`. With no
+        layer, `.output` writes the condition itself."""
+        return When(self, "on", self._own(condition).id)
+
+    def every(self, schedule: str) -> When:
+        """Writes on a schedule: `tw.every("monday 07:00").output(etc_week, "geojson", uri)`.
+
+        `schedule` is a frequency (`1h`, `daily`), a time of day (`07:00`), a day and a time
+        (`monday 07:00`) or `R/<first time>/<period>`, in UTC unless the last one gives an offset.
+        """
+        return When(self, "every", schedule)
+
+    def on_new(self, source: Layer | str) -> When:
+        """Writes when an input brings new data: `tw.on_new(scene).output(ndvi_parcel, ...)`."""
+        name = self._own(source).id if isinstance(source, Layer) else source
+        return When(self, "on_new", name)
+
+    def _own(self, layer: Layer) -> Layer:
+        if layer.twin is not self:
+            raise ValueError("the layer must be a layer of this twin")
+        return layer
+
+    def tick(self, inputs=None, now: str | None = None, tile: int = 256) -> list[dict]:
+        """Checks the triggers once, at `now` (default: `self.clock.now()`), with `inputs` bound
+        as in `run`, and writes the outputs of those that fire: `[{trigger, layer, path}]`.
+
+        What did not change since the last tick comes from the `cache`; `self.last_run` says
+        what was computed.
+        """
+        now = now if now is not None else self.clock.now()
+        bound = {self._moved.get(k, k): _raster(v) for k, v in (inputs or {}).items()}
+        fired, self._state, self.last_run = _native.tick(
+            self.graph(), self.triggers, self._state, now, bound, self.plugins, tile, self.cache
+        )
+        return fired
+
     # --- saving and loading ---------------------------------------------------------------
 
     def save(self, path: str | Path, *layers: Layer) -> None:
@@ -328,12 +376,28 @@ class Twin:
     def plan(self, *layers: Layer) -> dict:
         return _native.plan(self.graph(*layers), self.plugins)
 
-    def run(self, *layers: Layer, inputs=None, tile: int = 256) -> dict:
+    def run(
+        self,
+        *layers: Layer,
+        inputs=None,
+        tile: int = 256,
+        every: str | None = None,
+        ticks: int | None = None,
+    ):
         """Runs the graph of `layers`; `inputs` maps each `tw.input` name to its raster.
 
         Afterwards `self.last_run` says, by node, how many results were computed and how many
         came from the cache (`{"etc": {"computed": 1, "cached": 29}}`).
+
+        With `every` (a schedule, as in `Twin.every`) the twin runs by itself instead: it ticks
+        now and then at each time of the schedule, on `self.clock`, writing what its triggers
+        fire. `inputs` is then a function of the time that returns the inputs (the sources,
+        refreshed). It stops after `ticks` ticks (never if `None`) and returns what fired.
         """
+        if every is not None:
+            if layers:
+                raise TypeError("run(every=...) runs the triggers; pass no layers")
+            return self._live(every, inputs, tile, ticks)
         graph = self.graph(*layers)
         bound = {self._moved.get(k, k): _raster(v) for k, v in (inputs or {}).items()}
         want = [layer.id for layer in layers] or None
@@ -341,6 +405,50 @@ class Twin:
             graph, bound, want, self.plugins, tile, self.cache, report=True
         )
         return out
+
+    def _live(self, every: str, inputs, tile: int, ticks: int | None) -> list[dict]:
+        fired: list[dict] = []
+        done = 0
+        now = self.clock.now()
+        while True:
+            bound = inputs(now) if callable(inputs) else inputs
+            fired += [dict(f, at=now) for f in self.tick(bound, now=now, tile=tile)]
+            done += 1
+            if ticks is not None and done >= ticks:
+                return fired
+            self.clock.sleep_until(_native.next_time(every, now))
+            now = self.clock.now()
+
+
+class When:
+    """When outputs write themselves (`Twin.on`, `Twin.every`, `Twin.on_new`)."""
+
+    def __init__(self, twin: Twin, kind: str, value: str):
+        self.twin = twin
+        self.kind = kind
+        self.value = value
+
+    def output(self, *args, **options) -> When:
+        """Adds an output: `.output(layer, format, uri, **options)`; `on` may leave out the layer
+        to write the condition. Formats: `geojson` (option `property`) and `cog`, to a
+        `file://` path; one ending in `/` is a folder that gets a file per firing.
+
+        The engine checks it now and returns it canonical (in `twin.triggers`). Returns this
+        `When`, so another output can follow.
+        """
+        layer = None
+        if args and isinstance(args[0], Layer):
+            layer, args = self.twin._own(args[0]).id, args[1:]
+        if len(args) != 2:
+            raise TypeError("output() takes (layer, format, uri) or, after `on`, (format, uri)")
+        trigger: dict[str, Any] = {self.kind: self.value, "format": args[0], "uri": str(args[1])}
+        if layer is not None:
+            trigger["layer"] = layer
+        if options:
+            trigger["options"] = options
+        tw = self.twin
+        tw.triggers = _native.triggers(tw.graph(), [*tw.triggers, trigger], tw.plugins)
+        return self
 
 
 def _card_text(card) -> str:
