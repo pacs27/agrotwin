@@ -11,6 +11,7 @@ from ._native import (
     PluginFailure,
     Plugins,
     add,
+    connectors,
     describe,
     dump,
     explain,
@@ -20,6 +21,7 @@ from ._native import (
     model_ref,
     next_time,
     normalized,
+    output,
     plan,
     read_file,
     run,
@@ -32,12 +34,13 @@ from ._native import (
 )
 from .clock import Clock, TestClock
 from .train import Model, train
-from .twin import Layer, Twin, When
+from .twin import Connector, Layer, Twin, When
 
 __all__ = [
     "AgrotwinError",
     "Cache",
     "Clock",
+    "Connector",
     "Layer",
     "Model",
     "PluginFailure",
@@ -46,6 +49,7 @@ __all__ = [
     "Twin",
     "When",
     "add",
+    "connectors",
     "describe",
     "dump",
     "explain",
@@ -57,6 +61,7 @@ __all__ = [
     "next_time",
     "normalized",
     "ops",
+    "output",
     "plan",
     "read_file",
     "run",

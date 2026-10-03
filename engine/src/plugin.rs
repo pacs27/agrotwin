@@ -144,8 +144,9 @@ pub trait Operator: Send + Sync {
     }
 }
 
-/// The plugin ops a session knows besides the built-in ones.
-#[derive(Clone, Default)]
+/// The plugin ops a session knows besides the built-in ones. A new registry already holds the
+/// connectors built into the engine ([`crate::connectors`]).
+#[derive(Clone)]
 pub struct Registry {
     ops: BTreeMap<String, Arc<dyn Operator>>,
 }
@@ -172,9 +173,24 @@ fn valid_op_id(op: &str) -> bool {
     word(ns) && word(name) && !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit())
 }
 
+impl Default for Registry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Registry {
     pub fn new() -> Self {
-        Self::default()
+        let mut registry = Self::empty();
+        crate::connectors::register(&mut registry);
+        registry
+    }
+
+    /// A registry with no ops at all, not even the built-in connectors.
+    pub fn empty() -> Self {
+        Self {
+            ops: BTreeMap::new(),
+        }
     }
 
     /// Registers an operator. The op id must be `namespace/name@version`, outside `core/` (which

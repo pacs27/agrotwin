@@ -663,6 +663,75 @@ pub fn normalize_node(
                 out.params.insert("n".to_string(), Value::from(n as u64));
             }
         }
+        op if crate::connectors::is_connector(op) => {
+            if let Some(Value::Number(n)) = out.params.get("crs") {
+                let code = n.to_string();
+                out.params.insert("crs".to_string(), Value::String(code));
+            }
+            if let Some(t) = text(&out, "crs") {
+                set(&mut out, "crs", crs_canonical(&t)?);
+            }
+            if let Some(t) = text(&out, "resolution") {
+                set(&mut out, "resolution", resolution_canonical(&t)?);
+            }
+            for key in ["start", "end"] {
+                if let Some(t) = text(&out, key) {
+                    let at = crate::time::parse_time(&t).ok_or_else(|| {
+                        error(
+                            Code::InvalidParam,
+                            &format!("/params/{key}"),
+                            format!("`{t}` is not a date"),
+                            format!(
+                                "write `{key}` as an ISO 8601 date or date-time, e.g. `2026-09-01`"
+                            ),
+                        )
+                    })?;
+                    set(&mut out, key, crate::time::format_time(at));
+                }
+            }
+            // `cloud_max: "20"` and `"20%"` are read as the percentage they are.
+            if let Some(Value::String(t)) = out.params.get("cloud_max") {
+                let read = t.trim().trim_end_matches('%').trim().parse::<f64>();
+                let Ok(v) = read else {
+                    return Err(error(
+                        Code::InvalidParam,
+                        "/params/cloud_max",
+                        format!("`{t}` is not a percentage"),
+                        "write `cloud_max` as a number from 0 to 100, e.g. `20`",
+                    ));
+                };
+                let to = serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number);
+                changed.insert(
+                    "cloud_max".to_string(),
+                    Rewrite {
+                        from: t.clone(),
+                        to: to.to_string(),
+                    },
+                );
+                out.params.insert("cloud_max".to_string(), to);
+            }
+            if let Some(value) = out.params.get("boundary") {
+                let (boundary, rewritten) = crate::field::Boundary::read(value).map_err(|why| {
+                    error(
+                        Code::InvalidParam,
+                        "/params/boundary",
+                        why,
+                        crate::connectors::BOUNDARY_FIX,
+                    )
+                })?;
+                if rewritten {
+                    let from = value.get("type").and_then(Value::as_str).unwrap_or("");
+                    changed.insert(
+                        "boundary".to_string(),
+                        Rewrite {
+                            from: format!("a {from}"),
+                            to: format!("its {}", boundary.kind()),
+                        },
+                    );
+                }
+                out.params.insert("boundary".to_string(), boundary.value());
+            }
+        }
         _ => {}
     }
     if matches!(
@@ -673,7 +742,8 @@ pub fn normalize_node(
             | "core/on@1"
             | "core/on@2"
             | "core/reproject@1"
-    ) {
+    ) || crate::connectors::is_connector(&node.op)
+    {
         if let Some(value) = out.params.get("bbox") {
             let bbox = grid::bbox_canonical(value).map_err(|why| {
                 error(

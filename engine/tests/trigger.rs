@@ -11,7 +11,7 @@ use agrotwin_engine::graph::Code;
 use agrotwin_engine::ir;
 use agrotwin_engine::plugin::Registry;
 use agrotwin_engine::time::parse_time;
-use agrotwin_engine::trigger::{tick, triggers, State};
+use agrotwin_engine::trigger::{output, tick, triggers, write_now, State};
 use serde_json::{json, Value};
 
 const GRAPH: &str = "ir: agrotwin/1\nnodes:\n\
@@ -242,4 +242,82 @@ fn a_trigger_that_cannot_work_is_refused_before_it_runs() {
     )
     .unwrap_err();
     assert_eq!(e.r#where, "/triggers/0/layer");
+}
+
+#[test]
+fn an_output_is_written_now_to_a_file_or_one_file_per_time() {
+    let dir = folder("output");
+    let graph = ir::load(GRAPH).unwrap();
+    let data = bound(&[[0.5, 0.2], [0.6, 0.1], [0.7, 0.4]]);
+    let now = |item: Value| {
+        let t = output(&graph, &item, Arc::new(Registry::new())).unwrap();
+        write_now(&graph, &t, &data, Options::default())
+    };
+
+    // A file: the latest step.
+    let file = dir.join("ndvi.geojson");
+    let written = now(
+        json!({"layer": "ndvi", "format": "GeoJSON", "uri": format!("file://{}", file.display())}),
+    )
+    .unwrap();
+    assert_eq!(written, [file.display().to_string()]);
+    let values: Vec<f64> = read(&file)["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["properties"]["ndvi"].as_f64().unwrap())
+        .collect();
+    assert_eq!(values, [0.7, 0.4]);
+
+    // A folder: one file per day, named by its time; a layer with no time, one file.
+    let written = now(json!({"layer": "ndvi_parcel", "format": "geojson", "uri": format!("{}/days/", dir.display())}))
+        .unwrap();
+    let names: Vec<String> = written
+        .iter()
+        .map(|p| {
+            Path::new(p)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "ndvi_parcel-20260706T000000Z.geojson",
+            "ndvi_parcel-20260707T000000Z.geojson",
+            "ndvi_parcel-20260708T000000Z.geojson"
+        ]
+    );
+    let second = read(Path::new(&written[1]));
+    assert_eq!(second["features"][0]["properties"]["ndvi_parcel"], 0.6);
+    let written = now(json!({"layer": "parcel", "format": "geojson", "uri": format!("{}/static/", dir.display())}))
+        .unwrap();
+    assert!(written[0].ends_with("static/parcel.geojson"), "{written:?}");
+
+    // Checked like a trigger, at `/output`, and nothing to wait for.
+    for (item, at) in [
+        (
+            json!({"every": "1h", "layer": "ndvi", "format": "geojson", "uri": "x.geojson"}),
+            "/output/every",
+        ),
+        (
+            json!({"layer": "ndvi", "format": "png", "uri": "x.png"}),
+            "/output/format",
+        ),
+        (
+            json!({"layer": "ndvi", "format": "cog", "uri": "x.geojson"}),
+            "/output/uri",
+        ),
+        (
+            json!({"layer": "nope", "format": "cog", "uri": "x.tif"}),
+            "/output/layer",
+        ),
+    ] {
+        let e = output(&graph, &item, Arc::new(Registry::new())).unwrap_err();
+        assert_eq!(e.r#where, at, "{item}: {e:?}");
+        assert!(!e.fix.is_empty());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

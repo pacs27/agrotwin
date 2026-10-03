@@ -670,8 +670,11 @@ fn run<'py>(
     let counts = options.report.clone();
     let want = want.unwrap_or_default();
     let want: Vec<&str> = want.iter().map(String::as_str).collect();
-    let out =
-        exec::execute_series(&graph, &series, &want, options).map_err(|e| exec_error(py, &e))?;
+    // Without the GIL: sources read their times on threads of their own (and may wait on the
+    // network); Python plugins take it back when they run.
+    let out = py
+        .detach(|| exec::execute_series(&graph, &series, &want, options))
+        .map_err(|e| exec_error(py, &e))?;
     let result = PyDict::new(py);
     for (id, s) in out {
         let first = &s.steps[0];
@@ -903,6 +906,59 @@ fn describe<'py>(
     from_json(py, &doc)
 }
 
+/// Writes a layer now: `item` is `{layer, format, uri, options}` as a trigger writes it, with
+/// nothing to wait for (`/output/<field>` in errors). A file gets the layer's latest step, a
+/// folder (`uri` ending in `/`) one file per time. Returns `(paths, report)`.
+#[pyfunction]
+#[pyo3(signature = (graph, item, inputs=None, plugins=None, tile=256, cache=None))]
+fn output<'py>(
+    py: Python<'py>,
+    graph: &Bound<'py, PyAny>,
+    item: &Bound<'py, PyAny>,
+    inputs: Option<HashMap<String, RasterIn>>,
+    plugins: Option<&Bound<'py, Plugins>>,
+    tile: usize,
+    cache: Option<&Bound<'py, PyCache>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let graph = graph_of(py, graph)?;
+    let registry = registry_of(plugins);
+    let t = trigger::output(&graph, &to_json(py, item)?, registry.clone())
+        .map_err(|e| engine_error(py, &e))?;
+    let mut series = HashMap::new();
+    for (id, input) in inputs.unwrap_or_default() {
+        let s = series_in(py, &id, input)?;
+        series.insert(id, s);
+    }
+    let report = Arc::new(exec::Report::default());
+    let options = exec::Options {
+        tile,
+        plugins: registry,
+        cache: cache.map(|c| c.borrow().inner.clone() as Arc<dyn cache::Cache>),
+        report: Some(report.clone()),
+        ..exec::Options::default()
+    };
+    let written = py
+        .detach(|| trigger::write_now(&graph, &t, &series, options))
+        .map_err(|e| exec_error(py, &e))?;
+    let counts = from_json(
+        py,
+        &serde_json::to_value(report.counts()).unwrap_or(Value::Null),
+    )?;
+    Ok((written, counts).into_pyobject(py)?.into_any())
+}
+
+/// The connectors built into the engine that this build has (none without GDAL): sources that
+/// read public data with no key, e.g. `sentinel2/ndvi@1`.
+#[pyfunction]
+fn connectors() -> Vec<String> {
+    let registry = Registry::new();
+    agrotwin_engine::connectors::OPS
+        .iter()
+        .filter(|op| registry.get(op).is_some())
+        .map(|op| op.to_string())
+        .collect()
+}
+
 /// What the engine would do with a graph, without reading data: steps in execution order, each
 /// with its inferred spec, and a data-free estimate.
 #[pyfunction]
@@ -1057,6 +1113,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(normalized, m)?)?;
     m.add_function(wrap_pyfunction!(plan, m)?)?;
     m.add_function(wrap_pyfunction!(describe, m)?)?;
+    m.add_function(wrap_pyfunction!(connectors, m)?)?;
+    m.add_function(wrap_pyfunction!(output, m)?)?;
     m.add_function(wrap_pyfunction!(explain, m)?)?;
     m.add_class::<Plugins>()?;
     m.add_class::<PyCache>()?;

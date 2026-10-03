@@ -1109,6 +1109,9 @@ fn temporal_plugin(
     Ok(result)
 }
 
+/// How many times of a source are read at once.
+const SOURCE_READS: usize = 8;
+
 /// Reads a timed source over its whole grid at each of its times. Each time is cached on its own
 /// (by op, params, fingerprint and time), so a new scene is the only one read.
 fn timed_source(node: &Node, spec: &Spec, options: &Options) -> Result<Series, Error> {
@@ -1160,48 +1163,74 @@ fn timed_source(node: &Node, spec: &Spec, options: &Options) -> Result<Series, E
         width,
         height,
     };
-    let mut steps = Vec::with_capacity(times.len());
-    for &t in &times {
-        let k = options.cache().and(fingerprint.as_ref()).map(|fp| {
-            let fp = format!("{fp}\n{t}");
-            key::of_op(&node.op, &node.params, &fp, &[])
-        });
-        let found = k.and_then(|k| options.cache()?.get(&k)).and_then(|e| {
+    let keys: Vec<Option<key::Key>> = times
+        .iter()
+        .map(|&t| {
+            options.cache().and(fingerprint.as_ref()).map(|fp| {
+                let fp = format!("{fp}\n{t}");
+                key::of_op(&node.op, &node.params, &fp, &[])
+            })
+        })
+        .collect();
+    let mut steps: Vec<Option<Raster>> = keys
+        .iter()
+        .map(|k| {
+            let e = options.cache()?.get(k.as_ref()?)?;
             let mut rasters = e.rasters;
             (rasters.len() == 1 && (rasters[0].width, rasters[0].height) == (width, height))
                 .then(|| rasters.remove(0))
-        });
-        if let Some(raster) = found {
-            options.note(&node.id, true);
-            steps.push(raster);
-            continue;
-        }
-        options.note(&node.id, false);
-        let values = op.compute_at(&node.params, window, t).map_err(failed)?;
-        if values.len() != width * height {
-            return Err(error(
-                Code::PluginFailed,
-                format!(
-                    "`{}` returned {} values at {} for a {width}x{height} grid",
-                    node.op,
-                    values.len(),
-                    crate::time::format_time(t)
-                ),
-                "return one value per pixel of the window, row by row",
-            ));
-        }
-        let raster = Raster::new(width, height, values)?;
-        if let Some((cache, k)) = options.cache().zip(k) {
-            cache.put(
-                &k,
-                &Entry {
-                    times: vec![],
-                    rasters: vec![raster.clone()],
-                },
-            );
-        }
-        steps.push(raster);
+        })
+        .collect();
+    let missing: Vec<usize> = (0..times.len()).filter(|&i| steps[i].is_none()).collect();
+    for _ in 0..times.len() - missing.len() {
+        options.note(&node.id, true);
     }
+    // The times not in the cache are read a few at a time: a read is mostly waiting (on the
+    // network, on a disk), and each is independent of the others.
+    for batch in missing.chunks(SOURCE_READS) {
+        let read = std::thread::scope(|s| {
+            let handles: Vec<_> = batch
+                .iter()
+                .map(|&i| {
+                    let (op, params, t) = (op, &node.params, times[i]);
+                    s.spawn(move || op.compute_at(params, window, t))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("a source read panicked"))
+                .collect::<Vec<_>>()
+        });
+        for (&i, values) in batch.iter().zip(read) {
+            options.note(&node.id, false);
+            let t = times[i];
+            let values = values.map_err(failed)?;
+            if values.len() != width * height {
+                return Err(error(
+                    Code::PluginFailed,
+                    format!(
+                        "`{}` returned {} values at {} for a {width}x{height} grid",
+                        node.op,
+                        values.len(),
+                        crate::time::format_time(t)
+                    ),
+                    "return one value per pixel of the window, row by row",
+                ));
+            }
+            let raster = Raster::new(width, height, values)?;
+            if let Some((cache, k)) = options.cache().zip(keys[i].as_ref()) {
+                cache.put(
+                    k,
+                    &Entry {
+                        times: vec![],
+                        rasters: vec![raster.clone()],
+                    },
+                );
+            }
+            steps[i] = Some(raster);
+        }
+    }
+    let steps = steps.into_iter().map(|s| s.expect("read")).collect();
     Series::new(times, steps)
 }
 

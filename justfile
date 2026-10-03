@@ -34,6 +34,11 @@ catalog:
 catalog-verify:
     uv run catalog/build.py --verify
 
+# The built-in connectors against the real services (Earth Search, Open-Meteo; needs network,
+# minutes on a slow link). Not part of `check`.
+live:
+    cargo test --all-features -p agrotwin-engine --test live -- --ignored --nocapture
+
 deny:
     if [ -f Cargo.toml ]; then cargo deny check; fi
 

@@ -7,6 +7,7 @@ fails when it is made, with the engine's own error and `fix`.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable, Iterable
 from decimal import Decimal
@@ -19,6 +20,13 @@ from .clock import Clock
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # What a graph says about where and when it runs, besides its nodes (IR order).
 _CONTEXT = ("catalog", "area", "period", "crop")
+
+
+def _error(code: str, where: str, detail: str, fix: str) -> _native.AgrotwinError:
+    """An `AgrotwinError` shaped like the engine's: `code`, `where`, `detail`, `fix`."""
+    err = _native.AgrotwinError(code, where, detail)
+    err.code, err.where, err.detail, err.fix = code, where, detail, [fix]
+    return err
 
 
 def _literal(x: float) -> str:
@@ -39,7 +47,15 @@ class Twin:
         cache: _native.Cache | str | Path | None = None,
         clock: Clock | None = None,
     ):
-        self.context = {k: v for k, v in (("area", area), ("period", period), ("crop", crop)) if v}
+        # The field, as a GeoJSON geometry, when `area` is one rather than a path (the IR's
+        # `area` is a path or a URL).
+        self._area = area if isinstance(area, dict) else None
+        if isinstance(area, Path):
+            area = str(area)
+        if isinstance(period, (tuple, list)):
+            period = "/".join(str(p) for p in period)
+        context = (("area", area), ("period", period), ("crop", crop))
+        self.context = {k: v for k, v in context if v and isinstance(v, str)}
         self.plugins = plugins if plugins is not None else _native.Plugins()
         # Where `hf://` models come from (`agrotwin.hub`); huggingface.co when `None`.
         self.store = store
@@ -94,6 +110,41 @@ class Twin:
         one value per point; `.on()` puts it on a grid.
         """
         return self._new("core/input@1", name=name, units=units, **spec)
+
+    def connect(self, name: str) -> Connector:
+        """A connector built into the engine (`agrotwin.connectors()`), whose layers read public
+        data on the twin's `area` over its `period`: `tw.connect("sentinel2").ndvi(cloud_max=20)`.
+        `tw.sentinel2` is the same."""
+        names = sorted({op.split("/")[0] for op in _native.connectors()})
+        if name not in names:
+            raise _error(
+                "UnknownOp",
+                "/op",
+                f"there is no connector `{name}`",
+                f"use one of: {', '.join(names)}",
+            )
+        return Connector(self, name)
+
+    def __getattr__(self, name: str):
+        if not name.startswith("_") and any(
+            op.startswith(f"{name}/") for op in _native.connectors()
+        ):
+            return Connector(self, name)
+        raise AttributeError(f"'Twin' object has no attribute '{name}'")
+
+    def _where(self) -> dict:
+        """The params a connector takes from the twin: the field and the period."""
+        params: dict[str, Any] = {}
+        area = self._area if self._area is not None else self.context.get("area")
+        if isinstance(area, str):
+            path = area.removeprefix("file://")
+            area = json.loads(Path(path).read_text())
+        if area is not None:
+            params["boundary"] = area
+        period = self.context.get("period")
+        if period and "/" in period:
+            params["start"], params["end"] = period.split("/", 1)
+        return params
 
     def const(self, value: float, units: str = "1", name: str | None = None, **spec) -> Layer:
         return self._new("core/const@1", name=name, value=value, units=units, **spec)
@@ -420,6 +471,45 @@ class Twin:
             now = self.clock.now()
 
 
+class Connector:
+    """The layers of a connector built into the engine: `tw.sentinel2.ndvi(cloud_max=20)`.
+
+    Each takes the twin's field (`area`) and period unless given (`boundary=`, `start=`,
+    `end=`), and any other param of its op (`agrotwin.describe()` lists them). The engine checks
+    them; a layer is named after itself unless that name is taken.
+    """
+
+    def __init__(self, twin: Twin, name: str):
+        self._twin = twin
+        self._name = name
+
+    def layers(self) -> list[str]:
+        """The layers this connector offers."""
+        prefix = f"{self._name}/"
+        return [
+            op[len(prefix) :].split("@")[0] for op in _native.connectors() if op.startswith(prefix)
+        ]
+
+    def __getattr__(self, layer: str) -> Callable[..., Layer]:
+        if layer.startswith("_") or layer not in self.layers():
+            raise AttributeError(
+                f"connector `{self._name}` has no layer `{layer}` (it has {', '.join(self.layers())})"
+            )
+        op = f"{self._name}/{layer}@1"
+
+        def make(name: str | None = None, **params) -> Layer:
+            tw = self._twin
+            if name is None and layer not in tw._nodes:
+                name = layer
+            return tw._new(op, (), name, **{**tw._where(), **params})
+
+        make.__doc__ = f"The `{op}` layer on the twin's area and period."
+        return make
+
+    def __repr__(self) -> str:
+        return f"Connector({self._name}: {', '.join(self.layers())})"
+
+
 class When:
     """When outputs write themselves (`Twin.on`, `Twin.every`, `Twin.on_new`)."""
 
@@ -520,6 +610,24 @@ class Layer:
             k = len(times) - 1 if at is None else at
             loaded = (w, h, data[k * w * h : (k + 1) * w * h])
         _native.write(path, loaded, georef, property or self.id)
+
+    def output(self, format: str, uri: str | Path, inputs=None, tile: int = 256, **options):
+        """Computes this layer and writes it now, as a trigger would: `format` is `cog`,
+        `geojson` (option `property`), `isoxml` or `modbus`. A file gets the latest step; a
+        folder (`uri` ending in `/`) one file per time, `<layer>-<time>.<ext>`. Returns the
+        paths written; `twin.last_run` says what was computed.
+        """
+        tw = self.twin
+        item: dict[str, Any] = {"layer": self.id, "format": format, "uri": str(uri)}
+        if isinstance(uri, Path) and uri.is_dir():
+            item["uri"] = f"{uri}/"
+        if options:
+            item["options"] = options
+        bound = {tw._moved.get(k, k): _raster(v) for k, v in (inputs or {}).items()}
+        written, tw.last_run = _native.output(
+            tw.graph(self), item, bound, tw.plugins, tile, tw.cache
+        )
+        return written
 
     def named(self, name: str) -> Layer:
         """The same layer under a name you choose (a rename: no node is added)."""

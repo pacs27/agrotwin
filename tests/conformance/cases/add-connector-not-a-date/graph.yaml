@@ -1,0 +1,8 @@
+ir: agrotwin/1
+nodes:
+  - id: rain
+    op: openmeteo/rain@1
+    params:
+      boundary: {type: Polygon, coordinates: [[[-3.0005, 37.9495], [-2.9995, 37.9495], [-3.0, 37.9505], [-3.0005, 37.9495]]]}
+      start: first of September
+      end: "2026-09-30"

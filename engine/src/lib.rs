@@ -4,9 +4,11 @@ pub mod adapter;
 pub mod cache;
 pub mod catalog;
 pub mod connector;
+pub mod connectors;
 pub mod describe;
 pub mod exec;
 pub mod expr;
+pub mod field;
 pub mod graph;
 pub mod grid;
 pub mod hub;
@@ -18,6 +20,7 @@ pub mod modbus;
 pub mod model;
 #[cfg(feature = "onnx")]
 pub mod onnx;
+pub mod openmeteo;
 pub mod plan;
 pub mod plugin;
 pub mod points;
@@ -25,6 +28,8 @@ pub mod points;
 pub mod raster_io;
 mod reproject;
 pub mod scenario;
+#[cfg(feature = "gdal")]
+pub mod sentinel2;
 pub mod sink;
 pub mod stats;
 pub mod time;

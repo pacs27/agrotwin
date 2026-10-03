@@ -93,8 +93,19 @@ def python_outcome(graph_file: Path) -> dict:
 
 
 def rust_outcome(graph_file: Path, binary: str = "twin-check") -> dict:
-    """What the engine says about a graph, via its `twin-check` (or `twin-add`) binary."""
-    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-engine", "--bin", binary]
+    """What the engine says about a graph, via its `twin-check` (or `twin-add`) binary. With GDAL,
+    which the built-in connectors need (their grid comes from the field's boundary through PROJ)."""
+    cmd = [
+        "cargo",
+        "run",
+        "--quiet",
+        "-p",
+        "agrotwin-engine",
+        "--features",
+        "gdal",
+        "--bin",
+        binary,
+    ]
     done = subprocess.run(
         [*cmd, "--", str(graph_file)],
         capture_output=True,

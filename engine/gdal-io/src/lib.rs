@@ -567,9 +567,300 @@ pub fn warp(
     Ok(())
 }
 
+/// Settings for reading over HTTP that GDAL's own defaults leave slow or fragile: do not list the
+/// folder of a remote file on open, and retry a failed request. A value the user already set (as
+/// an environment variable or a config option) is kept.
+fn init_http() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        for (key, value) in [
+            (c"GDAL_DISABLE_READDIR_ON_OPEN", c"EMPTY_DIR"),
+            (c"GDAL_HTTP_MAX_RETRY", c"3"),
+            (c"GDAL_HTTP_RETRY_DELAY", c"1"),
+        ] {
+            // SAFETY: both strings are static literals; the returned value is only tested for
+            // NULL, never kept.
+            unsafe {
+                if sys::CPLGetConfigOption(key.as_ptr(), ptr::null()).is_null() {
+                    sys::CPLSetConfigOption(key.as_ptr(), value.as_ptr());
+                }
+            }
+        }
+    });
+}
+
+/// For one raster read on this thread: do not ask for the file's size with a separate `HEAD`, and
+/// do not look for side files (`.aux.xml`, `.vat.dbf`, `.ovr`) next to a remote GeoTIFF. Each saves
+/// a round trip, which is most of the time of a small read. Only this thread, and only until
+/// dropped, since a document fetched over HTTP has no `.tif` name. A value the user set is kept.
+struct RasterHttp(Vec<&'static CStr>);
+
+impl RasterHttp {
+    fn set() -> Self {
+        let mut set = Vec::new();
+        for (key, value) in [
+            (c"CPL_VSIL_CURL_USE_HEAD", c"NO"),
+            (
+                c"CPL_VSIL_CURL_ALLOWED_EXTENSIONS",
+                c".tif,.tiff,.TIF,.TIFF",
+            ),
+        ] {
+            // SAFETY: both strings are static literals; the returned value is only tested for
+            // NULL, never kept.
+            unsafe {
+                if sys::CPLGetConfigOption(key.as_ptr(), ptr::null()).is_null() {
+                    sys::CPLSetThreadLocalConfigOption(key.as_ptr(), value.as_ptr());
+                    set.push(key);
+                }
+            }
+        }
+        Self(set)
+    }
+}
+
+impl Drop for RasterHttp {
+    fn drop(&mut self) {
+        for key in &self.0 {
+            // SAFETY: the key is a static literal; NULL unsets the option for this thread.
+            unsafe { sys::CPLSetThreadLocalConfigOption(key.as_ptr(), ptr::null()) };
+        }
+    }
+}
+
+/// GDAL's name for a remote raster: `https://...` is read in ranges through `/vsicurl/`;
+/// anything else is used as given.
+fn remote(location: &str) -> String {
+    if location.starts_with("http://") || location.starts_with("https://") {
+        init_http();
+        format!("/vsicurl/{location}")
+    } else {
+        location.to_string()
+    }
+}
+
+/// The first fields of GDAL's `CPLHTTPResult` (`cpl_http.h`), which the generated bindings do
+/// not include. GDAL allocates and frees it; only these fields are read, through the pointer.
+#[repr(C)]
+struct HttpResult {
+    /// curl's error code, 0 on success.
+    status: c_int,
+    content_type: *mut std::os::raw::c_char,
+    /// curl's or GDAL's message (`HTTP error code : 404`), or NULL.
+    err_buf: *mut std::os::raw::c_char,
+    data_len: c_int,
+    data_alloc: c_int,
+    data: *mut u8,
+}
+
+extern "C" {
+    fn CPLHTTPFetch(
+        url: *const std::os::raw::c_char,
+        options: *mut *mut std::os::raw::c_char,
+    ) -> *mut HttpResult;
+    fn CPLHTTPDestroyResult(result: *mut HttpResult);
+}
+
+/// The bytes at `location`: an `http(s)://` URL (a GET through GDAL's curl, retried on a server
+/// error) or a path.
+pub fn fetch(location: &str) -> Result<Vec<u8>, Error> {
+    init();
+    let failed = |why: String| Error {
+        detail: format!("cannot fetch {location}: {why}"),
+        fix: "check the address and the network connection".to_string(),
+    };
+    let c = c_path(Path::new(location))?;
+    if location.starts_with("http://") || location.starts_with("https://") {
+        // SAFETY: `c` and the options are valid NUL-terminated strings for the call; the option
+        // list is destroyed here; the result is read before CPLHTTPDestroyResult frees it.
+        unsafe {
+            sys::CPLErrorReset();
+            let mut options = ptr::null_mut();
+            for option in [c"MAX_RETRY=3", c"RETRY_DELAY=1", c"TIMEOUT=120"] {
+                options = sys::CSLAddString(options, option.as_ptr());
+            }
+            let result = CPLHTTPFetch(c.as_ptr(), options);
+            sys::CSLDestroy(options);
+            if result.is_null() {
+                return Err(failed("no answer".to_string()));
+            }
+            let r = &*result;
+            let message = if r.err_buf.is_null() {
+                None
+            } else {
+                Some(CStr::from_ptr(r.err_buf).to_string_lossy().into_owned())
+            };
+            let out = if r.status != 0 || message.is_some() {
+                Err(failed(
+                    message.unwrap_or_else(|| format!("curl error {}", r.status)),
+                ))
+            } else if r.data.is_null() || r.data_len <= 0 {
+                Err(failed("an empty answer".to_string()))
+            } else {
+                Ok(std::slice::from_raw_parts(r.data, r.data_len as usize).to_vec())
+            };
+            CPLHTTPDestroyResult(result);
+            return out;
+        }
+    }
+    let mut data: *mut sys::GByte = ptr::null_mut();
+    let mut size: sys::vsi_l_offset = 0;
+    // SAFETY: `c` is valid for the call; GDAL allocates `data` (`size` bytes plus a NUL), which is
+    // copied and freed with VSIFree. A limit of -1 means no limit.
+    unsafe {
+        sys::CPLErrorReset();
+        let ok = sys::VSIIngestFile(ptr::null_mut(), c.as_ptr(), &mut data, &mut size, -1);
+        if ok == 0 || data.is_null() {
+            let msg = CStr::from_ptr(sys::CPLGetLastErrorMsg())
+                .to_string_lossy()
+                .into_owned();
+            if !data.is_null() {
+                sys::VSIFree(data.cast());
+            }
+            return Err(failed(msg));
+        }
+        let bytes = std::slice::from_raw_parts(data, size as usize).to_vec();
+        sys::VSIFree(data.cast());
+        Ok(bytes)
+    }
+}
+
+/// Reprojects band 1 of the raster at `location` (a path or an `http(s)://` URL, read in ranges
+/// so only the blocks under `dst` travel) onto the grid of `dst` with GDAL's `gdalwarp`. The
+/// file's nodata value becomes `NaN`, and so does a pixel with nothing under it. Values are the
+/// file's, as stored (no scale or offset applied). For a coarser grid GDAL reads the overview
+/// closest to it.
+pub fn warp_from(location: &str, dst: &mut Image, method: Resample) -> Result<(), Error> {
+    if dst.width == 0 || dst.height == 0 {
+        return Err(Error {
+            detail: "cannot warp onto an empty grid".to_string(),
+            fix: "give the grid at least one pixel".to_string(),
+        });
+    }
+    init();
+    let name = remote(location);
+    let _http = (name != location).then(RasterHttp::set);
+    let c = c_path(Path::new(&name))?;
+    let mut out = vec![f64::NAN; dst.width * dst.height];
+    let target = mem_dataset(dst, &mut out)?;
+    let alg = match method {
+        Resample::Nearest => c"near",
+        Resample::Bilinear => c"bilinear",
+        Resample::Average => c"average",
+        Resample::Sum => c"sum",
+        Resample::Min => c"min",
+        Resample::Max => c"max",
+    };
+    // SAFETY: strings are valid for the calls; the source dataset is closed by its guard, the
+    // option list and the warp options are built and destroyed here, and `out` holds
+    // width*height f64.
+    unsafe {
+        sys::CPLErrorReset();
+        let handle = sys::GDALOpen(c.as_ptr(), sys::GDALAccess::GA_ReadOnly);
+        if handle.is_null() {
+            return Err(fail("cannot read", Path::new(location)));
+        }
+        let source = Dataset(handle);
+        let mut args = ptr::null_mut();
+        for arg in [
+            c"-r",
+            alg,
+            c"-b",
+            c"1",
+            c"-dstnodata",
+            c"nan",
+            c"-wo",
+            c"INIT_DEST=NO_DATA",
+        ] {
+            args = sys::CSLAddString(args, arg.as_ptr());
+        }
+        let options = sys::GDALWarpAppOptionsNew(args, ptr::null_mut());
+        sys::CSLDestroy(args);
+        if options.is_null() {
+            return Err(fail("cannot set up a warp of", Path::new(location)));
+        }
+        let mut sources = [source.0];
+        let mut usage: c_int = 0;
+        let result = sys::GDALWarp(
+            ptr::null(),
+            target.0,
+            1,
+            sources.as_mut_ptr(),
+            options,
+            &mut usage,
+        );
+        sys::GDALWarpAppOptionsFree(options);
+        if result.is_null() {
+            let e = fail("cannot warp", Path::new(location));
+            if name != location {
+                // A block cut short by the network must not be served again from GDAL's cache.
+                sys::VSICurlPartialClearCache(c.as_ptr());
+            }
+            return Err(e);
+        }
+        let band = sys::GDALGetRasterBand(target.0, 1);
+        let status = sys::GDALRasterIO(
+            band,
+            sys::GDALRWFlag::GF_Read,
+            0,
+            0,
+            dst.width as c_int,
+            dst.height as c_int,
+            out.as_mut_ptr().cast(),
+            dst.width as c_int,
+            dst.height as c_int,
+            sys::GDALDataType::GDT_Float64,
+            0,
+            0,
+        );
+        if status != sys::CPLErr::CE_None {
+            return Err(fail("cannot read back", Path::new(location)));
+        }
+    }
+    dst.data = out;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_warped_onto_a_part_of_its_grid() {
+        // A 3x2 file with a nodata pixel, read onto its last column and one column past its
+        // edge.
+        let path = "/vsimem/warp-from.tif";
+        write_geotiff(path, &image()).unwrap();
+        let mut dst = Image {
+            width: 2,
+            height: 2,
+            data: vec![],
+            geo_transform: [500_020.0, 10.0, 0.0, 4_600_000.0, 0.0, -10.0],
+            projection_wkt: "EPSG:32630".to_string(),
+        };
+        warp_from(path, &mut dst, Resample::Nearest).unwrap();
+        assert!(
+            dst.data[0].is_nan() && dst.data[1].is_nan(),
+            "{:?}",
+            dst.data
+        );
+        assert_eq!(dst.data[2], 6.5);
+        assert!(dst.data[3].is_nan());
+        let e = warp_from("/vsimem/nope.tif", &mut dst, Resample::Nearest).unwrap_err();
+        assert!(e.detail.contains("nope") && !e.fix.is_empty());
+    }
+
+    #[test]
+    fn a_path_is_fetched_as_bytes() {
+        let path = std::env::temp_dir().join(format!("agrotwin-fetch-{}.json", std::process::id()));
+        std::fs::write(&path, b"{\"a\": 1}").unwrap();
+        assert_eq!(fetch(path.to_str().unwrap()).unwrap(), b"{\"a\": 1}");
+        std::fs::remove_file(&path).unwrap();
+        assert!(fetch("/no/such/file.json")
+            .unwrap_err()
+            .detail
+            .contains("file.json"));
+        assert_eq!(remote("https://x/a.tif"), "/vsicurl/https://x/a.tif");
+    }
 
     fn image() -> Image {
         Image {

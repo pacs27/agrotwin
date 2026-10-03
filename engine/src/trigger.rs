@@ -211,6 +211,8 @@ pub enum When {
     Every(Schedule),
     /// An input brings new data.
     OnNew(String),
+    /// Never by itself: an output written once, now, by [`output`].
+    Once,
 }
 
 /// A trigger, read and checked against its graph by [`triggers`].
@@ -233,6 +235,7 @@ impl Trigger {
             When::On(id) => out.insert("on".into(), json!(id)),
             When::Every(s) => out.insert("every".into(), json!(s.canonical())),
             When::OnNew(id) => out.insert("on_new".into(), json!(id)),
+            When::Once => None,
         };
         out.insert("layer".into(), json!(self.layer));
         out.insert("format".into(), json!(self.format));
@@ -302,16 +305,18 @@ pub fn triggers(
     items
         .iter()
         .enumerate()
-        .map(|(i, item)| trigger(&graph, &specs, &ids, item, &format!("/triggers/{i}")))
+        .map(|(i, item)| trigger(&graph, &specs, &ids, item, &format!("/triggers/{i}"), false))
         .collect()
 }
 
+/// Reads one trigger, or with `once` an output written now (no `on`, `every` or `on_new`).
 fn trigger(
     graph: &Graph,
     specs: &HashMap<String, Spec>,
     ids: &[&str],
     item: &Value,
     at: &str,
+    once: bool,
 ) -> Result<Trigger, Error> {
     let Some(map) = item.as_object() else {
         return Err(error(
@@ -358,6 +363,15 @@ fn trigger(
         .filter(|k| map.contains_key(*k))
         .collect();
     let when = match whens.as_slice() {
+        [] if once => When::Once,
+        [when, ..] if once => {
+            return Err(error(
+                Code::InvalidParam,
+                &format!("{at}/{when}"),
+                "an output written now does not wait for anything",
+                format!("leave out `{when}`, or make it a trigger"),
+            ))
+        }
         ["on"] => When::On(layer_of(text("on")?.unwrap_or_default(), "on")?),
         ["every"] => {
             let s = text("every")?.unwrap_or_default();
@@ -716,7 +730,7 @@ pub fn tick(
                 due[i] = s.seen.as_deref() != Some(k.as_str());
                 s.seen = Some(k);
             }
-            When::On(_) => {}
+            When::On(_) | When::Once => {}
         }
         s.started = true;
     }
@@ -756,7 +770,7 @@ pub fn tick(
     let mut fired = Vec::new();
     for (i, t) in triggers.iter().enumerate().filter(|(i, _)| due[*i]) {
         let path = t.path(now);
-        write(t, &specs[&t.layer], &results, path.as_deref())?;
+        write(t, &specs[&t.layer], &results, path.as_deref(), None)?;
         fired.push(Fired {
             trigger: i,
             layer: t.layer.clone(),
@@ -765,6 +779,71 @@ pub fn tick(
     }
     *state = next;
     Ok(fired)
+}
+
+/// Reads an output to write now, the way a trigger is read but with nothing to wait for:
+/// `{layer, format, uri, options}`, checked against the graph (errors at `/output/<field>`) and
+/// written canonically. [`write_now`] writes it.
+pub fn output(
+    graph: &Graph,
+    item: &Value,
+    plugins: std::sync::Arc<Registry>,
+) -> Result<Trigger, Error> {
+    let graph = graph::normalize_graph(graph)?;
+    let specs = Session::builtin().with_plugins(plugins).add_graph(&graph)?;
+    let ids: Vec<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    trigger(&graph, &specs, &ids, item, "/output", true)
+}
+
+/// Computes the layer of an [`output`] and writes it. A file holds the layer's latest step; a
+/// folder (`uri` ending in `/`) one file per time of the layer, `<layer>-<time>.<ext>`
+/// (`<layer>.<ext>` for a layer with no time); a device its latest values. Returns where each
+/// went.
+pub fn write_now(
+    graph: &Graph,
+    t: &Trigger,
+    inputs: &HashMap<String, Series>,
+    options: Options,
+) -> Result<Vec<String>, exec::Error> {
+    let specs = Session::builtin()
+        .with_plugins(options.plugins.clone())
+        .add_graph(&graph::normalize_graph(graph)?)?;
+    let results = run(graph, inputs, &[t.layer.as_str()], &options)?;
+    let spec = &specs[&t.layer];
+    let series = &results[&t.layer];
+    let folder = t.format != "modbus" && t.uri.ends_with('/');
+    if !folder {
+        let path = t.path(0);
+        write(t, spec, &results, path.as_deref(), None)?;
+        return Ok(vec![
+            path.map_or_else(|| t.uri.clone(), |p| p.display().to_string())
+        ]);
+    }
+    let dir = PathBuf::from(t.uri.strip_prefix("file://").unwrap_or(&t.uri));
+    let ext = extension(&t.format);
+    let mut written = Vec::new();
+    let names: Vec<(Option<usize>, String)> = if series.times.is_empty() {
+        vec![(None, format!("{}.{ext}", t.layer))]
+    } else {
+        series
+            .times
+            .iter()
+            .enumerate()
+            .map(|(k, &time)| {
+                (
+                    Some(k),
+                    t.path(time).expect("a file format").display().to_string(),
+                )
+            })
+            .map(|(k, p)| (k, p.rsplit('/').next().unwrap_or_default().to_string()))
+            .collect()
+    };
+    for (k, name) in names {
+        let path = dir.join(name);
+        write(t, spec, &results, Some(&path), k)?;
+        written.push(path.display().to_string());
+    }
+    Ok(written)
 }
 
 fn run(
@@ -785,19 +864,26 @@ fn run(
     execute_series(graph, inputs, &want, options.clone())
 }
 
-/// Writes the latest step of `t.layer` to `path`, or to its device.
+/// Writes step `step` of `t.layer` (its latest when `None`) to `path`, or to its device.
 fn write(
     t: &Trigger,
     spec: &Spec,
     results: &HashMap<String, Series>,
     path: Option<&std::path::Path>,
+    step: Option<usize>,
 ) -> Result<(), exec::Error> {
     let failed = |detail: String, fix: &str| exec::Error {
         code: exec::Code::BadInput,
         detail,
         fix: fix.to_string(),
     };
-    let last = |id: &str| results.get(id).and_then(|s| s.steps.last());
+    let last = |id: &str| {
+        let s = results.get(id)?;
+        match step {
+            Some(k) => s.steps.get(k.min(s.steps.len().saturating_sub(1))),
+            None => s.steps.last(),
+        }
+    };
     let raster = last(&t.layer).expect("the layer of a firing trigger is computed");
     let Some(path) = path else {
         let device = crate::modbus::Device::parse(&t.uri).expect("`triggers` checked the uri");

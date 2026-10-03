@@ -64,7 +64,8 @@ pub struct Param {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Op {
     pub op: String,
-    /// `builtin`, or `plugin` for an op registered at run time.
+    /// `builtin`; `connector` for a source built into the engine that reads public data over
+    /// the network ([`crate::connectors`]); or `plugin` for an op registered at run time.
     pub origin: &'static str,
     pub summary: String,
     /// The kinds the op's result can have; empty when a plugin does not say.
@@ -499,7 +500,110 @@ pub fn builtin(op: &str) -> Option<&'static Op> {
     builtin_ops().iter().find(|o| o.op == op)
 }
 
+/// The params of every connector: where, at what pixel size and when.
+fn area_params() -> Vec<Param> {
+    let square = |close: bool| {
+        let mut ring = vec![
+            json!([-4.81, 37.89]),
+            json!([-4.8, 37.89]),
+            json!([-4.8, 37.9]),
+            json!([-4.81, 37.9]),
+        ];
+        if close {
+            ring.push(json!([-4.81, 37.89]));
+        }
+        json!({"type": "Polygon", "coordinates": [ring]})
+    };
+    let mut crs = crs();
+    crs.summary = "Coordinate reference system of the grid, as an EPSG code; with a `boundary`, the field's UTM zone by default.".to_string();
+    let when =
+        |name: &str, summary: &str| {
+            param(
+            name,
+            summary,
+            json!({"type": "string", "format": "date-time", "examples": ["2026-09-01T00:00:00Z"]}),
+        )
+        .required()
+        .reads(&[
+            (json!("2026-09-01"), json!("2026-09-01T00:00:00Z")),
+            (json!("2026-09-01T08:00+02:00"), json!("2026-09-01T06:00:00Z")),
+        ])
+        };
+    vec![
+        param(
+            "boundary",
+            "The field, a GeoJSON Polygon or MultiPolygon in WGS 84 (`[longitude, latitude]`): the layer is on the field's grid, nodata outside it. Give this, or `crs` and `bbox`.",
+            json!({
+                "type": "object",
+                "required": ["type", "coordinates"],
+                "properties": {
+                    "type": {"enum": ["Polygon", "MultiPolygon"]},
+                    "coordinates": {"type": "array"},
+                },
+            }),
+        )
+        .reads(&[
+            (
+                json!({"type": "Feature", "properties": {}, "geometry": square(true)}),
+                square(true),
+            ),
+            (square(false), square(true)),
+        ]),
+        crs,
+        resolution().default(json!(crate::connectors::DEFAULT_RESOLUTION)),
+        bbox(),
+        when("start", "First instant of the period read (UTC)."),
+        when("end", "Last instant of the period read (UTC), included."),
+    ]
+}
+
+fn connector(name: &str, summary: &str, extra: Vec<Param>) -> Op {
+    let mut params = area_params();
+    params.extend(extra);
+    Op {
+        origin: "connector",
+        ..op(
+            name,
+            summary,
+            &[Kind::Source],
+            inputs(0, Some(0), &[]),
+            params,
+        )
+    }
+}
+
+fn build_connectors() -> Vec<Op> {
+    let mut ops: Vec<Op> = crate::connectors::OPS
+        .iter()
+        .filter_map(|id| {
+            let summary = crate::openmeteo::summary(id)?;
+            Some(connector(id, summary, vec![]))
+        })
+        .collect();
+    ops.push(connector(
+        "sentinel2/ndvi@1",
+        "NDVI from Sentinel-2 L2A scenes found through STAC (Earth Search), one time per day of acquisition; clouds, their shadows and cirrus are nodata.",
+        vec![param(
+            "cloud_max",
+            "Scenes with more cloud than this over their whole tile, in %, are left out; pixels under cloud are nodata in any case.",
+            json!({"type": "number", "minimum": 0, "maximum": 100}),
+        )
+        .default(json!(100))
+        .reads(&[(json!("20"), json!(20.0)), (json!("20%"), json!(20.0))])],
+    ));
+    ops
+}
+
+/// The connectors built into the engine, whether this build registers them or not.
+pub fn connector_ops() -> &'static [Op] {
+    static OPS: OnceLock<Vec<Op>> = OnceLock::new();
+    OPS.get_or_init(build_connectors)
+}
+
 fn plugin_op(registry: &Registry, id: &str) -> Option<Op> {
+    if let Some(op) = connector_ops().iter().find(|o| o.op == id) {
+        return Some(op.clone());
+    }
     let manifest = registry.get(id)?.manifest();
     let (lo, hi) = manifest.inputs;
     Some(Op {
@@ -559,7 +663,7 @@ mod tests {
 
     #[test]
     fn every_spelling_is_read_as_the_document_says() {
-        for op in builtin_ops() {
+        for op in builtin_ops().iter().chain(connector_ops()) {
             for p in &op.params {
                 for s in &p.spellings {
                     let node: Node = serde_json::from_value(json!({
@@ -576,7 +680,8 @@ mod tests {
 
     #[test]
     fn ports_and_params_are_described() {
-        for op in builtin_ops() {
+        assert_eq!(connector_ops().len(), crate::connectors::OPS.len());
+        for op in builtin_ops().iter().chain(connector_ops()) {
             assert!(!op.summary.is_empty() && !op.kinds.is_empty(), "{}", op.op);
             let ports = op.inputs.max.unwrap_or(1);
             assert_eq!(op.inputs.names.len(), ports, "{}", op.op);

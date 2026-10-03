@@ -1,0 +1,7 @@
+add: true
+specs:
+  ndvi: {kind: source, variable: ndvi, units: "1", crs: "EPSG:32630", resolution: 10m}
+  et0: {kind: source, variable: et0, units: mm/d, freq: P1D, crs: "EPSG:32630", resolution: 10m}
+normalized:
+  ndvi: {boundary: its Polygon, start: "2026-09-01T00:00:00Z", end: "2026-09-30T10:00:00Z", resolution: 10m, cloud_max: "20.0"}
+  et0: {crs: "EPSG:32630"}

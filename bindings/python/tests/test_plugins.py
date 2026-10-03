@@ -138,7 +138,8 @@ def test_registering_checks_the_op_id():
         p.register("core/mul@2", infer, compute)
     assert e.value.fix
     p.register("acme/scale@1", infer, compute)
-    assert p.ids() == ["acme/scale@1"]
+    # Every registry also holds the connectors built into the engine.
+    assert p.ids() == sorted(["acme/scale@1", *agrotwin.connectors()])
     with pytest.raises(agrotwin.AgrotwinError):
         p.register("acme/scale@1", infer, compute)
 

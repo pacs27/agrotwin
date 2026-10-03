@@ -1,0 +1,9 @@
+ir: agrotwin/1
+nodes:
+  # a point has no area: a connector needs the field's polygon, or a crs and a bbox
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    params:
+      boundary: {type: Point, coordinates: [-3.0, 37.95]}
+      start: "2026-09-01"
+      end: "2026-09-30"
