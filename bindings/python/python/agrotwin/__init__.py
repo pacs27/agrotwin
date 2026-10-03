@@ -33,6 +33,7 @@ from ._native import (
     write,
 )
 from .clock import Clock, TestClock
+from .serve import Server
 from .train import Model, train
 from .twin import Connector, Layer, Twin, When
 
@@ -45,6 +46,7 @@ __all__ = [
     "Model",
     "PluginFailure",
     "Plugins",
+    "Server",
     "TestClock",
     "Twin",
     "When",

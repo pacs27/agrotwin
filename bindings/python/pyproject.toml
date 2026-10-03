@@ -9,6 +9,9 @@ requires-python = ">=3.12"
 license = { text = "Apache-2.0" }
 dynamic = ["version"]
 
+[project.scripts]
+agrotwin = "agrotwin.__main__:main"
+
 [project.optional-dependencies]
 hub = ["huggingface_hub>=0.24"]
 train = ["numpy>=1.26", "scikit-learn>=1.5", "skl2onnx>=1.17", "onnx>=1.16"]
