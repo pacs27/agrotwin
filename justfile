@@ -1,4 +1,4 @@
-# Single entry point for local work and CI. `just check` = fmt + lint + test + conformance.
+# Single entry point for local work and CI. `just check` = fmt + lint + test + conformance + web.
 # Rust recipes switch on once Cargo.toml exists (step B2); conformance once its runner exists (step C3).
 # The Rust recipes build with all features, so they need GDAL and libclang installed (see CLAUDE.md).
 
@@ -55,4 +55,13 @@ conformance:
     if [ -f Cargo.toml ]; then uv run tests/conformance/run.py --impl rust; fi
     uv run --project bindings/python --with pyyaml --with jsonschema python tests/conformance/run.py --impl python-binding
 
-check: fmt lint deny test conformance
+# The web editor: types, tests and a build to `web/dist`.
+web:
+    pnpm --dir web install --frozen-lockfile
+    pnpm --dir web run check
+
+# The engine over local HTTP with the web editor, on http://127.0.0.1:8765.
+editor *args: web
+    uv run --project bindings/python agrotwin serve --web web/dist {{args}}
+
+check: fmt lint deny test conformance web

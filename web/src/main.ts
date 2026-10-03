@@ -1,0 +1,312 @@
+// The editor page: a palette of the engine's ops, the node canvas, the inspector and the map.
+// Every change is sent to `graph.add`, so ports, specs and errors are always the engine's.
+
+import { api, ApiError, type Describe, type EngineError, type OpDoc, type Spec } from "./api";
+import { Editor } from "./editor";
+import { addNode, disconnect, emptyGraph, nodeAt, removeNode, setParam, toIr, type Graph } from "./graph";
+import { errorHtml, Inspector } from "./inspector";
+import { ResultMap } from "./map";
+import "./style.css";
+
+const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
+
+const state = {
+  graph: emptyGraph(),
+  specs: {} as Record<string, Spec>,
+  ops: new Map<string, OpDoc>(),
+  selected: undefined as string | undefined,
+  edge: undefined as string | undefined,
+  error: undefined as EngineError | undefined,
+  failed: undefined as string | undefined,
+  busy: false,
+  twinFile: false,
+  dirty: false,
+};
+const undo: Graph[] = [];
+const redo: Graph[] = [];
+
+const POSITIONS = "agrotwin.positions";
+function remembered(): Record<string, { x: number; y: number }> {
+  try {
+    return JSON.parse(localStorage.getItem(POSITIONS) ?? "{}");
+  } catch {
+    return {};
+  }
+}
+function remember(at: Map<string, { x: number; y: number }>): void {
+  try {
+    localStorage.setItem(POSITIONS, JSON.stringify({ ...remembered(), ...Object.fromEntries(at) }));
+  } catch {
+    // Private windows and blocked storage: positions are only a convenience.
+  }
+}
+
+function status(text: string, kind: "" | "ok" | "bad" = ""): void {
+  const el = $("#status");
+  el.textContent = text;
+  el.className = kind;
+}
+
+const editor = new Editor(
+  $("#canvas"),
+  {
+    change: (g) => change(g),
+    select: (id, edge) => select(id, edge),
+    refuse: (reason) => status(reason, "bad"),
+  },
+  remember,
+);
+const inspector = new Inspector($("#inspector"), {
+  change: (g, id) => change(g, id),
+  refuse: (reason) => status(reason, "bad"),
+  run: (id) => run(id),
+  remove: (id) => change(removeNode(state.graph, id), null),
+  draw: (id, param) => drawField(id, param),
+});
+const map = new ResultMap($("#map"));
+
+function render(): void {
+  editor.render(state);
+  inspector.render(state);
+  $("#save").textContent = state.twinFile ? "Save" : "Download";
+  $<HTMLButtonElement>("#save").classList.toggle("dirty", state.dirty);
+  const banner = $("#banner");
+  banner.innerHTML = state.error && !state.selected ? errorHtml(state.error) : "";
+  banner.hidden = !banner.innerHTML;
+}
+
+function select(id: string | undefined, edge?: string): void {
+  state.selected = id;
+  state.edge = edge;
+  render();
+}
+
+/** A new graph: kept for undo, checked by the engine, drawn. `select: null` clears the selection. */
+function change(graph: Graph, select?: string | null, record = true): void {
+  if (record) {
+    undo.push(state.graph);
+    redo.length = 0;
+  }
+  state.graph = graph;
+  state.dirty = true;
+  if (select !== undefined) state.selected = select ?? undefined;
+  if (state.selected && !graph.nodes.some((n) => n.id === state.selected)) state.selected = undefined;
+  state.edge = undefined;
+  editor.place(graph);
+  void map.fields(graph);
+  void check();
+  render();
+}
+
+let checking = 0;
+/** `graph.add` over the whole graph; on an error, again over the nodes before it for their specs. */
+async function check(): Promise<void> {
+  const ticket = ++checking;
+  const sent = toIr(state.graph);
+  if (!sent.nodes.length) {
+    Object.assign(state, { specs: {}, error: undefined, failed: undefined });
+    return render();
+  }
+  try {
+    const { specs } = await api.add(sent);
+    if (ticket !== checking) return;
+    Object.assign(state, { specs, error: undefined, failed: undefined });
+    status(`${sent.nodes.length} nodes, all checked by the engine`, "ok");
+  } catch (e) {
+    if (ticket !== checking) return;
+    const error = e instanceof ApiError ? e.error : { code: "Error", where: null, detail: String(e), fix: ["reload the page"] };
+    const failed = nodeAt(sent, error.where);
+    let specs: Record<string, Spec> = {};
+    const before = failed ? sent.nodes.findIndex((n) => n.id === failed) : 0;
+    if (before > 0) specs = await api.add({ ...sent, nodes: sent.nodes.slice(0, before) }).then((a) => a.specs, () => ({}));
+    if (ticket !== checking) return;
+    Object.assign(state, { specs, error, failed });
+    status(`${error.code}${failed ? ` in ${failed}` : ""}: ${error.detail}`, "bad");
+  }
+  render();
+}
+
+async function run(id: string): Promise<void> {
+  state.busy = true;
+  render();
+  status(`Running ${id}…`);
+  const started = performance.now();
+  try {
+    const { files, report } = await api.output(toIr(state.graph), id, "geojson", true);
+    await map.show(id, files, state.specs[id]);
+    const r = Object.values(report).reduce((a, b) => ({ computed: a.computed + b.computed, cached: a.cached + b.cached }), {
+      computed: 0,
+      cached: 0,
+    });
+    const secs = ((performance.now() - started) / 1000).toFixed(1);
+    status(`${id}: ${files.length} time${files.length === 1 ? "" : "s"} in ${secs} s (${r.computed} steps computed, ${r.cached} from the cache)`, "ok");
+  } catch (e) {
+    if (e instanceof ApiError) {
+      state.error = e.error;
+      state.failed = nodeAt(toIr(state.graph), e.error.where) ?? (e.error.where ? undefined : id);
+      status(`${e.error.code}: ${e.error.detail}`, "bad");
+    } else status(String(e), "bad");
+  } finally {
+    state.busy = false;
+    render();
+  }
+}
+
+async function drawField(id: string, param: string): Promise<void> {
+  status("Click the corners of the field on the map; Enter or a double click ends it, Escape drops it.");
+  const polygon = await map.draw();
+  if (!polygon) return status("No field drawn.");
+  change(setParam(state.graph, id, param, polygon));
+}
+
+// --- palette -------------------------------------------------------------------------------
+
+function palette(doc: Describe): void {
+  const list = $("#ops");
+  const search = $<HTMLInputElement>("#search");
+  const draw = () => {
+    const q = search.value.trim().toLowerCase();
+    const groups = new Map<string, OpDoc[]>();
+    for (const op of doc.ops) {
+      if (q && !`${op.op} ${op.summary}`.toLowerCase().includes(q)) continue;
+      const ns = op.op.split("/")[0];
+      groups.set(ns, [...(groups.get(ns) ?? []), op]);
+    }
+    list.innerHTML = [...groups]
+      .map(
+        ([ns, ops]) =>
+          `<h4>${ns}</h4>` +
+          ops
+            .map((o) => {
+              const name = o.op.slice(ns.length + 1);
+              return `<button data-op="${o.op}" title="${o.summary.replace(/"/g, "&quot;")}">${name}</button>`;
+            })
+            .join(""),
+      )
+      .join("");
+  };
+  search.oninput = draw;
+  list.onclick = (e) => {
+    const op = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-op]")?.dataset.op;
+    if (!op) return;
+    const [graph, id] = addNode(state.graph, op);
+    editor.at.set(id, editor.centre());
+    change(graph, id);
+  };
+  draw();
+}
+
+// --- files ---------------------------------------------------------------------------------
+
+async function save(): Promise<void> {
+  try {
+    if (state.twinFile) {
+      await api.saveTwin(toIr(state.graph));
+      status("Saved, written canonically by the engine.", "ok");
+    } else {
+      const { text } = await api.dump(toIr(state.graph));
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([text], { type: "application/yaml" }));
+      a.download = "field.twin.yaml";
+      a.click();
+      URL.revokeObjectURL(a.href);
+      status("Downloaded field.twin.yaml.", "ok");
+    }
+    state.dirty = false;
+    render();
+  } catch (e) {
+    status(e instanceof ApiError ? `${e.error.code}: ${e.error.detail}` : String(e), "bad");
+  }
+}
+
+function open(graph: Graph, what: string): void {
+  const saved = remembered();
+  editor.at.clear();
+  for (const n of graph.nodes) if (saved[n.id]) editor.at.set(n.id, saved[n.id]);
+  undo.length = 0;
+  redo.length = 0;
+  map.clear();
+  change(graph, null, false);
+  state.dirty = false;
+  editor.fit();
+  status(`Opened ${what}.`);
+}
+
+$("#open").onclick = () => $<HTMLInputElement>("#file").click();
+$<HTMLInputElement>("#file").onchange = async (e) => {
+  const file = (e.target as HTMLInputElement).files?.[0];
+  if (!file) return;
+  try {
+    open(await api.load(await file.text()), file.name);
+  } catch (err) {
+    status(err instanceof ApiError ? `${err.error.code}: ${err.error.detail}` : String(err), "bad");
+  }
+  (e.target as HTMLInputElement).value = "";
+};
+$("#save").onclick = () => void save();
+$("#layout").onclick = () => {
+  editor.place(state.graph, true);
+  remember(editor.at);
+  editor.fit();
+};
+$("#new").onclick = () => {
+  if (state.graph.nodes.length && !confirmNew()) return;
+  open(emptyGraph(), "an empty twin");
+};
+function confirmNew(): boolean {
+  return window.confirm("Start an empty twin? Unsaved changes are lost.");
+}
+
+// --- keys ----------------------------------------------------------------------------------
+
+document.addEventListener("keydown", (e) => {
+  const typing = (e.target as HTMLElement).closest("input, textarea, select");
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && e.key.toLowerCase() === "s") {
+    e.preventDefault();
+    void save();
+  } else if (typing) {
+    return;
+  } else if (mod && e.key.toLowerCase() === "z") {
+    e.preventDefault();
+    const [from, to] = e.shiftKey ? [redo, undo] : [undo, redo];
+    const g = from.pop();
+    if (!g) return;
+    to.push(state.graph);
+    change(g, undefined, false);
+  } else if (e.key === "Delete" || e.key === "Backspace") {
+    if (state.edge) {
+      const [to, slot] = state.edge.split(":");
+      change(disconnect(state.graph, to, Number(slot)));
+    } else if (state.selected) change(removeNode(state.graph, state.selected), null);
+  } else if (e.key === "Escape") select(undefined);
+});
+window.addEventListener("beforeunload", (e) => {
+  if (state.dirty && state.graph.nodes.length) e.preventDefault();
+});
+
+// --- start ---------------------------------------------------------------------------------
+
+async function start(): Promise<void> {
+  render();
+  try {
+    const doc = await api.describe();
+    state.ops = new Map(doc.ops.map((o) => [o.op, o]));
+    $("#version").textContent = `engine ${doc.engine} · catalog ${doc.catalog}`;
+    palette(doc);
+  } catch (e) {
+    status(e instanceof ApiError ? `${e.error.detail}: ${e.error.fix[0]}` : String(e), "bad");
+    return;
+  }
+  try {
+    const graph = await api.twin();
+    state.twinFile = true;
+    open(graph, "the twin file of the server");
+  } catch (e) {
+    if (!(e instanceof ApiError && e.status === 404)) throw e;
+    status("No twin file: start with `agrotwin serve field.twin.yaml` to save to one, or Download.");
+    render();
+  }
+}
+
+void start();
