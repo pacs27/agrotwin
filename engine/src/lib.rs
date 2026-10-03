@@ -10,7 +10,9 @@ pub mod graph;
 pub mod grid;
 pub mod hub;
 pub mod ir;
+pub mod isoxml;
 pub mod key;
+pub mod modbus;
 pub mod model;
 #[cfg(feature = "onnx")]
 pub mod onnx;

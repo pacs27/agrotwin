@@ -33,11 +33,19 @@
 //! Times are UTC unless the `R/` form gives an offset. `P1M` and `P1Y` fire at the same distance
 //! from the start of each month or year as the first time.
 //!
-//! An output is a `format` and a `uri`: `geojson` (a per-zone layer as one feature per zone, a
-//! grid as one point per cell) or `cog`, to a `file://` path. A path ending in `/` is a folder,
-//! where each firing writes `<layer>-<time>.<ext>`; any other path is written over each time. A
-//! layer over time is written at its latest step. `geojson` takes the option `property`, the name
-//! of the value (default: the layer id).
+//! An output is a `format`, a `uri` and `options`; a layer over time is written at its latest
+//! step.
+//!
+//! | format | writes | options |
+//! |---|---|---|
+//! | `geojson` | a per-zone layer as one feature per zone, a grid as one point per cell | `property`: the name of the value (default: the layer id) |
+//! | `cog` | a grid as a Cloud Optimized GeoTIFF | |
+//! | `isoxml` | a grid on `EPSG:4326` as an ISOXML prescription, zipped ([`crate::isoxml`]) | `product`, `task` (default: the layer id), `ddi` (default: the one the layer's units fit) |
+//! | `modbus` | the values to holding registers ([`crate::modbus`]) | `register`, `unit`, `scale`, `value` |
+//!
+//! The files go to a `file://` path, ending in `.geojson`, `.tif` or `.zip`; a path ending in `/`
+//! is a folder, where each firing writes `<layer>-<time>.<ext>`, and any other path is written
+//! over each time. `modbus` writes to a device, `modbus://<host>:<port>`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -211,7 +219,7 @@ pub struct Trigger {
     pub when: When,
     /// The layer written.
     pub layer: String,
-    /// `geojson` or `cog`.
+    /// `geojson`, `cog`, `isoxml` or `modbus`.
     pub format: String,
     pub uri: String,
     pub options: Map<String, Value>,
@@ -235,24 +243,34 @@ impl Trigger {
         Value::Object(out)
     }
 
-    /// Where a firing at `now` writes.
-    fn path(&self, now: i64) -> PathBuf {
+    /// The file a firing at `now` writes; `None` for a device.
+    fn path(&self, now: i64) -> Option<PathBuf> {
+        if self.format == "modbus" {
+            return None;
+        }
         let path = self.uri.strip_prefix("file://").unwrap_or(&self.uri);
         if !path.ends_with('/') {
-            return PathBuf::from(path);
+            return Some(PathBuf::from(path));
         }
         let stamp: String = format_time(now)
             .chars()
             .filter(|c| !matches!(c, '-' | ':'))
             .collect();
-        let ext = if self.format == "cog" {
-            "tif"
-        } else {
-            "geojson"
-        };
-        PathBuf::from(path).join(format!("{}-{stamp}.{ext}", self.layer))
+        let ext = extension(&self.format);
+        Some(PathBuf::from(path).join(format!("{}-{stamp}.{ext}", self.layer)))
     }
 }
+
+/// The extension of a file in `format`.
+fn extension(format: &str) -> &'static str {
+    match format {
+        "cog" => "tif",
+        "isoxml" => "zip",
+        _ => "geojson",
+    }
+}
+
+const FORMATS: [&str; 4] = ["geojson", "cog", "isoxml", "modbus"];
 
 fn error(code: Code, at: &str, detail: impl Into<String>, fix: impl Into<String>) -> Error {
     Error {
@@ -387,18 +405,18 @@ fn trigger(
         }
     };
     let format = text("format")?.unwrap_or_default().to_ascii_lowercase();
-    if !matches!(format.as_str(), "geojson" | "cog") {
+    if !FORMATS.contains(&format.as_str()) {
         return Err(error(
             Code::InvalidParam,
             &format!("{at}/format"),
             format!("`{format}` is not an output format"),
-            "use `geojson` or `cog`",
+            format!("use one of {}", FORMATS.join(", ")),
         ));
     }
     let spec = &specs[&layer];
     let zones = spec.kind == Kind::Reduce;
     let grid = spec.points.is_none() && spec.crs.is_some() && spec.bbox.is_some();
-    if !zones && !grid {
+    if !zones && !grid && format != "modbus" {
         return Err(error(
             Code::InvalidParam,
             &format!("{at}/layer"),
@@ -414,7 +432,46 @@ fn trigger(
             "write it as `geojson`",
         ));
     }
+    if format == "isoxml" {
+        if zones {
+            return Err(error(
+                Code::InvalidParam,
+                &format!("{at}/format"),
+                format!("`{layer}` is per zone, and an ISOXML prescription is a grid"),
+                "write the grid layer the zones were taken from",
+            ));
+        }
+        if spec.crs.as_deref() != Some("EPSG:4326") {
+            return Err(error(
+                Code::InvalidParam,
+                &format!("{at}/layer"),
+                format!(
+                    "`{layer}` is on `{}`, and ISOXML places a grid in WGS 84 degrees",
+                    spec.crs.as_deref().unwrap_or("")
+                ),
+                "reproject the layer to `EPSG:4326` first",
+            ));
+        }
+    }
     let uri = text("uri")?.unwrap_or_default();
+    if format == "modbus" {
+        let device = crate::modbus::Device::parse(&uri).map_err(|e| {
+            error(
+                Code::InvalidParam,
+                &format!("{at}/uri"),
+                format!("`{uri}` is not a Modbus TCP device"),
+                e,
+            )
+        })?;
+        let options = options(map, &format, at)?;
+        return Ok(Trigger {
+            when,
+            layer,
+            format,
+            uri: device.canonical(),
+            options,
+        });
+    }
     let path = match uri.split_once("://") {
         Some(("file", path)) => path,
         Some((scheme, _)) => {
@@ -439,7 +496,7 @@ fn trigger(
         let ext = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
         let fits = match format.as_str() {
             "cog" => matches!(ext.as_deref(), Some("tif" | "tiff")),
-            _ => ext.as_deref() == Some("geojson"),
+            f => ext.as_deref() == Some(extension(f)),
         };
         if !fits {
             return Err(error(
@@ -448,32 +505,25 @@ fn trigger(
                 format!("`{uri}` is not a `{format}` file"),
                 format!(
                     "end the path in `.{}`, or in `/` to write into a folder",
-                    if format == "cog" { "tif" } else { "geojson" }
+                    extension(&format)
                 ),
             ));
         }
     }
-    let options = match map.get("options") {
-        None => Map::new(),
-        Some(Value::Object(o)) => o.clone(),
-        Some(v) => {
-            return Err(error(
+    let options = options(map, &format, at)?;
+    if format == "isoxml" {
+        let ddi = options.get("ddi").and_then(Value::as_u64).map(|n| n as u16);
+        crate::isoxml::ddi_for(&spec.units, ddi).map_err(|e| {
+            let field = if ddi.is_some() { "options/ddi" } else { "layer" };
+            error(
                 Code::InvalidParam,
-                &format!("{at}/options"),
-                format!("`{v}` is not a mapping"),
-                "write `options: {property: <name>}`",
-            ))
-        }
-    };
-    for (k, v) in &options {
-        if !(format == "geojson" && k == "property" && v.is_string()) {
-            return Err(error(
-                Code::InvalidParam,
-                &format!("{at}/options/{k}"),
-                format!("`{format}` takes no option `{k}` like this"),
-                "`geojson` takes `property` (the name of the value, as text); `cog` takes none",
-            ));
-        }
+                &format!("{at}/{field}"),
+                e,
+                format!(
+                    "give `{layer}` the units of an application rate (`kg/ha`, `L/ha`, `/m2`), or pick its `ddi`"
+                ),
+            )
+        })?;
     }
     Ok(Trigger {
         when,
@@ -482,6 +532,69 @@ fn trigger(
         uri,
         options,
     })
+}
+
+/// The options of an output in `format`, checked (see the module docs).
+fn options(map: &Map<String, Value>, format: &str, at: &str) -> Result<Map<String, Value>, Error> {
+    let options = match map.get("options") {
+        None => Map::new(),
+        Some(Value::Object(o)) => o.clone(),
+        Some(v) => {
+            return Err(error(
+                Code::InvalidParam,
+                &format!("{at}/options"),
+                format!("`{v}` is not a mapping"),
+                "write `options: {<name>: <value>}`",
+            ))
+        }
+    };
+    let text = |v: &Value| v.is_string();
+    let whole = |max: u64| move |v: &Value| v.as_u64().is_some_and(|n| n <= max);
+    let number = |v: &Value| v.as_f64().is_some_and(f64::is_finite);
+    #[allow(clippy::type_complexity)]
+    let takes: &[(&str, &dyn Fn(&Value) -> bool, &str)] = match format {
+        "geojson" => &[("property", &text, "text")],
+        "isoxml" => &[
+            ("product", &text, "text"),
+            ("task", &text, "text"),
+            ("ddi", &whole(65535), "a DDI number"),
+        ],
+        "modbus" => &[
+            ("register", &whole(65535), "an address from 0 to 65535"),
+            ("unit", &whole(255), "a unit identifier from 0 to 255"),
+            (
+                "scale",
+                &|v: &Value| number(v) && v.as_f64() != Some(0.0),
+                "a number other than 0",
+            ),
+            ("value", &number, "a number"),
+        ],
+        _ => &[],
+    };
+    for (k, v) in &options {
+        let Some((_, ok, what)) = takes.iter().find(|(name, _, _)| name == k) else {
+            let names: Vec<&str> = takes.iter().map(|t| t.0).collect();
+            return Err(error(
+                Code::InvalidParam,
+                &format!("{at}/options/{k}"),
+                format!("`{format}` takes no option `{k}`"),
+                if names.is_empty() {
+                    format!("`{format}` takes no options")
+                } else {
+                    format!("`{format}` takes {}", names.join(", "))
+                },
+            ));
+        };
+        if !ok(v) {
+            return Err(error(
+                Code::InvalidParam,
+                &format!("{at}/options/{k}"),
+                format!("`{k}` is `{v}`"),
+                format!("write `{k}` as {what}"),
+            ));
+        }
+    }
+    Ok(options)
 }
 
 /// What a trigger remembers between ticks.
@@ -586,11 +699,11 @@ pub fn tick(
     let mut fired = Vec::new();
     for (i, t) in triggers.iter().enumerate().filter(|(i, _)| due[*i]) {
         let path = t.path(now);
-        write(t, &specs[&t.layer], &results, &path)?;
+        write(t, &specs[&t.layer], &results, path.as_deref())?;
         fired.push(Fired {
             trigger: i,
             layer: t.layer.clone(),
-            path: path.display().to_string(),
+            path: path.map_or_else(|| t.uri.clone(), |p| p.display().to_string()),
         });
     }
     *state = next;
@@ -615,17 +728,30 @@ fn run(
     execute_series(graph, inputs, &want, options.clone())
 }
 
-/// Writes the latest step of `t.layer` to `path`.
+/// Writes the latest step of `t.layer` to `path`, or to its device.
 fn write(
     t: &Trigger,
     spec: &Spec,
     results: &HashMap<String, Series>,
-    path: &std::path::Path,
+    path: Option<&std::path::Path>,
 ) -> Result<(), exec::Error> {
     let failed = |detail: String, fix: &str| exec::Error {
         code: exec::Code::BadInput,
         detail,
         fix: fix.to_string(),
+    };
+    let last = |id: &str| results.get(id).and_then(|s| s.steps.last());
+    let raster = last(&t.layer).expect("the layer of a firing trigger is computed");
+    let Some(path) = path else {
+        let device = crate::modbus::Device::parse(&t.uri).expect("`triggers` checked the uri");
+        let number = |k: &str| t.options.get(k).and_then(Value::as_f64);
+        let encoding = crate::modbus::Encoding {
+            register: number("register").map_or(0, |r| r as u16),
+            scale: number("scale").unwrap_or(1.0),
+            value: number("value"),
+        };
+        let unit = number("unit").map_or(1, |u| u as u8);
+        return crate::modbus::write(&device, unit, &raster.data, &encoding);
     };
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| {
@@ -635,8 +761,6 @@ fn write(
             )
         })?;
     }
-    let last = |id: &str| results.get(id).and_then(|s| s.steps.last());
-    let raster = last(&t.layer).expect("the layer of a firing trigger is computed");
     let property = t
         .options
         .get("property")
@@ -655,8 +779,25 @@ fn write(
         geo_transform: [g.xmin, g.res, 0.0, g.ymax, 0.0, -g.res],
         projection_wkt: crs.clone(),
     };
+    let text = |k: &str| t.options.get(k).and_then(Value::as_str);
     match t.format.as_str() {
         "cog" => sink::write_cog(path, raster, &georef),
+        "isoxml" => {
+            let ddi = t
+                .options
+                .get("ddi")
+                .and_then(Value::as_u64)
+                .map(|n| n as u16);
+            let ddi = crate::isoxml::ddi_for(&spec.units, ddi)
+                .map_err(|e| failed(e, "`triggers` checks the DDI; check it again"))?;
+            let p = crate::isoxml::Prescription {
+                task: text("task").unwrap_or(&t.layer),
+                product: text("product").unwrap_or(&t.layer),
+                units: &spec.units,
+                ddi: &ddi,
+            };
+            crate::isoxml::write(path, raster, &georef, &p)
+        }
         _ => sink::write_geojson(path, &sink::geojson_cells(raster, &georef, property)?),
     }
 }

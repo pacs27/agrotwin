@@ -1,0 +1,4 @@
+# The first register is the option `register`, not a path of the device.
+triggers:
+  - {"on": dry, format: modbus, uri: 'modbus://192.168.1.50:502/40001'}
+error: {code: InvalidParam, where: /triggers/0/uri}

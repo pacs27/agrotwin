@@ -826,7 +826,10 @@ fn tick<'py>(
         report: Some(report.clone()),
         ..exec::Options::default()
     };
-    let fired = trigger::tick(&graph, &list, &mut state, now, &series, options)
+    // Without the GIL: a sink may wait on the network, and Python threads (a device served in
+    // the same process, other twins) keep running; Python plugins take it back when they run.
+    let fired = py
+        .detach(|| trigger::tick(&graph, &list, &mut state, now, &series, options))
         .map_err(|e| exec_error(py, &e))?;
     let json = |v: serde_json::Result<Value>| from_json(py, &v.unwrap_or(Value::Null));
     let out = (

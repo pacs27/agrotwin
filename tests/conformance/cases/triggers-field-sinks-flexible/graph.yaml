@@ -1,0 +1,7 @@
+ir: agrotwin/1
+nodes:
+  - {id: n_dose, op: core/input@1, params: {units: kg/ha, freq: P1D, crs: 'EPSG:4326', resolution: 0.5deg, bbox: [-4, 37, -3, 37.5]}}
+  - {id: ndvi, op: core/input@1, params: {units: '1', freq: P1D, crs: 'EPSG:4326', resolution: 0.5deg, bbox: [-4, 37, -3, 37.5]}}
+  - {id: sectors, op: core/input@1, params: {units: '1', crs: 'EPSG:4326', resolution: 0.5deg, bbox: [-4, 37, -3, 37.5]}}
+  - {id: dry, op: core/expr@1, inputs: [ndvi], params: {expr: ndvi < 0.3}}
+  - {id: n_sector, op: core/aggregate@1, inputs: [n_dose, sectors], params: {dim: space, to: zones, stat: mean}}

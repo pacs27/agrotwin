@@ -430,8 +430,10 @@ class When:
 
     def output(self, *args, **options) -> When:
         """Adds an output: `.output(layer, format, uri, **options)`; `on` may leave out the layer
-        to write the condition. Formats: `geojson` (option `property`) and `cog`, to a
-        `file://` path; one ending in `/` is a folder that gets a file per firing.
+        to write the condition. Formats: `geojson` (option `property`), `cog` and `isoxml`
+        (options `product`, `task`, `ddi`), to a `file://` path, one ending in `/` being a
+        folder that gets a file per firing; and `modbus`, to `modbus://<host>:<port>` (options
+        `register`, `unit`, `scale`, `value`).
 
         The engine checks it now and returns it canonical (in `twin.triggers`). Returns this
         `When`, so another output can follow.

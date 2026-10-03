@@ -67,7 +67,7 @@ cases/scenario-layer/
 
 ### Triggers
 
-`triggers` cases (engine only) read the outputs a twin writes by itself: `triggers` is the list as a client sends it (`{on: <layer>}`, `{every: <schedule>}` or `{on_new: <input>}`, with `layer`, `format`, `uri` and `options`), and `canonical` the list the engine writes back, every schedule as `R/<first time>/<period>`. Errors point at `/triggers/<i>/<field>`. Quote the key `"on"`: YAML 1.1 readers (PyYAML) take a bare `on` for `true`. The runner calls the engine's `twin-triggers` and the binding's `triggers`.
+`triggers` cases (engine only) read the outputs a twin writes by itself: `triggers` is the list as a client sends it (`{on: <layer>}`, `{every: <schedule>}` or `{on_new: <input>}`, with `layer`, `format`, `uri` and `options`), and `canonical` the list the engine writes back, every schedule as `R/<first time>/<period>`. Field outputs (`isoxml`, `modbus`) are checked the same way; a device is written `modbus://<host>:<port>`. Errors point at `/triggers/<i>/<field>`. Quote the key `"on"`: YAML 1.1 readers (PyYAML) take a bare `on` for `true`. The runner calls the engine's `twin-triggers` and the binding's `triggers`.
 
 ```
 cases/triggers-flexible/

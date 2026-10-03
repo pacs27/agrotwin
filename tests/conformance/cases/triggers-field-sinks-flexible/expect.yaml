@@ -1,0 +1,12 @@
+# Field outputs: a device in other spellings is written `modbus://<host>:<port>`, and the
+# format words are lowercased. The options are kept as given.
+triggers:
+  - {on_new: n_dose, layer: n_dose, format: ISOXML, uri: file:///rx/, options: {product: UAN-32}}
+  - {on_new: n_dose, layer: n_dose, format: isoxml, uri: /rx_n.zip, options: {ddi: 6}}
+  - {every: 1h, layer: n_sector, format: Modbus, uri: '192.168.1.50:4001', options: {register: 100, scale: 10}}
+  - {"on": dry, format: modbus, uri: PLC.local, options: {value: 1, unit: 3}}
+canonical:
+  - {on_new: n_dose, layer: n_dose, format: isoxml, uri: file:///rx/, options: {product: UAN-32}}
+  - {on_new: n_dose, layer: n_dose, format: isoxml, uri: /rx_n.zip, options: {ddi: 6}}
+  - {every: R/1970-01-01T00:00:00Z/PT1H, layer: n_sector, format: modbus, uri: 'modbus://192.168.1.50:4001', options: {register: 100, scale: 10}}
+  - {"on": dry, layer: dry, format: modbus, uri: 'modbus://plc.local:502', options: {value: 1, unit: 3}}

@@ -1,0 +1,4 @@
+# An ISOXML prescription is a rate per area under a DDI: an NDVI is not one.
+triggers:
+  - {every: daily, layer: ndvi, format: isoxml, uri: /rx/}
+error: {code: InvalidParam, where: /triggers/0/layer}

@@ -1,0 +1,25 @@
+# ISOBUS data dictionary entries (ISO 11783-11) that the `isoxml` sink writes in prescriptions.
+# Each entry was checked against the ISOBUS data dictionary at https://www.isobus.net/isobus/dDEntity
+# (2026-10-03). `units` is the DDI unit in UCUM; a value on the wire is the value in `units`
+# divided by `resolution`, as a 32-bit integer.
+#
+# The `isoxml` sink picks the first entry whose units measure the same quantity as the layer's,
+# or the one its `ddi` option names.
+version: 0.1.0
+
+ddi:
+  - ddi: 6
+    name: Setpoint Mass Per Area Application Rate
+    units: mg/m2
+    resolution: 1
+    source: https://www.isobus.net/isobus/dDEntity/21
+  - ddi: 1
+    name: Setpoint Volume Per Area Application Rate as [mm³/m²]
+    units: mm3/m2
+    resolution: 0.01
+    source: https://www.isobus.net/isobus/dDEntity/14
+  - ddi: 11
+    name: Setpoint Count Per Area Application Rate
+    units: /m2
+    resolution: 0.001
+    source: https://www.isobus.net/isobus/dDEntity/24
