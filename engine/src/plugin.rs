@@ -96,6 +96,36 @@ pub trait Operator: Send + Sync {
         None
     }
 
+    /// Whether this source (no inputs) holds data at times of its own: scenes, daily readings.
+    /// Such a source is read with [`Operator::times`] and [`Operator::compute_at`], one time at a
+    /// time, so a run that already has the earlier times (in the cache) reads only the new ones.
+    fn timed(&self) -> bool {
+        false
+    }
+
+    /// For a [`timed`](Operator::timed) source: the times it holds for `params`, seconds since
+    /// the epoch, ascending. Called on every run, so it should be cheap (a listing, not a read).
+    fn times(&self, _params: &Params) -> Result<Vec<i64>, PluginError> {
+        Err(PluginError::new(
+            "this op has no time axis of its own",
+            "implement `times` and `compute_at`, and return true from `timed`",
+        ))
+    }
+
+    /// For a [`timed`](Operator::timed) source: its values over `window` at `time` (one of
+    /// [`Operator::times`]), as [`Operator::compute`] returns them.
+    fn compute_at(
+        &self,
+        _params: &Params,
+        _window: Window,
+        _time: i64,
+    ) -> Result<Vec<f64>, PluginError> {
+        Err(PluginError::new(
+            "this op has no time axis of its own",
+            "implement `times` and `compute_at`, and return true from `timed`",
+        ))
+    }
+
     /// For an op whose spec has kind `temporal`: the output over every time at once. Each input
     /// holds one `window.width * window.height` raster per time, one after the other, and so
     /// must the result; `times` are seconds since the epoch, ascending, the same for every
@@ -179,6 +209,12 @@ impl Registry {
                     manifest.inputs
                 ),
                 "declare `inputs` as (min, max) with min <= max",
+            );
+        }
+        if op.timed() && manifest.inputs != (0, 0) {
+            return reject(
+                format!("`{id}` has times of its own but reads inputs"),
+                "only a source (`inputs: (0, 0)`) can have `times`; an op over time is `temporal`",
             );
         }
         if self.ops.contains_key(&id) {

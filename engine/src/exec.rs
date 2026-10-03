@@ -143,6 +143,38 @@ pub struct Options {
     /// output of `execute` (so each step of a series), and each time aggregate, resample and
     /// temporal plugin of `execute_series`.
     pub cache: Option<Arc<dyn Cache>>,
+    /// Filled with what the run computed and what it read from the cache, by node.
+    pub report: Option<Arc<Report>>,
+}
+
+/// How many results of one node a run computed, and how many it read from the cache instead.
+/// A result is an output of one `execute` call (one step of a series), one time of a timed
+/// source, or the whole series of a time op.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct Counts {
+    pub computed: usize,
+    pub cached: usize,
+}
+
+/// What a run did, by node id.
+#[derive(Debug, Default)]
+pub struct Report(std::sync::Mutex<std::collections::BTreeMap<String, Counts>>);
+
+impl Report {
+    pub fn counts(&self) -> std::collections::BTreeMap<String, Counts> {
+        self.0.lock().map(|m| m.clone()).unwrap_or_default()
+    }
+
+    fn add(&self, id: &str, cached: bool) {
+        if let Ok(mut m) = self.0.lock() {
+            let c = m.entry(id.to_string()).or_default();
+            if cached {
+                c.cached += 1;
+            } else {
+                c.computed += 1;
+            }
+        }
+    }
 }
 
 impl fmt::Debug for Options {
@@ -152,6 +184,7 @@ impl fmt::Debug for Options {
             .field("force_halo", &self.force_halo)
             .field("plugins", &self.plugins)
             .field("cache", &self.cache.is_some())
+            .field("report", &self.report.is_some())
             .finish()
     }
 }
@@ -163,6 +196,7 @@ impl Default for Options {
             force_halo: None,
             plugins: Arc::new(Registry::new()),
             cache: None,
+            report: None,
         }
     }
 }
@@ -170,6 +204,12 @@ impl Default for Options {
 impl Options {
     fn cache(&self) -> Option<&dyn Cache> {
         self.cache.as_deref().filter(|_| self.force_halo.is_none())
+    }
+
+    fn note(&self, id: &str, cached: bool) {
+        if let Some(r) = &self.report {
+            r.add(id, cached);
+        }
     }
 }
 
@@ -265,6 +305,13 @@ pub fn execute(
     let specs = Session::builtin()
         .with_plugins(options.plugins.clone())
         .add_graph(graph)?;
+    if let Some(n) = graph.nodes.iter().find(|n| is_timed(n, &options.plugins)) {
+        return Err(error(
+            Code::BadInput,
+            format!("`{}` reads data at times of its own", n.id),
+            "run the graph with `execute_series`",
+        ));
+    }
     if let Some(n) = graph
         .nodes
         .iter()
@@ -426,6 +473,7 @@ pub fn execute(
                 let Some(Entry { rasters, .. }) = found.filter(|e| e.rasters.len() == parts) else {
                     return true;
                 };
+                options.note(&node.id, true);
                 let mut rasters = rasters.into_iter();
                 out.insert(node.id.clone(), rasters.next().expect("checked"));
                 if let Some(zones) = rasters.next() {
@@ -528,6 +576,9 @@ pub fn execute(
             Raster::new(labels.len(), 1, labels)?,
         );
         out.insert(node.id.clone(), Raster::new(values.len(), 1, values)?);
+    }
+    for &i in &outputs {
+        options.note(&graph.nodes[i].id, false);
     }
     if let Some(cache) = options.cache() {
         for &i in &outputs {
@@ -647,6 +698,11 @@ fn node_shapes(
         .collect()
 }
 
+/// A plugin source with times of its own ([`crate::plugin::Operator::timed`]).
+fn is_timed(node: &Node, plugins: &Registry) -> bool {
+    node.inputs.is_empty() && plugins.get(&node.op).is_some_and(|op| op.timed())
+}
+
 /// Time aggregates and resamples, and plugin ops of kind `temporal`: the nodes that read one time
 /// axis and write another (or carry state along it).
 fn is_temporal(node: &Node, specs: &HashMap<String, Spec>, plugins: &Registry) -> bool {
@@ -727,10 +783,20 @@ pub fn execute_series(
         want.iter().map(|s| s.to_string()).collect()
     };
 
-    // Each time aggregate in dependency order becomes an input holding its result.
+    // Each timed source becomes an input holding its series, read one time at a time.
     let mut g = graph.clone();
     let mut series = inputs.clone();
     let plugins = options.plugins.clone();
+    for i in 0..g.nodes.len() {
+        if is_timed(&g.nodes[i], &plugins) {
+            let node = g.nodes[i].clone();
+            let read = timed_source(&node, &specs[&node.id], &options)?;
+            series.insert(node.id.clone(), read);
+            g.nodes[i] = as_input(&node, &specs[&node.id]);
+        }
+    }
+
+    // Each time aggregate in dependency order becomes an input holding its result.
     while let Some(i) = (0..g.nodes.len()).find(|&i| {
         is_temporal(&g.nodes[i], &specs, &plugins) && !has_temporal_above(&g, i, &specs, &plugins)
     }) {
@@ -768,10 +834,12 @@ pub fn execute_series(
             series_key(&node, &specs, &plugins, &data)
         });
         if let Some(found) = k.and_then(|k| cached_series(options.cache()?, &k)) {
+            options.note(&node.id, true);
             series.insert(node.id.clone(), found);
             g.nodes[i] = as_input(&node, spec);
             continue;
         }
+        options.note(&node.id, false);
         let to = node
             .params
             .get("to")
@@ -908,8 +976,10 @@ fn temporal_plugin(
         series_key(node, specs, &options.plugins, &data)
     });
     if let Some(found) = k.and_then(|k| cached_series(options.cache()?, &k)) {
+        options.note(&node.id, true);
         return Ok(found);
     }
+    options.note(&node.id, false);
     let slices: Vec<&[f64]> = flat.iter().map(Vec::as_slice).collect();
     let window = Window {
         x: 0,
@@ -948,6 +1018,102 @@ fn temporal_plugin(
         cache.put(&k, &entry_of(&result));
     }
     Ok(result)
+}
+
+/// Reads a timed source over its whole grid at each of its times. Each time is cached on its own
+/// (by op, params, fingerprint and time), so a new scene is the only one read.
+fn timed_source(node: &Node, spec: &Spec, options: &Options) -> Result<Series, Error> {
+    let op = options.plugins.get(&node.op).expect("checked by is_timed");
+    let failed = |e: crate::plugin::PluginError| {
+        error(
+            Code::PluginFailed,
+            format!("`{}` (node `{}`) failed: {}", node.op, node.id, e.detail),
+            e.fix,
+        )
+    };
+    let (width, height) = if let Some(points) = &spec.points {
+        (points.len(), 1)
+    } else {
+        let grid = spec
+            .bbox
+            .as_ref()
+            .zip(spec.resolution.as_deref())
+            .and_then(|(b, r)| Grid::new(b, r).ok());
+        let Some(grid) = grid else {
+            return Err(error(
+                Code::BadInput,
+                format!("`{}` has times of its own but no grid", node.id),
+                format!(
+                    "return `bbox` and `resolution` (or `points`) from the spec of `{}`",
+                    node.op
+                ),
+            ));
+        };
+        (grid.width, grid.height)
+    };
+    let mut times = op.times(&node.params).map_err(failed)?;
+    times.sort_unstable();
+    times.dedup();
+    if times.is_empty() {
+        return Err(error(
+            Code::BadInput,
+            format!("`{}` holds no times for these params", node.id),
+            format!(
+                "widen the params of `{}` (dates, area, cloud limit)",
+                node.id
+            ),
+        ));
+    }
+    let fingerprint = op.fingerprint();
+    let window = Window {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    let mut steps = Vec::with_capacity(times.len());
+    for &t in &times {
+        let k = options.cache().and(fingerprint.as_ref()).map(|fp| {
+            let fp = format!("{fp}\n{t}");
+            key::of_op(&node.op, &node.params, &fp, &[])
+        });
+        let found = k.and_then(|k| options.cache()?.get(&k)).and_then(|e| {
+            let mut rasters = e.rasters;
+            (rasters.len() == 1 && (rasters[0].width, rasters[0].height) == (width, height))
+                .then(|| rasters.remove(0))
+        });
+        if let Some(raster) = found {
+            options.note(&node.id, true);
+            steps.push(raster);
+            continue;
+        }
+        options.note(&node.id, false);
+        let values = op.compute_at(&node.params, window, t).map_err(failed)?;
+        if values.len() != width * height {
+            return Err(error(
+                Code::PluginFailed,
+                format!(
+                    "`{}` returned {} values at {} for a {width}x{height} grid",
+                    node.op,
+                    values.len(),
+                    crate::time::format_time(t)
+                ),
+                "return one value per pixel of the window, row by row",
+            ));
+        }
+        let raster = Raster::new(width, height, values)?;
+        if let Some((cache, k)) = options.cache().zip(k) {
+            cache.put(
+                &k,
+                &Entry {
+                    times: vec![],
+                    rasters: vec![raster.clone()],
+                },
+            );
+        }
+        steps.push(raster);
+    }
+    Series::new(times, steps)
 }
 
 /// The key of what a time op makes of its input series (by content), or `None` for a plugin

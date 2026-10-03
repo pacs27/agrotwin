@@ -120,6 +120,57 @@ struct PyOperator {
     compute_series: Option<Py<PyAny>>,
     /// What the author says identifies the code; with none, results are not cached.
     version: Option<String>,
+    /// For a source with times of its own: `times(params)`, the ISO 8601 times it holds.
+    times: Option<Py<PyAny>>,
+}
+
+impl PyOperator {
+    /// `compute(inputs, params, window)`; `window` also has `time` (ISO 8601) for a timed source.
+    fn call_compute(
+        &self,
+        inputs: &[&[f64]],
+        params: &Params,
+        window: Window,
+        at: Option<i64>,
+    ) -> Result<Vec<f64>, PluginError> {
+        Python::attach(|py| {
+            let op = &self.manifest.op;
+            let failed = |e: PyErr| {
+                let (detail, fix, _) = describe(py, &e, op);
+                PluginError::new(detail, fix)
+            };
+            let rows = PyList::new(py, inputs.iter().map(|i| i.to_vec())).map_err(failed)?;
+            let params = from_json(py, &Value::Object(params.clone())).map_err(failed)?;
+            let win = PyDict::new(py);
+            for (key, v) in [
+                ("x", window.x),
+                ("y", window.y),
+                ("width", window.width),
+                ("height", window.height),
+            ] {
+                win.set_item(key, v).map_err(failed)?;
+            }
+            if let Some(t) = at {
+                win.set_item("time", time::format_time(t)).map_err(failed)?;
+            }
+            let Some(compute) = &self.compute else {
+                return Err(PluginError::new(
+                    format!("`{op}` has no `compute`"),
+                    "register it with `compute=...`, or run it over a time series",
+                ));
+            };
+            let out = compute
+                .bind(py)
+                .call1((rows, params, win))
+                .map_err(failed)?;
+            out.extract::<Vec<f64>>().map_err(|e| {
+                PluginError::new(
+                    format!("`{op}` compute must return a list of floats: {e}"),
+                    "return `list[float]` with one value per pixel (NaN for nodata)",
+                )
+            })
+        })
+    }
 }
 
 impl Operator for PyOperator {
@@ -129,6 +180,52 @@ impl Operator for PyOperator {
 
     fn fingerprint(&self) -> Option<String> {
         self.version.as_ref().map(|v| format!("python:{v}"))
+    }
+
+    fn timed(&self) -> bool {
+        self.times.is_some()
+    }
+
+    fn times(&self, params: &Params) -> Result<Vec<i64>, PluginError> {
+        let Some(times) = &self.times else {
+            return Err(PluginError::new(
+                "no `times`",
+                "register the op with `times=...`",
+            ));
+        };
+        Python::attach(|py| {
+            let op = &self.manifest.op;
+            let failed = |e: PyErr| {
+                let (detail, fix, _) = describe(py, &e, op);
+                PluginError::new(detail, fix)
+            };
+            let params = from_json(py, &Value::Object(params.clone())).map_err(failed)?;
+            let listed: Vec<String> = times
+                .bind(py)
+                .call1((params,))
+                .and_then(|out| out.extract())
+                .map_err(failed)?;
+            listed
+                .iter()
+                .map(|t| {
+                    time::parse_time(t).ok_or_else(|| {
+                        PluginError::new(
+                            format!("`{op}` times: `{t}` is not an ISO 8601 date or time"),
+                            "return times such as `2026-07-01` or `2026-07-01T10:30:00Z`",
+                        )
+                    })
+                })
+                .collect()
+        })
+    }
+
+    fn compute_at(
+        &self,
+        params: &Params,
+        window: Window,
+        at: i64,
+    ) -> Result<Vec<f64>, PluginError> {
+        self.call_compute(&[], params, window, Some(at))
     }
 
     fn infer(&self, inputs: &[&Spec], params: &Params) -> Result<Spec, graph::Error> {
@@ -177,40 +274,7 @@ impl Operator for PyOperator {
         params: &Params,
         window: Window,
     ) -> Result<Vec<f64>, PluginError> {
-        Python::attach(|py| {
-            let op = &self.manifest.op;
-            let failed = |e: PyErr| {
-                let (detail, fix, _) = describe(py, &e, op);
-                PluginError::new(detail, fix)
-            };
-            let rows = PyList::new(py, inputs.iter().map(|i| i.to_vec())).map_err(failed)?;
-            let params = from_json(py, &Value::Object(params.clone())).map_err(failed)?;
-            let win = PyDict::new(py);
-            for (key, v) in [
-                ("x", window.x),
-                ("y", window.y),
-                ("width", window.width),
-                ("height", window.height),
-            ] {
-                win.set_item(key, v).map_err(failed)?;
-            }
-            let Some(compute) = &self.compute else {
-                return Err(PluginError::new(
-                    format!("`{op}` has no `compute`"),
-                    "register it with `compute=...`, or run it over a time series",
-                ));
-            };
-            let out = compute
-                .bind(py)
-                .call1((rows, params, win))
-                .map_err(failed)?;
-            out.extract::<Vec<f64>>().map_err(|e| {
-                PluginError::new(
-                    format!("`{op}` compute must return a list of floats: {e}"),
-                    "return `list[float]` with one value per pixel (NaN for nodata)",
-                )
-            })
-        })
+        self.call_compute(inputs, params, window, None)
     }
 
     fn compute_series(
@@ -378,9 +442,14 @@ impl Plugins {
     ///
     /// `version` says what identifies the code (`"1"`, a git commit): results of an op with a
     /// version are cached, and changing it recomputes them. Without one they never are.
+    ///
+    /// A source (`inputs=(0, 0)`) with data at times of its own (scenes, daily readings) passes
+    /// `times(params)`, returning the ISO 8601 times it holds (a cheap listing); `compute` is
+    /// then called once per time over the whole grid, with `window["time"]` set. With a
+    /// `version`, each time is cached on its own, so a run reads only the times it has not seen.
     #[pyo3(signature = (
         op, infer, compute=None, inputs=(1, 1), params=Vec::new(), requires=Vec::new(),
-        compute_series=None, version=None,
+        compute_series=None, version=None, times=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn register(
@@ -393,6 +462,7 @@ impl Plugins {
         requires: Vec<String>,
         compute_series: Option<Py<PyAny>>,
         version: Option<String>,
+        times: Option<Py<PyAny>>,
     ) -> PyResult<()> {
         let manifest = Manifest {
             op,
@@ -406,6 +476,7 @@ impl Plugins {
             compute,
             compute_series,
             version,
+            times,
         };
         self.registry
             .register(Arc::new(operator))
@@ -566,9 +637,11 @@ fn series_in(py: Python<'_>, id: &str, input: RasterIn) -> PyResult<exec::Series
 /// Executes a graph over rasters: `inputs` maps a node id to `(width, height, values)` (NaN is
 /// nodata), or `(width, height, values, times)` for a series. The result maps each requested
 /// node (default: every one) to the same shape. With a `cache`, results it holds are not
-/// computed again, and new ones are added to it.
+/// computed again, and new ones are added to it. With `report=True` the result is
+/// `(outputs, report)`, where `report` maps each node to `{"computed": n, "cached": n}`.
 #[pyfunction]
-#[pyo3(signature = (graph, inputs, want=None, plugins=None, tile=256, cache=None))]
+#[pyo3(signature = (graph, inputs, want=None, plugins=None, tile=256, cache=None, report=false))]
+#[allow(clippy::too_many_arguments)]
 fn run<'py>(
     py: Python<'py>,
     graph: &Bound<'py, PyAny>,
@@ -577,7 +650,8 @@ fn run<'py>(
     plugins: Option<&Bound<'py, Plugins>>,
     tile: usize,
     cache: Option<&Bound<'py, PyCache>>,
-) -> PyResult<Bound<'py, PyDict>> {
+    report: bool,
+) -> PyResult<Bound<'py, PyAny>> {
     let graph = graph_of(py, graph)?;
     let mut series = HashMap::new();
     for (id, input) in inputs {
@@ -588,8 +662,10 @@ fn run<'py>(
         tile,
         plugins: registry_of(plugins),
         cache: cache.map(|c| c.borrow().inner.clone() as Arc<dyn cache::Cache>),
+        report: report.then(|| Arc::new(exec::Report::default())),
         ..exec::Options::default()
     };
+    let counts = options.report.clone();
     let want = want.unwrap_or_default();
     let want: Vec<&str> = want.iter().map(String::as_str).collect();
     let out =
@@ -609,7 +685,13 @@ fn run<'py>(
             result.set_item(id, (first.width, first.height, data, times))?;
         }
     }
-    Ok(result)
+    match counts {
+        Some(r) => {
+            let counts = from_json(py, &serde_json::to_value(r.counts()).unwrap_or(Value::Null))?;
+            Ok((result, counts).into_pyobject(py)?.into_any())
+        }
+        None => Ok(result.into_any()),
+    }
 }
 
 /// Checks that a document is a Twin IR graph: the schema and its structure (unique ids, known

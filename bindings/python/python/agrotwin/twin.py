@@ -47,6 +47,8 @@ class Twin:
         )
         self._nodes: dict[str, dict] = {}
         self._count = 0
+        # What the last run did, by node: `{"computed": n, "cached": n}`.
+        self.last_run: dict[str, dict] = {}
 
     # --- building -------------------------------------------------------------------------
 
@@ -291,11 +293,18 @@ class Twin:
         return _native.plan(self.graph(*layers), self.plugins)
 
     def run(self, *layers: Layer, inputs=None, tile: int = 256) -> dict:
-        """Runs the graph of `layers`; `inputs` maps each `tw.input` name to its raster."""
+        """Runs the graph of `layers`; `inputs` maps each `tw.input` name to its raster.
+
+        Afterwards `self.last_run` says, by node, how many results were computed and how many
+        came from the cache (`{"etc": {"computed": 1, "cached": 29}}`).
+        """
         graph = self.graph(*layers)
         bound = {k: _raster(v) for k, v in (inputs or {}).items()}
         want = [layer.id for layer in layers] or None
-        return _native.run(graph, bound, want, self.plugins, tile, self.cache)
+        out, self.last_run = _native.run(
+            graph, bound, want, self.plugins, tile, self.cache, report=True
+        )
+        return out
 
 
 def _card_text(card) -> str:
