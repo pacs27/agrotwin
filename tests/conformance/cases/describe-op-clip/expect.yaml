@@ -1,0 +1,25 @@
+# An op as `describe` gives it: ports, kinds and params with the JSON Schema of their canonical form.
+describe:
+  op: core/clip@1
+entry:
+  inputs:
+    max: 1
+    min: 1
+    names:
+    - layer
+  kinds:
+  - pointwise
+  op: core/clip@1
+  origin: builtin
+  params:
+  - name: min
+    required: false
+    schema:
+      type: number
+    summary: Lowest value.
+  - name: max
+    required: false
+    schema:
+      type: number
+    summary: Highest value.
+  summary: The layer limited to `min` and/or `max`, in its units.

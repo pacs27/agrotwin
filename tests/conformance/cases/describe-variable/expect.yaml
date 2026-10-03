@@ -1,0 +1,17 @@
+# A catalog variable as `describe` gives it.
+describe:
+  variable: ndvi
+entry:
+  alias: ndvi
+  cell_methods:
+    area: mean
+    time: point
+  dims: []
+  id: cf:normalized_difference_vegetation_index
+  units: '1'
+  upsample:
+    space: bilinear
+    time: linear
+  values:
+  - -1.0
+  - 1.0

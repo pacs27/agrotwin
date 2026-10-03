@@ -88,6 +88,16 @@ period, so irregular steps leave no gaps, and skips nodata per pixel. Inputs tha
 spans meet on the span they share; inside it they must have the same steps.
 Times in expectations use the one canonical form, `2026-03-02T06:00:00Z`; times in inputs may be any ISO 8601 spelling. An `add` expectation may also list `normalized: {node: {param: canonical}}`, the params the engine rewrote (a frequency written `12min` reads back as `PT12M`).
 
+### What the engine can build (`describe`)
+
+`describe` cases (engine only, no graph) pick one entry of the document the engine's `twin-describe` prints and a binding's `describe()` returns (format `agrotwin/describe/1`): `describe: {op: <id>}` or `describe: {variable: <alias>}`, compared whole with `entry`. An op lists its ports, the kinds its result can have and its params, each with the JSON Schema of its canonical form, a `default` and the `spellings` the engine also reads (`{from: "3", to: 3}`).
+
+```
+cases/describe-op-clip/
+  expect.yaml    # describe: {op: core/clip@1}
+                 # entry: {op: core/clip@1, inputs: {min: 1, max: 1, names: [layer]}, ...}
+```
+
 ### Models and references
 
 `models/` holds model card cases (see its README). `refs/cases.yaml` lists `hf://` model

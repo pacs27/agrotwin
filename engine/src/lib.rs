@@ -4,6 +4,7 @@ pub mod adapter;
 pub mod cache;
 pub mod catalog;
 pub mod connector;
+pub mod describe;
 pub mod exec;
 pub mod expr;
 pub mod graph;

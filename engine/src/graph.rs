@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::catalog::Catalog;
+use crate::describe;
 use crate::expr::Expr;
 use crate::grid::{self, Bbox, Grid, Method};
 use crate::ir::{Graph, Node};
@@ -159,38 +160,25 @@ fn unit_error(at: &str, e: units::UnitError) -> Error {
     }
 }
 
-/// (op id, number of inputs). The manifest of the ops this build infers.
-/// Number of inputs an op takes: exactly `n`, or at least one (`core/expr@1`).
+/// Number of inputs an op takes: exactly `n`, at least `n`, or a range (`describe::Inputs`).
 #[derive(Clone, Copy)]
 enum Arity {
     Exactly(usize),
-    AtLeastOne,
+    AtLeast(usize),
     OneOrTwo,
-    /// A plugin's declared `(min, max)` inputs.
     Range(usize, usize),
 }
 
-const OPS: &[(&str, Arity)] = &[
-    ("core/const@1", Arity::Exactly(0)),
-    ("core/input@1", Arity::Exactly(0)),
-    ("core/focal_mean@1", Arity::Exactly(1)),
-    ("core/add@1", Arity::Exactly(2)),
-    ("core/mul@1", Arity::Exactly(2)),
-    ("core/convert@1", Arity::Exactly(1)),
-    ("core/expr@1", Arity::AtLeastOne),
-    ("core/where@1", Arity::Exactly(3)),
-    ("core/clip@1", Arity::Exactly(1)),
-    ("core/aggregate@1", Arity::OneOrTwo),
-    ("core/resample@1", Arity::Exactly(1)),
-    ("core/resample@2", Arity::Exactly(1)),
-    ("core/regrid@1", Arity::OneOrTwo),
-    ("core/on@1", Arity::OneOrTwo),
-    ("core/on@2", Arity::OneOrTwo),
-    ("core/reproject@1", Arity::OneOrTwo),
-    ("core/sample@1", Arity::Exactly(2)),
-    ("core/clean@1", Arity::Exactly(1)),
-    ("core/management_zones@1", Arity::AtLeastOne),
-];
+impl Arity {
+    fn of(min: usize, max: Option<usize>) -> Self {
+        match (min, max) {
+            (lo, Some(hi)) if lo == hi => Arity::Exactly(lo),
+            (1, Some(2)) => Arity::OneOrTwo,
+            (lo, Some(hi)) => Arity::Range(lo, hi),
+            (lo, None) => Arity::AtLeast(lo),
+        }
+    }
+}
 
 /// An open graph being built node by node.
 #[derive(Debug, Clone)]
@@ -239,16 +227,16 @@ impl Session {
             ));
         }
         let plugin = self.plugins.get(&node.op).cloned();
-        let arity = match (OPS.iter().find(|(op, _)| *op == node.op), &plugin) {
-            (Some(&(_, arity)), _) => arity,
+        let arity = match (describe::builtin(&node.op), &plugin) {
+            (Some(op), _) => Arity::of(op.inputs.min, op.inputs.max),
             (None, Some(p)) => {
                 let (lo, hi) = p.manifest().inputs;
                 Arity::Range(lo, hi)
             }
             (None, None) => {
-                let known: Vec<&str> = OPS
+                let known: Vec<&str> = describe::builtin_ops()
                     .iter()
-                    .map(|(op, _)| *op)
+                    .map(|o| o.op.as_str())
                     .chain(self.plugins.ids())
                     .collect();
                 return Err(error(
@@ -261,7 +249,7 @@ impl Session {
         };
         let (ok, wanted) = match arity {
             Arity::Exactly(n) => (node.inputs.len() == n, format!("exactly {n}")),
-            Arity::AtLeastOne => (!node.inputs.is_empty(), "at least 1".to_string()),
+            Arity::AtLeast(n) => (node.inputs.len() >= n, format!("at least {n}")),
             Arity::OneOrTwo => ((1..=2).contains(&node.inputs.len()), "1 or 2".to_string()),
             Arity::Range(lo, hi) => (
                 (lo..=hi).contains(&node.inputs.len()),
@@ -300,7 +288,7 @@ impl Session {
             _ if plugin.is_some() => {
                 let op = plugin.as_ref().expect("checked");
                 let allowed: Vec<&str> = op.manifest().params.iter().map(String::as_str).collect();
-                check_params(node, &allowed)?;
+                check_names(node, &allowed)?;
                 let spec = op.infer(&inputs, &node.params)?;
                 Registry::check_spec(&node.op, spec)?
             }
@@ -357,28 +345,7 @@ impl Session {
     /// the input can be `points`.
     fn infer_source(&self, node: &Node) -> Result<Spec, Error> {
         let is_const = node.op == "core/const@1";
-        let allowed: &[&str] = if is_const {
-            &[
-                "value",
-                "units",
-                "variable",
-                "freq",
-                "crs",
-                "resolution",
-                "bbox",
-            ]
-        } else {
-            &[
-                "units",
-                "variable",
-                "freq",
-                "crs",
-                "resolution",
-                "bbox",
-                "points",
-            ]
-        };
-        check_params(node, allowed)?;
+        check_params(node)?;
         if is_const && !node.params.get("value").is_some_and(Value::is_number) {
             return Err(error(
                 Code::InvalidParam,
@@ -932,7 +899,7 @@ fn terms_of(spec: &Spec, j: usize) -> Result<Terms, Error> {
 }
 
 fn infer_expr(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
-    check_params(node, &["expr"])?;
+    check_params(node)?;
     let Some(text) = optional_str(node, "expr")? else {
         return Err(error(
             Code::InvalidParam,
@@ -971,7 +938,7 @@ fn infer_expr(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
 }
 
 fn infer_where(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
-    check_params(node, &[])?;
+    check_params(node)?;
     let (cond, a, b) = (
         terms_of(inputs[0], 0)?,
         terms_of(inputs[1], 1)?,
@@ -1017,7 +984,7 @@ fn infer_where(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
 }
 
 fn infer_clip(node: &Node, input: &Spec) -> Result<Spec, Error> {
-    check_params(node, &["min", "max"])?;
+    check_params(node)?;
     let bound = |key: &str| -> Result<Option<f64>, Error> {
         match node.params.get(key) {
             None => Ok(None),
@@ -1091,7 +1058,7 @@ impl Session {
     /// value per zone; with `dim: time` the only input is `values` and the result is one layer per
     /// period of `to`.
     fn infer_aggregate(&self, node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
-        check_params(node, &["dim", "to", "stat"])?;
+        check_params(node)?;
         let dim = match optional_str(node, "dim")? {
             Some(d @ ("space" | "time")) => d,
             Some(d) => {
@@ -1232,7 +1199,7 @@ impl Session {
     /// the same; they differ in which steps they fill (`exec::resample_time`,
     /// `exec::resample_between`).
     fn infer_resample(&self, node: &Node, input: &Spec) -> Result<Spec, Error> {
-        check_params(node, &["to", "method"])?;
+        check_params(node)?;
         if input.kind == Kind::Reduce {
             return Err(error(
                 Code::InvalidParam,
@@ -1287,7 +1254,7 @@ impl Session {
     /// changed. `method` defaults from the catalog: `upsample.space` towards smaller pixels,
     /// `cell_methods.area` towards larger ones.
     fn infer_regrid(&self, node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
-        check_params(node, &["resolution", "bbox", "method"])?;
+        check_params(node)?;
         let src = inputs[0];
         if src.kind == Kind::Reduce {
             return Err(error(
@@ -1435,7 +1402,7 @@ impl Session {
         if inputs[0].kind == Kind::Reduce && node.op == "core/on@2" {
             return infer_on_zones(node, inputs);
         }
-        check_params(node, &["resolution", "bbox", "method", "power"])?;
+        check_params(node)?;
         let src = inputs[0];
         let (Some(_), Some(crs)) = (&src.points, &src.crs) else {
             return Err(error(
@@ -1519,7 +1486,7 @@ impl Session {
     /// the second input's points and CRS; points in another CRS than the grid are moved to it
     /// with PROJ when the graph runs. See [`sample_method`] for how a point reads the grid.
     fn infer_sample(&self, node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
-        check_params(node, &["method"])?;
+        check_params(node)?;
         let (src, at) = (inputs[0], inputs[1]);
         if src.kind == Kind::Reduce {
             return Err(error(
@@ -1609,7 +1576,7 @@ impl Session {
     /// known before anything is read, without asking PROJ). Pixels are filled by GDAL's warper
     /// with the methods and catalog defaults of `core/regrid@1`.
     fn infer_reproject(&self, node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
-        check_params(node, &["crs", "resolution", "bbox", "method"])?;
+        check_params(node)?;
         let src = inputs[0];
         if src.kind == Kind::Reduce {
             return Err(error(
@@ -1856,7 +1823,7 @@ pub(crate) fn cleaning(node: &Node, src: &Spec) -> Result<points::Cleaning, Erro
 /// `core/clean@1`: a yield monitor's points with the headland and the outliers set to nodata
 /// (see [`points::clean`]). The points stay where they are.
 fn infer_clean(node: &Node, src: &Spec) -> Result<Spec, Error> {
-    check_params(node, &["outliers", "headland"])?;
+    check_params(node)?;
     if src.points.is_none() || src.crs.is_none() {
         return Err(error(
             Code::InvalidParam,
@@ -1896,7 +1863,7 @@ pub(crate) fn zone_count(node: &Node) -> Result<usize, Error> {
 
 /// `core/management_zones@1`: labels 1 to `n` on the grid its inputs share (see `zones.rs`).
 fn infer_zones(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
-    check_params(node, &["n"])?;
+    check_params(node)?;
     zone_count(node)?;
     for (j, spec) in inputs.iter().enumerate() {
         if spec.kind == Kind::Reduce {
@@ -1997,7 +1964,7 @@ fn temporal_target(node: &Node, values: &Spec) -> Result<String, Error> {
 }
 
 fn infer_focal_mean(node: &Node, input: &Spec) -> Result<Spec, Error> {
-    check_params(node, &["radius"])?;
+    check_params(node)?;
     needs_grid(input, "/inputs/0", "a neighborhood mean")?;
     if focal_radius(node).is_none() {
         return Err(error(
@@ -2039,8 +2006,14 @@ fn visit(
     order.push(i);
 }
 
-/// Rejects params outside `allowed`, so a typo does not pass silently.
-fn check_params(node: &Node, allowed: &[&str]) -> Result<(), Error> {
+/// Rejects params the op does not list in [`describe`], so a typo does not pass silently.
+fn check_params(node: &Node) -> Result<(), Error> {
+    let op = describe::builtin(&node.op).expect("a built-in op");
+    check_names(node, &op.param_names())
+}
+
+/// Rejects params outside `allowed`.
+fn check_names(node: &Node, allowed: &[&str]) -> Result<(), Error> {
     match node.params.keys().find(|k| !allowed.contains(&k.as_str())) {
         Some(key) => Err(error(
             Code::InvalidParam,
@@ -2085,7 +2058,7 @@ fn parse_input(spec: &Spec, j: usize) -> Result<Unit, Error> {
 }
 
 fn infer_add(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
-    check_params(node, &[])?;
+    check_params(node)?;
     let (a, b) = (parse_input(inputs[0], 0)?, parse_input(inputs[1], 1)?);
     if !a.compatible(&b) {
         return Err(error(
@@ -2124,7 +2097,7 @@ fn infer_add(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
 }
 
 fn infer_mul(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
-    check_params(node, &[])?;
+    check_params(node)?;
     let (a, b) = (&inputs[0].units, &inputs[1].units);
     // UCUM is read left to right, so `a.b` is a times b even when `b` is `m/s`.
     let units = match (a.as_str(), b.as_str()) {
@@ -2142,7 +2115,7 @@ fn infer_mul(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
 }
 
 fn infer_convert(node: &Node, input: &Spec) -> Result<Spec, Error> {
-    check_params(node, &["to"])?;
+    check_params(node)?;
     let Some(to) = optional_str(node, "to")? else {
         return Err(error(
             Code::InvalidParam,

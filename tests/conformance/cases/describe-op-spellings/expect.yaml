@@ -1,0 +1,28 @@
+# A param documents the other spellings the engine reads and what it writes for each.
+describe:
+  op: core/management_zones@1
+entry:
+  inputs:
+    max: null
+    min: 1
+    names:
+    - layer
+  kinds:
+  - global
+  op: core/management_zones@1
+  origin: builtin
+  params:
+  - default: 3
+    name: n
+    required: false
+    schema:
+      maximum: 20
+      minimum: 2
+      type: integer
+    spellings:
+    - from: '3'
+      to: 3
+    - from: 3.0
+      to: 3
+    summary: The number of zones.
+  summary: Pixels grouped into `n` zones by k-means over the inputs; zone 1 is where they are lowest.

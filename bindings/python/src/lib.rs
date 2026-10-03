@@ -80,7 +80,7 @@ fn exec_error(py: Python<'_>, e: &exec::Error) -> PyErr {
 
 /// What a plugin exception says: `PluginFailure(detail, fix, where)` is used as written; any other
 /// exception becomes `Type: message` with a fix that points at the plugin.
-fn describe(py: Python<'_>, err: &PyErr, op: &str) -> (String, String, Option<String>) {
+fn failure_of(py: Python<'_>, err: &PyErr, op: &str) -> (String, String, Option<String>) {
     let value = err.value(py);
     let args: Vec<String> = value
         .getattr("args")
@@ -138,7 +138,7 @@ impl PyOperator {
         Python::attach(|py| {
             let op = &self.manifest.op;
             let failed = |e: PyErr| {
-                let (detail, fix, _) = describe(py, &e, op);
+                let (detail, fix, _) = failure_of(py, &e, op);
                 PluginError::new(detail, fix)
             };
             let rows = PyList::new(py, inputs.iter().map(|i| i.to_vec())).map_err(failed)?;
@@ -198,7 +198,7 @@ impl Operator for PyOperator {
         Python::attach(|py| {
             let op = &self.manifest.op;
             let failed = |e: PyErr| {
-                let (detail, fix, _) = describe(py, &e, op);
+                let (detail, fix, _) = failure_of(py, &e, op);
                 PluginError::new(detail, fix)
             };
             let params = from_json(py, &Value::Object(params.clone())).map_err(failed)?;
@@ -246,7 +246,7 @@ impl Operator for PyOperator {
             let spec = match result {
                 Ok(spec) => spec,
                 Err(e) => {
-                    let (detail, fix, at) = describe(py, &e, &self.manifest.op);
+                    let (detail, fix, at) = failure_of(py, &e, &self.manifest.op);
                     return Err(fail(detail, fix, at));
                 }
             };
@@ -289,7 +289,7 @@ impl Operator for PyOperator {
         Python::attach(|py| {
             let op = &self.manifest.op;
             let failed = |e: PyErr| {
-                let (detail, fix, _) = describe(py, &e, op);
+                let (detail, fix, _) = failure_of(py, &e, op);
                 PluginError::new(detail, fix)
             };
             let Some(compute) = &self.compute_series else {
@@ -362,7 +362,7 @@ impl adapter::Runtime for PyRuntime {
     ) -> Result<(Vec<i64>, Vec<f32>), PluginError> {
         Python::attach(|py| {
             let failed = |e: PyErr| {
-                let (detail, fix, _) = describe(py, &e, "predict");
+                let (detail, fix, _) = failure_of(py, &e, "predict");
                 PluginError::new(detail, fix)
             };
             let np = py.import("numpy").map_err(|_| {
@@ -889,6 +889,20 @@ fn plan_of(
     })
 }
 
+/// What the engine can build, as one document: every op (built in, and those of `plugins`) with
+/// its ports and params (JSON Schema of the canonical form, and other spellings it reads), the
+/// catalog, the units and the triggers. The web editor and agents read it.
+#[pyfunction]
+#[pyo3(signature = (plugins=None))]
+fn describe<'py>(
+    py: Python<'py>,
+    plugins: Option<&Bound<'py, Plugins>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let doc =
+        agrotwin_engine::describe::describe(&catalog::Catalog::builtin(), &registry_of(plugins));
+    from_json(py, &doc)
+}
+
 /// What the engine would do with a graph, without reading data: steps in execution order, each
 /// with its inferred spec, and a data-free estimate.
 #[pyfunction]
@@ -1042,6 +1056,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(write, m)?)?;
     m.add_function(wrap_pyfunction!(normalized, m)?)?;
     m.add_function(wrap_pyfunction!(plan, m)?)?;
+    m.add_function(wrap_pyfunction!(describe, m)?)?;
     m.add_function(wrap_pyfunction!(explain, m)?)?;
     m.add_class::<Plugins>()?;
     m.add_class::<PyCache>()?;

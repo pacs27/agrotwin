@@ -534,6 +534,82 @@ fn trigger(
     })
 }
 
+/// The options each format takes, and how each is written (for errors and `describe`).
+pub(crate) const OPTIONS: &[(&str, &[(&str, &str)])] = &[
+    ("geojson", &[("property", "text")]),
+    ("cog", &[]),
+    (
+        "isoxml",
+        &[
+            ("product", "text"),
+            ("task", "text"),
+            ("ddi", "a DDI number"),
+        ],
+    ),
+    (
+        "modbus",
+        &[
+            ("register", "an address from 0 to 65535"),
+            ("unit", "a unit identifier from 0 to 255"),
+            ("scale", "a number other than 0"),
+            ("value", "a number"),
+        ],
+    ),
+];
+
+/// Whether `v` is a value of the option `name`.
+fn option_ok(name: &str, v: &Value) -> bool {
+    let whole = |max: u64| v.as_u64().is_some_and(|n| n <= max);
+    let number = v.as_f64().is_some_and(f64::is_finite);
+    match name {
+        "property" | "product" | "task" => v.is_string(),
+        "ddi" | "register" => whole(65535),
+        "unit" => whole(255),
+        "scale" => number && v.as_f64() != Some(0.0),
+        "value" => number,
+        _ => false,
+    }
+}
+
+/// What `describe` says about triggers: when they fire, how a schedule is written (with
+/// spellings the tests read back) and the formats with their options.
+pub(crate) fn describe() -> Value {
+    let spellings: Vec<Value> = SCHEDULE_SPELLINGS
+        .iter()
+        .map(|(from, to)| json!({"from": from, "to": to}))
+        .collect();
+    let formats: Vec<Value> = OPTIONS
+        .iter()
+        .map(|(format, options)| {
+            let options: Vec<Value> = options
+                .iter()
+                .map(|(name, what)| json!({"name": name, "what": what}))
+                .collect();
+            json!({"format": format, "options": options})
+        })
+        .collect();
+    json!({
+        "when": [
+            {"key": "on", "summary": "Fires when a layer starts to hold: some value of its latest step is neither 0 nor nodata."},
+            {"key": "every", "summary": "Fires at each time of a schedule."},
+            {"key": "on_new", "summary": "Fires when the data bound to an input change, and at the first tick."},
+        ],
+        "schedule": {"summary": SCHEDULE_HELP, "spellings": spellings},
+        "formats": formats,
+        "uri": "`file://` paths (a path ending in `/` is a folder, one file per firing) and `modbus://<host>:<port>`",
+    })
+}
+
+/// Schedules as people write them, and as the engine writes them.
+const SCHEDULE_SPELLINGS: &[(&str, &str)] = &[
+    ("1h", "R/1970-01-01T00:00:00Z/PT1H"),
+    ("daily", "R/1970-01-01T00:00:00Z/P1D"),
+    ("weekly", "R/1970-01-05T00:00:00Z/P1W"),
+    ("07:00", "R/1970-01-01T07:00:00Z/P1D"),
+    ("monday 07:00", "R/1970-01-05T07:00:00Z/P1W"),
+    ("R/2026-07-01T06:00+02:00/P1D", "R/2026-07-01T04:00:00Z/P1D"),
+];
+
 /// The options of an output in `format`, checked (see the module docs).
 fn options(map: &Map<String, Value>, format: &str, at: &str) -> Result<Map<String, Value>, Error> {
     let options = match map.get("options") {
@@ -548,31 +624,12 @@ fn options(map: &Map<String, Value>, format: &str, at: &str) -> Result<Map<Strin
             ))
         }
     };
-    let text = |v: &Value| v.is_string();
-    let whole = |max: u64| move |v: &Value| v.as_u64().is_some_and(|n| n <= max);
-    let number = |v: &Value| v.as_f64().is_some_and(f64::is_finite);
-    #[allow(clippy::type_complexity)]
-    let takes: &[(&str, &dyn Fn(&Value) -> bool, &str)] = match format {
-        "geojson" => &[("property", &text, "text")],
-        "isoxml" => &[
-            ("product", &text, "text"),
-            ("task", &text, "text"),
-            ("ddi", &whole(65535), "a DDI number"),
-        ],
-        "modbus" => &[
-            ("register", &whole(65535), "an address from 0 to 65535"),
-            ("unit", &whole(255), "a unit identifier from 0 to 255"),
-            (
-                "scale",
-                &|v: &Value| number(v) && v.as_f64() != Some(0.0),
-                "a number other than 0",
-            ),
-            ("value", &number, "a number"),
-        ],
-        _ => &[],
-    };
+    let takes = OPTIONS
+        .iter()
+        .find(|(f, _)| *f == format)
+        .map_or(&[][..], |(_, list)| *list);
     for (k, v) in &options {
-        let Some((_, ok, what)) = takes.iter().find(|(name, _, _)| name == k) else {
+        let Some((_, what)) = takes.iter().find(|(name, _)| name == k) else {
             let names: Vec<&str> = takes.iter().map(|t| t.0).collect();
             return Err(error(
                 Code::InvalidParam,
@@ -585,7 +642,7 @@ fn options(map: &Map<String, Value>, format: &str, at: &str) -> Result<Map<Strin
                 },
             ));
         };
-        if !ok(v) {
+        if !option_ok(k, v) {
             return Err(error(
                 Code::InvalidParam,
                 &format!("{at}/options/{k}"),
@@ -808,6 +865,20 @@ mod tests {
 
     fn at(text: &str) -> i64 {
         parse_time(text).unwrap()
+    }
+
+    #[test]
+    fn what_describe_says_is_what_triggers_read() {
+        for (from, to) in SCHEDULE_SPELLINGS {
+            assert_eq!(Schedule::parse(from).unwrap().canonical(), *to);
+        }
+        let formats: Vec<&str> = OPTIONS.iter().map(|o| o.0).collect();
+        assert_eq!(formats, FORMATS);
+        for (_, options) in OPTIONS {
+            for (name, _) in *options {
+                assert!(option_ok(name, &json!(1)) || option_ok(name, &json!("x")));
+            }
+        }
     }
 
     #[test]

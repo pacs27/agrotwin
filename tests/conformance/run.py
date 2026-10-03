@@ -286,6 +286,27 @@ def triggers_mismatch(want: dict, got: dict) -> str | None:
     return None
 
 
+def rust_describe() -> dict:
+    """The document the engine's `twin-describe` prints."""
+    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-engine", "--bin", "twin-describe"]
+    done = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT, check=False)
+    return json.loads(done.stdout) if done.returncode == 0 else {}
+
+
+def binding_describe() -> dict:
+    import agrotwin
+
+    return agrotwin.describe()
+
+
+def describe_mismatch(expect: dict, doc: dict) -> str | None:
+    """`describe: {op: <id>}` or `{variable: <alias>}` picks one entry, compared with `entry`."""
+    ((what, key),) = expect["describe"].items()
+    field, items = {"op": ("op", "ops"), "variable": ("alias", "variables")}[what]
+    got = next((x for x in doc.get(items, []) if x[field] == key), None)
+    return None if got == expect["entry"] else f"expected {expect['entry']}, got {got}"
+
+
 def binding_error(e) -> dict:
     return {
         "code": e.code,
@@ -357,6 +378,7 @@ ADD_IMPLS = {"rust": rust_add_outcome, "python-binding": binding_add_outcome}
 FMT_IMPLS = {"rust": rust_fmt, "python-binding": binding_fmt}
 SCENARIO_IMPLS = {"rust": rust_scenario, "python-binding": binding_scenario}
 TRIGGERS_IMPLS = {"rust": rust_triggers, "python-binding": binding_triggers}
+DESCRIBE_IMPLS = {"rust": rust_describe, "python-binding": binding_describe}
 SKIPPED = "skipped"
 
 
@@ -366,6 +388,10 @@ def run_case(case: Path, impl: str = "python") -> str | None:
     if not expect_file.is_file():
         return "missing expect.yaml"
     expect = yaml.safe_load(expect_file.read_text())
+    if "describe" in expect:
+        if impl not in DESCRIBE_IMPLS:
+            return SKIPPED
+        return describe_mismatch(expect, DESCRIBE_IMPLS[impl]())
     graph_file = (case / expect.get("graph", "graph.yaml")).resolve()
     if not graph_file.is_file():
         return f"missing graph: {graph_file}"

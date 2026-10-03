@@ -120,6 +120,13 @@ const PREFIXES: &[(&str, f64)] = &[
 
 const CELSIUS_OFFSET: f64 = 273.15;
 
+/// The atoms the engine knows (with `Cel`) and, apart, the prefixes metric atoms take.
+pub(crate) fn symbols() -> (Vec<&'static str>, Vec<&'static str>) {
+    let mut atoms: Vec<&str> = ATOMS.iter().map(|a| a.0).collect();
+    atoms.push("Cel");
+    (atoms, PREFIXES.iter().map(|p| p.0).collect())
+}
+
 fn atom(symbol: &str) -> Result<Unit, UnitError> {
     if symbol == "Cel" {
         return Ok(Unit {
