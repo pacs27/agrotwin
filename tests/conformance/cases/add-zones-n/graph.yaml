@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: ndvi, op: core/input@1, params: { units: "1" } }
+  # one zone is no zoning
+  - { id: zones, op: core/management_zones@1, inputs: [ndvi], params: { n: 1 } }

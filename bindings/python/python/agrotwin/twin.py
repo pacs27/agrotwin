@@ -603,6 +603,9 @@ class Layer:
         return self.twin._new("core/focal_mean@1", [self], radius=radius)
 
     def per_zone(self, zones: Layer, stat: str | None = None) -> Layer:
+        """One value per zone of `zones`: `stat` is mean, sum, min, max, count or a percentile
+        (`p75`; `median` is `p50`), from the catalog by default. `.on(zones)` puts the result back
+        on the zones' grid."""
         params = {"dim": "space", "to": "zones", **({"stat": stat} if stat else {})}
         return self.twin._new("core/aggregate@1", [self, zones], **params)
 
@@ -657,8 +660,9 @@ class Layer:
         """A points layer on a grid: `like`'s, in any CRS (the points move to it), or the one
         `resolution` and `bbox` give in the points' CRS.
 
-        `method` is `nearest` or `idw` (inverse distance, `power` 2 by default); it defaults from
-        the catalog.
+        `method` is `nearest`, `idw` (inverse distance, `power` 2 by default) or `kriging`
+        (ordinary kriging with a variogram fitted to the points); it defaults from the catalog.
+        A per-zone layer goes back to the grid of its zones: `y.per_zone(z, "p75").on(z)`.
         """
         given = (
             ("resolution", resolution),
@@ -669,6 +673,15 @@ class Layer:
         params = {k: v for k, v in given if v is not None}
         inputs = [self] if like is None else [self, like]
         return self.twin._new("core/on@2", inputs, **params)
+
+    def clean(self, outliers: str | None = None, headland: str | None = None) -> Layer:
+        """A yield monitor's points with what is not yield set to nodata: the `headland` (points
+        closer than, say, `"15m"` to the edge of the field, in the units of the points' CRS) and
+        then the `outliers` (`"iqr"`, the default: beyond 1.5 times the interquartile range;
+        `"none"` keeps them)."""
+        given = (("outliers", outliers), ("headland", headland))
+        params = {k: v for k, v in given if v is not None}
+        return self.twin._new("core/clean@1", [self], **params)
 
     def at(self, points: Layer, method: str | None = None) -> Layer:
         """This grid layer read at the places of `points` (lab samples, stations), in any CRS:

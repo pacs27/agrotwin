@@ -1,0 +1,6 @@
+ir: agrotwin/1
+nodes:
+  # a 40 x 40 m field: four corners on its edge, five readings inside, one of them a stuck sensor
+  - { id: harvest, op: core/input@1, params: { units: kg/ha, crs: 25830, points: [[500000, 4600000], [500040, 4600000], [500000, 4600040], [500040, 4600040], [500020, 4600020], [500015, 4600025], [500025, 4600015], [500015, 4600015], [500025, 4600025]] } }
+  - { id: cleaned, op: core/clean@1, inputs: [harvest], params: { outliers: iqr, headland: 5m } }
+  - { id: kept, op: core/clean@1, inputs: [harvest], params: { outliers: none } }

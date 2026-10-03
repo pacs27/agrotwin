@@ -1,0 +1,12 @@
+add: true
+specs:
+  cleaned: {kind: global, units: kg/ha}
+  yield_map: {kind: global, resolution: 10m}
+  zones: {kind: global, units: "1"}
+  target: {kind: reduce}
+  target_yield: {kind: global, units: kg/ha, resolution: 10m}
+normalized:
+  cleaned: {outliers: iqr, headland: 15m}
+  yield_map: {method: kriging}
+  zones: {n: "3"}
+  target: {stat: p50}

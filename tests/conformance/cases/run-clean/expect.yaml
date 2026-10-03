@@ -1,0 +1,10 @@
+run: true
+inputs:
+  harvest: { width: 9, height: 1, data: [5000, 5000, 5000, 5000, 6000, 6100, 6200, 6300, 60000] }
+tiles: [1, 2, 256]
+tolerance: 1.0e-9
+outputs:
+  # the corners are on the edge of the field (the convex hull of the points); of the five inside,
+  # q1 = 6100 and q3 = 6300, so anything above 6300 + 1.5 * 200 = 6600 is an outlier
+  cleaned: { width: 9, height: 1, data: [null, null, null, null, 6000, 6100, 6200, 6300, null] }
+  kept: { data: [5000, 5000, 5000, 5000, 6000, 6100, 6200, 6300, 60000] }

@@ -25,7 +25,7 @@ use crate::grid::{self, Grid, Method};
 use crate::ir::{Graph, Node};
 use crate::key::{self, Key};
 use crate::plugin::{Registry, Window};
-use crate::points::{Point, PointMethod, SampleMethod};
+use crate::points::{Cleaning, Point, PointMethod, SampleMethod};
 use crate::reproject::Reprojection;
 use crate::time::{Freq, FREQ_HELP};
 use crate::units::Unit;
@@ -284,6 +284,13 @@ struct Run<'a> {
     inputs: &'a HashMap<String, Raster>,
     /// Whole results of plugin nodes found in the cache, by node index: read like an input.
     kept: HashMap<usize, Raster>,
+    /// The points and what to remove of each `core/clean@1` node, by node index.
+    cleans: HashMap<usize, (Vec<Point>, Cleaning)>,
+    /// The statistic of each `core/aggregate@1` node over space, by node index.
+    stats: HashMap<usize, String>,
+    /// Whole results of the global nodes (kind `global`), computed once by the first tile that
+    /// reads them.
+    whole: std::cell::RefCell<HashMap<usize, std::rc::Rc<Vec<f64>>>>,
     /// The grid size of each node, `None` for those that take the size of their reader.
     shapes: Vec<Option<Shape>>,
     /// Size for a node that has none of its own and is asked for directly.
@@ -354,7 +361,19 @@ pub fn execute(
     let mut ons = HashMap::new();
     let mut samples = HashMap::new();
     let mut reprojections = HashMap::new();
+    let mut cleans = HashMap::new();
+    let mut stats = HashMap::new();
     for (i, node) in graph.nodes.iter().enumerate() {
+        if node.op == "core/clean@1" {
+            let src = &specs[&node.inputs[0]];
+            let points = src.points.clone().expect("checked by graph.add");
+            cleans.insert(i, (points, graph::cleaning(node, src)?));
+            continue;
+        }
+        if node.op == "core/aggregate@1" && node.inputs.len() == 2 {
+            stats.insert(i, space_stat(node, &specs).to_string());
+            continue;
+        }
         if !matches!(
             node.op.as_str(),
             "core/regrid@1" | "core/on@1" | "core/on@2" | "core/reproject@1" | "core/sample@1"
@@ -363,6 +382,9 @@ pub fn execute(
         }
         // `add_graph` accepted the node, so both domains exist and the method is known.
         let (src, dst) = (&specs[&node.inputs[0]], &specs[&node.id]);
+        if src.kind == Kind::Reduce {
+            continue; // a per-zone result back on its zones' grid
+        }
         let grid_of = |s: &Spec| {
             let (Some(b), Some(r)) = (&s.bbox, &s.resolution) else {
                 unreachable!("checked by graph.add")
@@ -552,6 +574,9 @@ pub fn execute(
         reprojections,
         inputs,
         kept,
+        cleans,
+        stats,
+        whole: Default::default(),
         shapes,
         fallback,
         force_halo: options.force_halo,
@@ -607,14 +632,7 @@ pub fn execute(
     }
     for (i, z) in zonal {
         let node = &graph.nodes[i];
-        let stat = node.params.get("stat").and_then(|v| v.as_str());
-        // `add_graph` accepted the node, so a missing `stat` was resolved from the catalog.
-        let catalog_stat = || {
-            let alias = specs.get(&node.inputs[0])?.variable.as_deref()?;
-            graph::catalog_stat(&crate::catalog::Catalog::builtin(), alias, "space")
-        };
-        let stat = stat.or_else(catalog_stat);
-        let (labels, values) = z.finish(stat.unwrap_or("mean"));
+        let (labels, values) = z.finish(&run.stats[&i]);
         out.insert(
             format!("{}:zones", node.id),
             Raster::new(labels.len(), 1, labels)?,
@@ -643,6 +661,20 @@ pub fn execute(
         out.remove(&graph.nodes[i].id);
     }
     Ok(out)
+}
+
+/// The statistic of a `core/aggregate@1` node over space: its `stat`, or the catalog's for its
+/// variable (`add_graph` accepted the node, so one of them is there).
+fn space_stat<'a>(node: &'a Node, specs: &HashMap<String, Spec>) -> &'a str {
+    let catalog_stat = || {
+        let alias = specs.get(&node.inputs[0])?.variable.as_deref()?;
+        graph::catalog_stat(&crate::catalog::Catalog::builtin(), alias, "space")
+    };
+    node.params
+        .get("stat")
+        .and_then(|v| v.as_str())
+        .or_else(catalog_stat)
+        .unwrap_or("mean")
 }
 
 /// The grid size of every node (see [`Run::shapes`]): a bound input's raster (which must match its
@@ -698,6 +730,16 @@ fn node_shapes(
                 }
                 Some((r.width, r.height))
             }
+            // A per-zone result back on its zones' grid: the zones' size.
+            "core/on@2" if specs[&node.inputs[0]].kind == Kind::Reduce => visit(
+                index[node.inputs[1].as_str()],
+                graph,
+                index,
+                inputs,
+                specs,
+                plugins,
+                memo,
+            )?,
             "core/regrid@1" | "core/on@1" | "core/on@2" | "core/reproject@1" | "core/sample@1" => {
                 own_grid(spec)
             }
@@ -1500,19 +1542,12 @@ fn reduce_time(times: &[i64], steps: &[Raster], to: &str, stat: &str) -> Result<
         .map(|(_, ks)| {
             let data = (0..w * h)
                 .map(|p| {
-                    let valid: Vec<f64> = ks
+                    let mut valid: Vec<f64> = ks
                         .iter()
                         .map(|&k| steps[k].data[p])
                         .filter(|v| !v.is_nan())
                         .collect();
-                    match stat {
-                        "count" => valid.len() as f64,
-                        _ if valid.is_empty() => f64::NAN,
-                        "sum" => valid.iter().sum(),
-                        "min" => valid.iter().copied().fold(f64::INFINITY, f64::min),
-                        "max" => valid.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-                        _ => valid.iter().sum::<f64>() / valid.len() as f64,
-                    }
+                    crate::stats::reduce(&mut valid, stat)
                 })
                 .collect();
             Raster::new(w, h, data)
@@ -1524,8 +1559,8 @@ fn reduce_time(times: &[i64], steps: &[Raster], to: &str, stat: &str) -> Result<
 /// Per-zone accumulators filled tile by tile. Cells whose label or value is NaN are skipped.
 #[derive(Default)]
 struct Zonal {
-    /// Label → (sum, count, min, max).
-    zones: std::collections::BTreeMap<i64, (f64, f64, f64, f64)>,
+    /// Label → the values of its cells (percentiles need them all).
+    zones: std::collections::BTreeMap<i64, Vec<f64>>,
 }
 
 impl Zonal {
@@ -1534,32 +1569,17 @@ impl Zonal {
             if v.is_nan() || l.is_nan() {
                 continue;
             }
-            let z = self.zones.entry(l.round() as i64).or_insert((
-                0.0,
-                0.0,
-                f64::INFINITY,
-                f64::NEG_INFINITY,
-            ));
-            z.0 += v;
-            z.1 += 1.0;
-            z.2 = z.2.min(v);
-            z.3 = z.3.max(v);
+            self.zones.entry(l.round() as i64).or_default().push(v);
         }
     }
 
     /// Ascending labels and one value per label.
-    fn finish(&self, stat: &str) -> (Vec<f64>, Vec<f64>) {
+    fn finish(mut self, stat: &str) -> (Vec<f64>, Vec<f64>) {
         let labels = self.zones.keys().map(|&l| l as f64).collect();
         let values = self
             .zones
-            .values()
-            .map(|&(sum, n, lo, hi)| match stat {
-                "sum" => sum,
-                "count" => n,
-                "min" => lo,
-                "max" => hi,
-                _ => sum / n,
-            })
+            .values_mut()
+            .map(|v| crate::stats::reduce(v, stat))
             .collect();
         (labels, values)
     }
@@ -1569,10 +1589,15 @@ type Memo = HashMap<(usize, Region), std::rc::Rc<Vec<f64>>>;
 
 /// The values of `raster` over `region`, row-major.
 fn window(raster: &Raster, region: Region) -> Vec<f64> {
+    window_of(&raster.data, raster.width, region)
+}
+
+/// The values over `region` of a grid `width` wide held row-major in `data`.
+fn window_of(data: &[f64], width: usize, region: Region) -> Vec<f64> {
     let mut v = Vec::with_capacity(region.width() * region.height());
     for y in region.y0..region.y1 {
-        let at = y * raster.width;
-        v.extend_from_slice(&raster.data[at + region.x0..at + region.x1]);
+        let at = y * width;
+        v.extend_from_slice(&data[at + region.x0..at + region.x1]);
     }
     v
 }
@@ -1617,6 +1642,10 @@ impl Run<'_> {
         let (w, h) = (region.width(), region.height());
         let values = match node.op.as_str() {
             _ if self.kept.contains_key(&i) => window(&self.kept[&i], region),
+            _ if self.is_global(i) => {
+                let all = self.whole_of(i)?;
+                window_of(&all, self.shape(i).0, region)
+            }
             "core/const@1" => {
                 let v = node.params["value"].as_f64().unwrap_or(f64::NAN);
                 vec![v; w * h]
@@ -1735,7 +1764,13 @@ impl Run<'_> {
                 };
                 let values = self.eval(self.index[node.inputs[0].as_str()], all, cache)?;
                 let r = (region.x0, region.y0, region.x1, region.y1);
-                crate::points::to_grid(points, &values, dst, r, *method)
+                crate::points::to_grid(points, &values, dst, r, *method).map_err(|why| {
+                    error(
+                        Code::BadInput,
+                        format!("`{}` cannot put its points on the grid: {why}", node.id),
+                        "use `method: idw` or `nearest` while there are so few points, or bind more",
+                    )
+                })?
             }
             "core/sample@1" => {
                 // A points layer is one row: the region is the points asked for.
@@ -1812,6 +1847,106 @@ impl Run<'_> {
         };
         let values = std::rc::Rc::new(values);
         cache.insert((i, region), values.clone());
+        Ok(values)
+    }
+}
+
+impl Run<'_> {
+    /// Whether node `i` needs every value of its inputs at once (kind `global` in its spec).
+    fn is_global(&self, i: usize) -> bool {
+        let node = &self.graph.nodes[i];
+        match node.op.as_str() {
+            "core/clean@1" | "core/management_zones@1" => true,
+            "core/on@1" | "core/on@2" => self
+                .ons
+                .get(&i)
+                .is_none_or(|(_, _, m)| *m == PointMethod::Kriging),
+            _ => false,
+        }
+    }
+
+    /// The whole result of global node `i`, computed the first time it is asked for.
+    fn whole_of(&self, i: usize) -> Result<std::rc::Rc<Vec<f64>>, Error> {
+        if let Some(hit) = self.whole.borrow().get(&i) {
+            return Ok(hit.clone());
+        }
+        let node = &self.graph.nodes[i];
+        let all = |(w, h): Shape| Region {
+            x0: 0,
+            y0: 0,
+            x1: w,
+            y1: h,
+        };
+        let mut memo = HashMap::new();
+        let failed = |why: String, fix: &str| {
+            error(
+                Code::BadInput,
+                format!("`{}` cannot run: {why}", node.id),
+                fix,
+            )
+        };
+        let values = match node.op.as_str() {
+            "core/clean@1" => {
+                let (points, how) = &self.cleans[&i];
+                let input = self.inputs_of(node, all(self.shape(i)), &mut memo)?;
+                crate::points::clean(points, &input[0], *how)
+            }
+            "core/management_zones@1" => {
+                let cols = self.inputs_of(node, all(self.shape(i)), &mut memo)?;
+                let layers: Vec<&[f64]> = cols.iter().map(|c| c.as_slice()).collect();
+                let n = graph::zone_count(node)?;
+                crate::zones::management_zones(&layers, n).map_err(|why| {
+                    failed(
+                        why,
+                        "ask for fewer zones (`n`), or give layers with more pixels holding a value",
+                    )
+                })?
+            }
+            _ if self.ons.contains_key(&i) => {
+                // Kriging: the variogram is fitted once, to every point.
+                let (points, dst, method) = &self.ons[&i];
+                let (w, h) = self.shape(i);
+                let input = self.eval(
+                    self.index[node.inputs[0].as_str()],
+                    all((points.len(), 1)),
+                    &mut memo,
+                )?;
+                crate::points::to_grid(points, &input, dst, (0, 0, w, h), *method).map_err(|why| {
+                    failed(
+                        why,
+                        "use `method: idw` or `nearest` while there are so few points, or bind more",
+                    )
+                })?
+            }
+            _ => {
+                // A per-zone result back on its zones' grid.
+                let j = self.index[node.inputs[0].as_str()];
+                let agg = &self.graph.nodes[j];
+                let cols = self.inputs_of(agg, all(self.shape(j)), &mut memo)?;
+                let mut zonal = Zonal::default();
+                zonal.add(&cols[0], &cols[1]);
+                let (labels, per_zone) = zonal.finish(&self.stats[&j]);
+                let of: HashMap<i64, f64> =
+                    labels.iter().map(|&l| l as i64).zip(per_zone).collect();
+                let zones = self.eval(
+                    self.index[node.inputs[1].as_str()],
+                    all(self.shape(i)),
+                    &mut memo,
+                )?;
+                zones
+                    .iter()
+                    .map(|l| {
+                        if l.is_nan() {
+                            f64::NAN
+                        } else {
+                            of.get(&(l.round() as i64)).copied().unwrap_or(f64::NAN)
+                        }
+                    })
+                    .collect()
+            }
+        };
+        let values = std::rc::Rc::new(values);
+        self.whole.borrow_mut().insert(i, values.clone());
         Ok(values)
     }
 }

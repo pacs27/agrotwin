@@ -12,6 +12,7 @@ pub mod hub;
 pub mod ir;
 pub mod isoxml;
 pub mod key;
+pub mod kriging;
 pub mod modbus;
 pub mod model;
 #[cfg(feature = "onnx")]
@@ -24,9 +25,11 @@ pub mod raster_io;
 mod reproject;
 pub mod scenario;
 pub mod sink;
+pub mod stats;
 pub mod time;
 pub mod trigger;
 pub mod units;
+pub mod zones;
 
 /// Version of the engine crate, as reported to every binding.
 pub fn version() -> &'static str {

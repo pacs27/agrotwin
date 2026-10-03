@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: harvest, op: core/input@1, params: { units: kg/ha, crs: 25830, points: [[500005, 4600015]] } }
+  # `power` belongs to inverse distance; kriging takes its weights from the fitted variogram
+  - { id: map, op: core/on@1, inputs: [harvest], params: { method: kriging, power: 2, resolution: 10m, bbox: [500000, 4600000, 500040, 4600020] } }

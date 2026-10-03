@@ -1,0 +1,11 @@
+run: true
+inputs:
+  harvest: { width: 5, height: 1, data: [6000, 7000, 8000, 9000, 7600] }
+  flat: { width: 4, height: 1, data: [5000, 5000, null, 5000] }
+tiles: [1, 256]
+tolerance: 1.0e-9
+outputs:
+  # kriging honours the readings: a pixel centre on a reading takes its value
+  yield_map: { width: 2, height: 2, data: [6000, 7000, 8000, 9000] }
+  # readings that do not vary give their value everywhere
+  flat_map: { data: [5000, 5000, 5000, 5000] }

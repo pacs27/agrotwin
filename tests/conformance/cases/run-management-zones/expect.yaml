@@ -1,0 +1,11 @@
+run: true
+inputs:
+  ndvi: { width: 4, height: 2, data: [0.3, 0.32, 0.8, 0.81, 0.31, null, 0.79, 0.82] }
+  yield: { width: 4, height: 2, data: [4000, 4200, 9000, 9100, 4100, 6000, 8800, 9300] }
+tiles: [1, 3, 256]
+tolerance: 0
+outputs:
+  # zone 1 is where the layers are lowest; a pixel missing a layer has no zone
+  zones: { width: 4, height: 2, data: [1, 1, 2, 2, 1, null, 2, 2] }
+  # yield alone: 4000-4200, 6000 and 8800-9300
+  three: { data: [1, 1, 3, 3, 1, 2, 3, 3] }

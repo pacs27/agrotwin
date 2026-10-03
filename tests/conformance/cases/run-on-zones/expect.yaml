@@ -1,0 +1,12 @@
+run: true
+inputs:
+  yield: { width: 4, height: 2, data: [10, 20, 30, 40, 50, 60, null, 80] }
+  parcel: { width: 4, height: 2, data: [1, 1, 2, 2, 1, 5, 5, null] }
+tiles: [1, 3, 256]
+tolerance: 1.0e-9
+outputs:
+  # zone 1 holds 10, 20, 50: its p75 is 20 + 0.5 * 30 = 35; zone 2 holds 30, 40: 37.5; zone 5
+  # holds only 60 (the other pixel has no value); a pixel with no zone has none. `target` is
+  # [35, 35, 37.5, 37.5, 35, 60, 60, null], and `gap` reads it pixel by pixel
+  gap: { width: 4, height: 2, data: [25, 15, 7.5, -2.5, -15, 0, null, null] }
+  typical: { data: [20, 20, 35, 35, 20, 60, 60, null] }

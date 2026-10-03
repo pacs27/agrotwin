@@ -1,0 +1,9 @@
+ir: agrotwin/1
+nodes:
+  - { id: harvest, op: core/input@1, params: { units: kg/ha, crs: 25830, points: [[500000, 4600000], [500040, 4600000], [500020, 4600040]] } }
+  - { id: ndvi, op: core/input@1, params: { units: "1", crs: 25830, resolution: 10m, bbox: [500000, 4600000, 500040, 4600040] } }
+  - { id: cleaned, op: core/clean@1, inputs: [harvest], params: { outliers: " IQR ", headland: "15 metres" } }
+  - { id: yield_map, op: core/on@2, inputs: [cleaned, ndvi], params: { method: Ordinary Kriging } }
+  - { id: zones, op: core/management_zones@1, inputs: [ndvi, yield_map], params: { n: "3" } }
+  - { id: target, op: core/aggregate@1, inputs: [yield_map, zones], params: { dim: space, to: zones, stat: Median } }
+  - { id: target_yield, op: core/on@2, inputs: [target, zones] }

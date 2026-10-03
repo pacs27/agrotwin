@@ -1,0 +1,9 @@
+ir: agrotwin/1
+nodes:
+  - { id: yield, op: core/input@1, params: { units: kg/ha } }
+  - { id: parcel, op: core/input@1, params: { units: "1" } }
+  - { id: p75, op: core/aggregate@1, inputs: [yield, parcel], params: { dim: space, to: zones, stat: p75 } }
+  - { id: median, op: core/aggregate@1, inputs: [yield, parcel], params: { dim: space, to: zones, stat: median } }
+  - { id: target, op: core/on@2, inputs: [p75, parcel] }
+  - { id: typical, op: core/on@2, inputs: [median, parcel] }
+  - { id: gap, op: core/expr@1, inputs: [target, yield], params: { expr: "target - yield" } }

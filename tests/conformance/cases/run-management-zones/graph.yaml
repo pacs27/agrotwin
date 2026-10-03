@@ -1,0 +1,6 @@
+ir: agrotwin/1
+nodes:
+  - { id: ndvi, op: core/input@1, params: { units: "1" } }
+  - { id: yield, op: core/input@1, params: { units: kg/ha } }
+  - { id: zones, op: core/management_zones@1, inputs: [ndvi, yield], params: { n: 2 } }
+  - { id: three, op: core/management_zones@1, inputs: [yield], params: { n: 3 } }

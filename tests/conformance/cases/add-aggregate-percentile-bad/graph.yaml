@@ -1,0 +1,6 @@
+ir: agrotwin/1
+nodes:
+  - { id: yield, op: core/input@1, params: { units: kg/ha } }
+  - { id: parcel, op: core/input@1, params: { units: "1" } }
+  # p100 is the maximum: write `max`
+  - { id: top, op: core/aggregate@1, inputs: [yield, parcel], params: { dim: space, to: zones, stat: p100 } }

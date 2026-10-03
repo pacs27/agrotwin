@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  # a headland in metres around points in degrees
+  - { id: harvest, op: core/input@1, params: { units: kg/ha, crs: 4326, points: [[-4.1, 37.2], [-4.0, 37.2], [-4.05, 37.3]] } }
+  - { id: cleaned, op: core/clean@1, inputs: [harvest], params: { headland: 15m } }

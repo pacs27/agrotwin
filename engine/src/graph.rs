@@ -20,6 +20,7 @@ use crate::grid::{self, Bbox, Grid, Method};
 use crate::ir::{Graph, Node};
 use crate::plugin::Registry;
 use crate::points::{self, Point, PointMethod, SampleMethod};
+use crate::stats;
 use crate::time::{Freq, FREQ_HELP};
 use crate::units::{self, Terms, Unit};
 
@@ -39,6 +40,10 @@ pub enum Kind {
     /// Changes the grid or the domain (`core/regrid@1`, `core/reproject@1`, `core/on@*`,
     /// `core/sample@1`): reads pixels of another grid, or points, than it writes.
     Regrid,
+    /// Needs every value of its inputs at once (`core/clean@1`, kriging,
+    /// `core/management_zones@1`, a per-zone result put back on a grid): computed once over the
+    /// whole grid, then read like an input by the tiles.
+    Global,
 }
 
 /// Inferred description of a node's output. `variable` is a catalog alias and is only set when
@@ -183,6 +188,8 @@ const OPS: &[(&str, Arity)] = &[
     ("core/on@2", Arity::OneOrTwo),
     ("core/reproject@1", Arity::OneOrTwo),
     ("core/sample@1", Arity::Exactly(2)),
+    ("core/clean@1", Arity::Exactly(1)),
+    ("core/management_zones@1", Arity::AtLeastOne),
 ];
 
 /// An open graph being built node by node.
@@ -308,6 +315,8 @@ impl Session {
             "core/on@1" | "core/on@2" => self.infer_on(node, &inputs)?,
             "core/reproject@1" => self.infer_reproject(node, &inputs)?,
             "core/sample@1" => self.infer_sample(node, &inputs)?,
+            "core/clean@1" => infer_clean(node, inputs[0])?,
+            "core/management_zones@1" => infer_zones(node, &inputs)?,
             "core/add@1" => infer_add(node, &inputs)?,
             "core/mul@1" => infer_mul(node, &inputs)?,
             _ => infer_convert(node, inputs[0])?,
@@ -634,10 +643,11 @@ pub fn normalize_node(
             }
         }
         "core/aggregate@1" => {
-            for key in ["dim", "stat"] {
-                if let Some(t) = text(&out, key) {
-                    set(&mut out, key, word(&t));
-                }
+            if let Some(t) = text(&out, "dim") {
+                set(&mut out, "dim", word(&t));
+            }
+            if let Some(t) = text(&out, "stat") {
+                set(&mut out, "stat", stats::stat_word(&word(&t)));
             }
             if let Some(t) = text(&out, "to") {
                 let to = if text(&out, "dim").as_deref() == Some("time") {
@@ -654,6 +664,36 @@ pub fn normalize_node(
             }
             if let Some(t) = text(&out, "to") {
                 set(&mut out, "to", freq(&t, "to")?);
+            }
+        }
+        "core/clean@1" => {
+            if let Some(t) = text(&out, "outliers") {
+                set(&mut out, "outliers", word(&t));
+            }
+            if let Some(t) = text(&out, "headland") {
+                set(&mut out, "headland", length_canonical(&t, "headland")?);
+            }
+        }
+        "core/management_zones@1" => {
+            // `n: "3"` and `n: 3.0` are read as the count they are.
+            let read = match out.params.get("n") {
+                Some(Value::String(t)) => t.trim().parse::<f64>().ok(),
+                Some(Value::Number(x)) if !x.is_u64() => x.as_f64(),
+                _ => None,
+            };
+            if let Some(n) = read.filter(|n| n.fract() == 0.0 && *n >= 0.0) {
+                let from = match &out.params["n"] {
+                    Value::String(t) => t.clone(),
+                    other => other.to_string(),
+                };
+                changed.insert(
+                    "n".to_string(),
+                    Rewrite {
+                        from,
+                        to: (n as u64).to_string(),
+                    },
+                );
+                out.params.insert("n".to_string(), Value::from(n as u64));
             }
         }
         _ => {}
@@ -745,6 +785,12 @@ pub(crate) fn crs_canonical(text: &str) -> Result<String, Error> {
 /// Pixel size as `<number><unit>` with unit `m` or `deg`: `10m`, `10 m`, `10 metres`, `0.5deg`.
 /// A bare number is refused: it is metres in a projected CRS and degrees in a geographic one.
 pub(crate) fn resolution_canonical(text: &str) -> Result<String, Error> {
+    length_canonical(text, "resolution")
+}
+
+/// A length param (`resolution`, `headland`) as `<number><unit>`, unit `m` or `deg`, read from
+/// the spellings of [`resolution_canonical`].
+pub(crate) fn length_canonical(text: &str, key: &str) -> Result<String, Error> {
     let t = text.trim().to_ascii_lowercase();
     let split = t
         .find(|c: char| !(c.is_ascii_digit() || c == '.'))
@@ -757,11 +803,17 @@ pub(crate) fn resolution_canonical(text: &str) -> Result<String, Error> {
     };
     match (num.parse::<f64>(), unit) {
         (Ok(n), Some(u)) if n.is_finite() && n > 0.0 => Ok(format!("{n}{u}")),
-        _ => Err(error(
+        _ if key == "resolution" => Err(error(
             Code::InvalidParam,
             "/params/resolution",
             format!("`{text}` is not a pixel size"),
             "write the resolution with its unit: `10m` (metres) or `0.0001deg` (degrees)",
+        )),
+        _ => Err(error(
+            Code::InvalidParam,
+            &format!("/params/{key}"),
+            format!("`{text}` is not a length"),
+            format!("write `{key}` with its unit: `15m` (metres) or `0.0001deg` (degrees)"),
         )),
     }
 }
@@ -1012,8 +1064,6 @@ fn infer_clip(node: &Node, input: &Spec) -> Result<Spec, Error> {
 }
 
 /// The statistics `core/aggregate@1` can compute, by their IR name.
-pub(crate) const STATS: &[&str] = &["mean", "sum", "min", "max", "count"];
-
 /// Maps a CF `cell_methods` word to an aggregate statistic.
 fn stat_from_cf(word: &str) -> Option<&'static str> {
     match word {
@@ -1086,13 +1136,13 @@ impl Session {
         }
         let values = inputs[0];
         let stat = match optional_str(node, "stat")? {
-            Some(s) if STATS.contains(&s) => s,
+            Some(s) if stats::is_stat(s) => s,
             Some(s) => {
                 return Err(error(
                     Code::InvalidParam,
                     "/params/stat",
                     format!("unknown statistic `{s}`"),
-                    format!("use one of: {}", STATS.join(", ")),
+                    format!("use one of: {}", stats::STATS_HELP),
                 ))
             }
             None => values
@@ -1104,7 +1154,7 @@ impl Session {
                         Code::InvalidParam,
                         "/params/stat",
                         "no `stat` given and the catalog does not say how to aggregate this layer",
-                        format!("set `stat: <{}>`", STATS.join("|")),
+                        format!("set `stat` to one of: {}", stats::STATS_HELP),
                     )
                 })?,
         };
@@ -1378,8 +1428,13 @@ impl Session {
     /// the points' CRS: a template's (`[points, template]`) or the one `resolution` and `bbox`
     /// give. See [`on_method`] for how pixels are filled. `core/on@2` also takes a grid in another
     /// CRS, a template's (a station in `EPSG:4326` onto a UTM scene): the points are moved to it
-    /// with PROJ when the graph runs, so the spec is known without asking PROJ.
+    /// with PROJ when the graph runs, so the spec is known without asking PROJ. `core/on@2` also
+    /// puts a per-zone result back on the grid of its zones (`[per_zone, zones]`): each pixel
+    /// takes the value of its zone (the p75 yield of each management zone, as a map).
     fn infer_on(&self, node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
+        if inputs[0].kind == Kind::Reduce && node.op == "core/on@2" {
+            return infer_on_zones(node, inputs);
+        }
         check_params(node, &["resolution", "bbox", "method", "power"])?;
         let src = inputs[0];
         let (Some(_), Some(crs)) = (&src.points, &src.crs) else {
@@ -1440,11 +1495,15 @@ impl Session {
             ));
         }
         check_grid(Some(&to_crs), Some(&res), Some(&bbox), at)?;
-        on_method(&self.catalog, node, src)?;
+        let method = on_method(&self.catalog, node, src)?;
         Ok(Spec {
             variable: src.variable.clone(),
             units: src.units.clone(),
-            kind: Kind::Regrid,
+            kind: if method == PointMethod::Kriging {
+                Kind::Global
+            } else {
+                Kind::Regrid
+            },
             freq: src.freq.clone(),
             crs: Some(to_crs),
             resolution: Some(res),
@@ -1686,17 +1745,181 @@ pub(crate) fn on_method(catalog: &Catalog, node: &Node, src: &Spec) -> Result<Po
             })?,
     };
     match (word, power) {
-        ("nearest", Some(_)) => Err(error(
+        ("nearest" | "kriging", Some(_)) => Err(error(
             Code::InvalidParam,
             "/params/power",
             "`power` only applies to `method: idw`",
             "drop `power`, or set `method: idw`",
         )),
         ("nearest", None) => Ok(PointMethod::Nearest),
+        ("kriging", None) => Ok(PointMethod::Kriging),
         _ => Ok(PointMethod::Idw {
             power: power.unwrap_or(points::IDW_POWER),
         }),
     }
+}
+
+/// `core/on@2` over a per-zone result: `[per_zone, zones]`, the zones a dimensionless label grid.
+/// The result is on the zones' grid, in the per-zone result's units.
+fn infer_on_zones(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
+    if let Some(key) = node.params.keys().next() {
+        return Err(error(
+            Code::InvalidParam,
+            &format!("/params/{key}"),
+            "a per-zone result goes back to the grid of its zones, one value per zone, and takes no params",
+            format!("drop `{key}`"),
+        ));
+    }
+    let (values, zones) = match inputs {
+        [v, z] => (v, z),
+        _ => {
+            return Err(error(
+                Code::WrongArity,
+                "/inputs",
+                "a per-zone result needs the zones to go back to",
+                "pass `[per_zone, zones]`, the zones the result was aggregated over",
+            ))
+        }
+    };
+    if zones.kind == Kind::Reduce || zones.points.is_some() {
+        return Err(error(
+            Code::InvalidParam,
+            "/inputs/1",
+            "the zones must be a grid of labels",
+            "pass the zones layer the result was aggregated over",
+        ));
+    }
+    if !Unit::parse(&zones.units).is_ok_and(|u| u.is_dimensionless()) {
+        return Err(error(
+            Code::UnitMismatch,
+            "/inputs/1",
+            format!(
+                "the zones layer must be dimensionless labels, got `{}`",
+                zones.units
+            ),
+            "pass the zones layer the result was aggregated over",
+        ));
+    }
+    Ok(Spec {
+        variable: values.variable.clone(),
+        units: values.units.clone(),
+        kind: Kind::Global,
+        freq: values.freq.clone().or_else(|| zones.freq.clone()),
+        crs: zones.crs.clone(),
+        resolution: zones.resolution.clone(),
+        bbox: zones.bbox,
+        points: None,
+    })
+}
+
+/// What `core/clean@1` removes (see [`points::clean`]): `outliers` is `iqr` (the default) or
+/// `none`; `headland` is a length in the units of the points' CRS. Both canonical in `add`.
+pub(crate) fn cleaning(node: &Node, src: &Spec) -> Result<points::Cleaning, Error> {
+    let outliers = match optional_str(node, "outliers")? {
+        None | Some("iqr") => true,
+        Some("none") => false,
+        Some(w) => {
+            return Err(error(
+                Code::InvalidParam,
+                "/params/outliers",
+                format!("unknown way to find outliers `{w}`"),
+                "set `outliers: iqr` (Tukey's fences, 1.5 times the interquartile range) or `outliers: none`",
+            ))
+        }
+    };
+    let headland = match optional_str(node, "headland")? {
+        None => None,
+        Some(h) => {
+            let (size, unit) = grid::resolution_parts(h).expect("canonical after `add`");
+            let crs = src.crs.as_deref().unwrap_or_default();
+            if grid::crs_unit(crs) != Some(unit) {
+                let fix = match grid::crs_unit(crs) {
+                    Some("deg") => format!(
+                        "the points are in degrees ({crs}); give them in a projected CRS (`ogr2ogr -t_srs EPSG:<utm zone>`) to clean a headland in metres"
+                    ),
+                    Some(u) => format!("write `headland` in `{u}`, the units of {crs}"),
+                    None => "give the points in a CRS whose units the engine knows (UTM, `EPSG:3035`), or drop `headland`".to_string(),
+                };
+                return Err(error(
+                    Code::InvalidParam,
+                    "/params/headland",
+                    format!("`headland: {h}` is not in the units of the points' CRS `{crs}`"),
+                    fix,
+                ));
+            }
+            Some(size)
+        }
+    };
+    Ok(points::Cleaning { outliers, headland })
+}
+
+/// `core/clean@1`: a yield monitor's points with the headland and the outliers set to nodata
+/// (see [`points::clean`]). The points stay where they are.
+fn infer_clean(node: &Node, src: &Spec) -> Result<Spec, Error> {
+    check_params(node, &["outliers", "headland"])?;
+    if src.points.is_none() || src.crs.is_none() {
+        return Err(error(
+            Code::InvalidParam,
+            "/inputs/0",
+            "core/clean@1 cleans points (a yield monitor's), and this layer is not points with a `crs`",
+            "pass a points layer; on a grid, use core/clip@1 to bound the values",
+        ));
+    }
+    cleaning(node, src)?;
+    Ok(Spec {
+        kind: Kind::Global,
+        ..src.clone()
+    })
+}
+
+/// Most zones `core/management_zones@1` makes.
+const MAX_ZONES: u64 = 20;
+
+/// The `n` of `core/management_zones@1`: 2 to [`MAX_ZONES`], 3 by default.
+pub(crate) fn zone_count(node: &Node) -> Result<usize, Error> {
+    match node.params.get("n") {
+        None => Ok(3),
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (2..=MAX_ZONES).contains(n))
+            .map(|n| n as usize)
+            .ok_or_else(|| {
+                error(
+                    Code::InvalidParam,
+                    "/params/n",
+                    format!("`n: {v}` is not a number of zones from 2 to {MAX_ZONES}"),
+                    "set `n: 3` (low, medium and high), or another whole number from 2",
+                )
+            }),
+    }
+}
+
+/// `core/management_zones@1`: labels 1 to `n` on the grid its inputs share (see `zones.rs`).
+fn infer_zones(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
+    check_params(node, &["n"])?;
+    zone_count(node)?;
+    for (j, spec) in inputs.iter().enumerate() {
+        if spec.kind == Kind::Reduce {
+            return Err(error(
+                Code::InvalidParam,
+                &format!("/inputs/{j}"),
+                "an aggregate result has no pixels to group",
+                "pass grid layers (put a per-zone result back on its grid with core/on@2)",
+            ));
+        }
+        needs_grid(spec, &format!("/inputs/{j}"), "core/management_zones@1")?;
+    }
+    let shared = unify_inputs(inputs)?;
+    Ok(Spec {
+        variable: None,
+        units: "1".to_string(),
+        kind: Kind::Global,
+        freq: shared.freq,
+        crs: shared.crs,
+        resolution: shared.resolution,
+        bbox: shared.bbox,
+        points: None,
+    })
 }
 
 /// The `to` of a resample: a frequency strictly finer than the input's. Returns it.

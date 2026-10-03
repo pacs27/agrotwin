@@ -84,32 +84,50 @@ pub enum PointMethod {
     /// The mean of every point weighted by `1 / distance^power`; a pixel centre on a point takes
     /// its value.
     Idw { power: f64 },
+    /// Ordinary kriging with a spherical variogram fitted to the points (see `kriging.rs`).
+    Kriging,
 }
 
-pub(crate) const POINT_METHODS: &[&str] = &["nearest", "idw"];
+pub(crate) const POINT_METHODS: &[&str] = &["nearest", "idw", "kriging"];
 
 /// Default `power` of `idw`.
 pub(crate) const IDW_POWER: f64 = 2.0;
 
 /// The canonical method word for the spellings `core/on@1` reads (`idw`, `inverse distance`,
-/// `inverse_distance`, `nearest`, `nearest neighbour`), already trimmed and lowercased.
+/// `inverse_distance`, `nearest`, `nearest neighbour`, `kriging`, `ordinary kriging`), already
+/// trimmed and lowercased.
 pub(crate) fn point_method_word(word: &str) -> Option<&'static str> {
     match word.replace(['_', '-'], " ").as_str() {
         "nearest" | "nearest neighbor" | "nearest neighbour" => Some("nearest"),
         "idw" | "inverse distance" | "inverse distance weighting" => Some("idw"),
+        "kriging" | "ordinary kriging" => Some("kriging"),
         _ => None,
     }
 }
 
 /// Values of the pixels of `region` (`[x0, x1) x [y0, y1)`) of `dst`, row-major, from `values` at
-/// `points`. Points whose value is NaN are left out; a pixel with no point left is NaN.
+/// `points`. Points whose value is NaN are left out; a pixel with no point left is NaN. `Err`
+/// says why kriging cannot run (too few points).
 pub fn to_grid(
     points: &[Point],
     values: &[f64],
     dst: &Grid,
     (x0, y0, x1, y1): (usize, usize, usize, usize),
     method: PointMethod,
-) -> Vec<f64> {
+) -> Result<Vec<f64>, String> {
+    if method == PointMethod::Kriging {
+        let centres: Vec<Point> = (y0..y1)
+            .flat_map(|row| {
+                (x0..x1).map(move |col| {
+                    [
+                        dst.xmin + (col as f64 + 0.5) * dst.res,
+                        dst.ymax - (row as f64 + 0.5) * dst.res,
+                    ]
+                })
+            })
+            .collect();
+        return crate::kriging::krige(points, values, &centres);
+    }
     let valid: Vec<(Point, f64)> = points
         .iter()
         .zip(values)
@@ -134,11 +152,12 @@ pub fn to_grid(
                     })
                     .map_or(f64::NAN, |(_, v)| v),
                 PointMethod::Idw { power } => idw(&valid, d2, power),
+                PointMethod::Kriging => unreachable!("kriged above"),
             };
             out.push(v);
         }
     }
-    out
+    Ok(out)
 }
 
 /// How `core/sample@1` reads a grid at a point.
@@ -225,6 +244,96 @@ pub fn from_grid(
         .collect()
 }
 
+/// What `core/clean@1` removes from a yield monitor's points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cleaning {
+    /// Values outside `[q1 - 1.5 iqr, q3 + 1.5 iqr]` (Tukey's fences) of the points left.
+    pub outliers: bool,
+    /// Points closer than this to the edge of the field, in the units of the CRS. The field is
+    /// the convex hull of the points with a value.
+    pub headland: Option<f64>,
+}
+
+/// `values` at `points` with what `how` removes set to NaN: first the headland (where the
+/// combine turns, overlaps and slows down), then the outliers among the points left.
+pub fn clean(points: &[Point], values: &[f64], how: Cleaning) -> Vec<f64> {
+    let mut out = values.to_vec();
+    if let Some(width) = how.headland {
+        let valid: Vec<Point> = points
+            .iter()
+            .zip(values)
+            .filter(|(_, v)| !v.is_nan())
+            .map(|(p, _)| *p)
+            .collect();
+        let hull = convex_hull(&valid);
+        for (p, v) in points.iter().zip(out.iter_mut()) {
+            if !v.is_nan() && to_edge(p, &hull) < width {
+                *v = f64::NAN;
+            }
+        }
+    }
+    if how.outliers {
+        let mut left: Vec<f64> = out.iter().copied().filter(|v| !v.is_nan()).collect();
+        if !left.is_empty() {
+            left.sort_by(f64::total_cmp);
+            let (q1, q3) = (
+                crate::stats::percentile(&left, 25.0),
+                crate::stats::percentile(&left, 75.0),
+            );
+            let (lo, hi) = (q1 - 1.5 * (q3 - q1), q3 + 1.5 * (q3 - q1));
+            for v in out.iter_mut() {
+                if *v < lo || *v > hi {
+                    *v = f64::NAN;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The convex hull of `points`, counter-clockwise, without repeated or collinear vertices
+/// (Andrew's monotone chain). Fewer than three vertices when the points are on a line.
+fn convex_hull(points: &[Point]) -> Vec<Point> {
+    let mut p = points.to_vec();
+    p.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    p.dedup();
+    if p.len() < 3 {
+        return p;
+    }
+    let cross = |o: &Point, a: &Point, b: &Point| {
+        (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    };
+    let mut hull: Vec<Point> = Vec::with_capacity(2 * p.len());
+    for pass in [p.clone(), p.iter().rev().copied().collect()] {
+        let start = hull.len();
+        for q in pass {
+            while hull.len() >= start + 2
+                && cross(&hull[hull.len() - 2], &hull[hull.len() - 1], &q) <= 0.0
+            {
+                hull.pop();
+            }
+            hull.push(q);
+        }
+        hull.pop();
+    }
+    hull
+}
+
+/// The distance from `p` to the boundary of `hull` (0 for a hull with no area).
+fn to_edge(p: &Point, hull: &[Point]) -> f64 {
+    if hull.len() < 3 {
+        return 0.0;
+    }
+    let segment = |a: &Point, b: &Point| {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+        ((a[0] + t * dx - p[0]).powi(2) + (a[1] + t * dy - p[1]).powi(2)).sqrt()
+    };
+    (0..hull.len())
+        .map(|i| segment(&hull[i], &hull[(i + 1) % hull.len()]))
+        .fold(f64::INFINITY, f64::min)
+}
+
 fn idw(valid: &[(Point, f64)], d2: impl Fn(&Point) -> f64, power: f64) -> f64 {
     let (mut sum, mut weight) = (0.0, 0.0);
     for (p, v) in valid {
@@ -272,10 +381,57 @@ mod tests {
     }
 
     #[test]
+    fn a_yield_monitor_cleaned_of_its_headland_and_outliers() {
+        // A 100 x 60 m field passed every 10 m; a stuck sensor reads 40 t/ha in the middle.
+        let mut points = Vec::new();
+        let mut values = Vec::new();
+        for i in 0..=10 {
+            for j in 0..=6 {
+                points.push([i as f64 * 10.0, j as f64 * 10.0]);
+                values.push(8.0 + 0.01 * (i + j) as f64);
+            }
+        }
+        let stuck = points.iter().position(|p| *p == [50.0, 30.0]).unwrap();
+        values[stuck] = 40.0;
+        let both = Cleaning {
+            outliers: true,
+            headland: Some(15.0),
+        };
+        let out = clean(&points, &values, both);
+        let kept = |p: &Point| !out[points.iter().position(|q| q == p).unwrap()].is_nan();
+        // 15 m from the edge leaves x in 20..=80 and y in 20..=40, without the stuck sensor.
+        assert!(!kept(&[10.0, 30.0]) && !kept(&[50.0, 10.0]) && !kept(&[50.0, 30.0]));
+        assert!(kept(&[20.0, 20.0]) && kept(&[80.0, 40.0]));
+        assert_eq!(out.iter().filter(|v| !v.is_nan()).count(), 7 * 3 - 1);
+        // Only the outliers: the stuck sensor goes and the rest stays.
+        let only = clean(
+            &points,
+            &values,
+            Cleaning {
+                outliers: true,
+                headland: None,
+            },
+        );
+        assert_eq!(only.iter().filter(|v| v.is_nan()).count(), 1);
+        // Points on a line have no inside, so a headland leaves none.
+        let line = [[0.0, 0.0], [5.0, 0.0], [10.0, 0.0]];
+        let gone = clean(
+            &line,
+            &[1.0; 3],
+            Cleaning {
+                outliers: false,
+                headland: Some(1.0),
+            },
+        );
+        assert!(gone.iter().all(|v| v.is_nan()));
+    }
+
+    #[test]
     fn method_spellings() {
         assert_eq!(point_method_word("inverse_distance"), Some("idw"));
         assert_eq!(point_method_word("nearest-neighbour"), Some("nearest"));
-        assert_eq!(point_method_word("kriging"), None);
+        assert_eq!(point_method_word("ordinary-kriging"), Some("kriging"));
+        assert_eq!(point_method_word("spline"), None);
     }
 
     #[test]
@@ -285,19 +441,19 @@ mod tests {
         let points = [[5.0, 5.0], [35.0, 5.0], [20.0, 5.0]];
         let values = [1.0, 4.0, f64::NAN];
         let all = (0, 0, 4, 1);
-        let near = to_grid(&points, &values, &g, all, PointMethod::Nearest);
+        let near = to_grid(&points, &values, &g, all, PointMethod::Nearest).unwrap();
         assert_eq!(near, vec![1.0, 1.0, 4.0, 4.0]);
-        let idw = to_grid(&points, &values, &g, all, PointMethod::Idw { power: 2.0 });
+        let idw = to_grid(&points, &values, &g, all, PointMethod::Idw { power: 2.0 }).unwrap();
         // At x = 15: weights 1/100 and 1/400 -> (1 * 4 + 4 * 1) / 5 = 1.6.
         assert_eq!(idw[0], 1.0);
         assert!((idw[1] - 1.6).abs() < 1e-12);
         assert!((idw[2] - 3.4).abs() < 1e-12);
         assert_eq!(idw[3], 4.0);
-        let none = to_grid(&points, &[f64::NAN; 3], &g, all, PointMethod::Nearest);
+        let none = to_grid(&points, &[f64::NAN; 3], &g, all, PointMethod::Nearest).unwrap();
         assert!(none.iter().all(|v| v.is_nan()));
         // A part of the grid gives the same pixels as the whole.
         assert_eq!(
-            to_grid(&points, &values, &g, (2, 0, 4, 1), PointMethod::Nearest),
+            to_grid(&points, &values, &g, (2, 0, 4, 1), PointMethod::Nearest).unwrap(),
             vec![4.0, 4.0]
         );
     }

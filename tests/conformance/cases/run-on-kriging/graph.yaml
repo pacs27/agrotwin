@@ -1,0 +1,7 @@
+ir: agrotwin/1
+nodes:
+  # four readings on the pixel centres of a 2 x 2 grid of 10 m, and one between them
+  - { id: harvest, op: core/input@1, params: { units: kg/ha, crs: 25830, points: [[500005, 4600015], [500015, 4600015], [500005, 4600005], [500015, 4600005], [500011, 4600009]] } }
+  - { id: flat, op: core/input@1, params: { units: kg/ha, crs: 25830, points: [[500005, 4600015], [500015, 4600015], [500005, 4600005], [500030, 4600030]] } }
+  - { id: yield_map, op: core/on@1, inputs: [harvest], params: { method: kriging, resolution: 10m, bbox: [500000, 4600000, 500020, 4600020] } }
+  - { id: flat_map, op: core/on@1, inputs: [flat], params: { method: kriging, resolution: 10m, bbox: [500000, 4600000, 500020, 4600020] } }

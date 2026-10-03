@@ -4,7 +4,7 @@
 alignment, validation, planning) lives in the engine and comes back as an `AgrotwinError`.
 """
 
-from . import hub
+from . import hub, ops
 from ._native import (
     AgrotwinError,
     Cache,
@@ -54,6 +54,7 @@ __all__ = [
     "model_ref",
     "next_time",
     "normalized",
+    "ops",
     "plan",
     "read_file",
     "run",
