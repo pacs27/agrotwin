@@ -44,7 +44,12 @@ def test_a_new_scene_is_the_only_one_read(tmp_path):
     w, h, values, times = kc.load()
     assert (w, h) == (3, 2) and times[0] == "2026-07-01T00:00:00Z" and len(times) == 3
     assert values[7] == pytest.approx(1.44 * 2.1 - 0.1)
-    assert reads == ["2026-07-01T00:00:00Z", "2026-07-02T00:00:00Z", "2026-07-03T00:00:00Z"]
+    # Scenes are read in parallel, in any order.
+    assert sorted(reads) == [
+        "2026-07-01T00:00:00Z",
+        "2026-07-02T00:00:00Z",
+        "2026-07-03T00:00:00Z",
+    ]
     assert tw.last_run["ndvi"] == {"computed": 3, "cached": 0}
 
     days.append(5)
