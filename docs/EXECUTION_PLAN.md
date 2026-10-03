@@ -251,7 +251,15 @@ Goal (docs/ROADMAP.md): from script to system. Done when case 11.3 (N prescripti
 - **Check:** `just check`; `stats::tests`, `kriging::tests` (a trend's variogram, kriging honours the points and keeps a constant, merged points, a system solved with numpy), `zones::tests` (two groups, any order and scale, a ramp in three), `points::tests::a_yield_monitor_cleaned_of_its_headland_and_outliers`; `engine/tests/field_ops.rs` (a 200 x 100 m field: the headland and a stuck sensor go, the kriged map keeps the two halves, zone 1 is the low one, each zone's p75 on its pixels, the dose matches the rule, the same for tiles of 1, 3 and 256; too many zones and bad params refused with fixes); 9 new conformance cases (99/99 in Rust and through the binding); `bindings/python/tests/test_field_ops.py` (the same field from Python, checked against numpy's percentile).
 
 ### Planned
-- D28 · Case 11.3 end to end on synthetic data: a new scene arrives and the N prescription and its ISOXML are rewritten by themselves, recomputing only what changed.
+
+Reprioritized by the owner (2026-10-03): first a framework that works on real data and a UI to use it; use cases (11.3 end to end, 11.5), domain plugins (EPANET) and more languages come after. Each step is detailed when it starts.
+
+- D28 · The engine describes itself: every op with its inputs, its params as JSON Schema (accepted forms and canonical form), the catalog variables and their units, as one JSON document the UI and agents read (`describe`).
+- D29 · Real data in and out: Sentinel-2 through STAC (Earth Search, no key) as a timed source that downloads only the field's window, daily weather from Open-Meteo, the field from a GeoJSON boundary, and COG/GeoJSON outputs. Network tests stay out of `just check`; recorded fixtures are synthetic.
+- D30 · `agrotwin serve`: a local HTTP server in the Python package, thin over the engine (describe, add a node and get its spec or its error with `fix`, plan, run, results as tiles or files, load and save `.twin.yaml`). No semantics in the server.
+- D31 · Web node editor v1 (`web/`): nodes with ports coloured by variable, an inspector with the spec and errors with their fix, run, and the result on a MapLibre map; reads and writes `.twin.yaml`.
+- D32 · Web editor v2: triggers, scenarios and what a run recomputed.
+- Later: case 11.3 end to end (a new scene rewrites the N prescription and its ISOXML), phase 3b (EPANET), phases 4 and 5.
 
 ---
 
