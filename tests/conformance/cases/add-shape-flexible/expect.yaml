@@ -1,0 +1,14 @@
+add: true
+specs:
+  plot:
+    kind: shape
+    units: "1"
+    crs: "EPSG:4326"
+    shape: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.951], [-3.001, 37.949]]]}
+  inner: {kind: shape, crs: "EPSG:4326"}
+  ndvi: {kind: source, variable: ndvi, units: "1", crs: "EPSG:32630", resolution: 10m}
+  cut: {kind: pointwise, variable: ndvi, units: "1", crs: "EPSG:32630", resolution: 10m}
+normalized:
+  plot: {geometry: its Polygon}
+  inner: {distance: -10m}
+  ndvi: {start: "2026-09-01T00:00:00Z", end: "2026-09-30T00:00:00Z"}

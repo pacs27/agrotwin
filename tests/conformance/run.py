@@ -103,7 +103,7 @@ def rust_outcome(graph_file: Path, binary: str = "twin-check") -> dict:
         "-p",
         "agrotwin-engine",
         "--features",
-        "gdal",
+        "gdal,geos",
         "--bin",
         binary,
     ]
@@ -152,8 +152,8 @@ def add_mismatch(want: dict, got: dict) -> str | None:
 
 def rust_run(graph_file: Path, inputs: dict, tile: int) -> dict:
     """Run a graph through the engine's `twin-run` binary with `inputs` bound and tiles of `tile`."""
-    # `core/reproject@1` runs on GDAL.
-    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-engine", "--features", "gdal"]
+    # `core/reproject@1` runs on GDAL, the shape ops on GEOS.
+    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-engine", "--features", "gdal,geos"]
     done = subprocess.run(
         [*cmd, "--bin", "twin-run", "--", str(graph_file), "--tile", str(tile)],
         input=json.dumps(inputs),
@@ -201,7 +201,7 @@ def run_mismatch(expect: dict, graph_file: Path, impl: str = "rust") -> str | No
 
 def rust_fmt(graph_file: Path) -> str | dict:
     """The graph as the engine's `twin-fmt` writes it, or its error as `{code, where, fix}`."""
-    cmd = ["cargo", "run", "--features", "gdal", "--quiet", "-p", "agrotwin-engine"]
+    cmd = ["cargo", "run", "--features", "gdal,geos", "--quiet", "-p", "agrotwin-engine"]
     out = subprocess.run(
         [*cmd, "--bin", "twin-fmt", "--", str(graph_file)],
         cwd=ROOT,

@@ -23,7 +23,9 @@ def test_the_engine_lists_and_describes_its_connectors():
     assert "sentinel2/ndvi@1" in ops and "openmeteo/et0@1" in ops
     described = {o["op"]: o for o in agrotwin.describe()["ops"]}
     ndvi = described["sentinel2/ndvi@1"]
-    assert ndvi["origin"] == "connector" and ndvi["inputs"]["max"] == 0
+    assert ndvi["origin"] == "connector"
+    # Its field comes from its `boundary`, or from a shape connected to it.
+    assert ndvi["inputs"] == {"min": 0, "max": 1, "names": ["field"]}
     params = {p["name"]: p for p in ndvi["params"]}
     assert params["start"]["required"] and params["resolution"]["default"] == "10m"
     assert {"from": "20%", "to": 20.0} in params["cloud_max"]["spellings"]

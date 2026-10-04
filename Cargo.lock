@@ -7,6 +7,7 @@ name = "agrotwin-engine"
 version = "0.0.0"
 dependencies = [
  "agrotwin-gdal",
+ "geos",
  "hmac-sha256",
  "ort",
  "serde",
@@ -213,6 +214,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cceef1cc08a1f031c5717cb645bb361a3114470cc142cc96bc5e62b79695632e"
 dependencies = [
  "bindgen",
+ "pkg-config",
+ "semver",
+]
+
+[[package]]
+name = "geos"
+version = "11.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b131d80ad838c8e5b9e0d31482f893961267fbd29903ea1b6a1565d814b07e5"
+dependencies = [
+ "geos-sys",
+ "libc",
+]
+
+[[package]]
+name = "geos-sys"
+version = "2.0.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1bd0fc1bcdc69e16138f10ea038a3ef9f83931eb0d75a903543ca683e8b75d56"
+dependencies = [
+ "libc",
  "pkg-config",
  "semver",
 ]

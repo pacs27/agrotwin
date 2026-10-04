@@ -1,0 +1,2 @@
+add: true
+error: {code: EmptyShape, where: /nodes/2/inputs}

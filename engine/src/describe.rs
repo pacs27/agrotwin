@@ -98,6 +98,11 @@ pub const SECTORS: &[(&str, &str, &str)] = &[
         "Your own maps and readings, and fixed numbers.",
     ),
     (
+        "shapes",
+        "Shapes",
+        "Your fields and parts of them, drawn on the map or loaded from a file: join them, overlap them, cut one out of another.",
+    ),
+    (
         "weather",
         "Weather",
         "Daily weather at the field, downloaded for you.",
@@ -166,6 +171,18 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
      "The same map in another coordinate system, so that it lines up with maps made in that system."),
     ("core/sample@1", "map", "Read map at points",
      "The value of a map at each point, for example the NDVI at each sensor."),
+    ("core/shape@1", "shapes", "Shape",
+     "A field or a part of it, drawn on the map or loaded from a file (SIGPAC, QGIS). Connect it to a satellite or weather node to read data only there."),
+    ("core/union@1", "shapes", "Join",
+     "One shape out of several, for example two plots farmed together."),
+    ("core/intersection@1", "shapes", "Overlap",
+     "Only the part two shapes share, for example the part of a plot inside an irrigation sector."),
+    ("core/difference@1", "shapes", "Cut out",
+     "The first shape without the second, for example the plot without its pond (join several to cut them all out)."),
+    ("core/buffer@1", "shapes", "Grow / shrink",
+     "The shape a few metres larger, or smaller with a negative distance, for example the plot without 10 m of headland."),
+    ("core/mask@1", "map", "Cut to shape",
+     "Keeps a map only inside a shape; outside it, the map is empty."),
     ("core/clean@1", "zones", "Clean yield data",
      "Drops the yield monitor readings that cannot be trusted: those near the edge of the field and the extreme ones."),
     ("core/management_zones@1", "zones", "Management zones",
@@ -572,6 +589,77 @@ fn build() -> Vec<Op> {
             ],
         ),
         op(
+            "core/shape@1",
+            "A shape (polygons with no values) given as GeoJSON in WGS 84; its geometry is in its spec.",
+            &[Shape],
+            inputs(0, Some(0), &[]),
+            vec![param(
+                "geometry",
+                "The shape, a GeoJSON Polygon or MultiPolygon in WGS 84 (`[longitude, latitude]`).",
+                json!({
+                    "type": "object",
+                    "required": ["type", "coordinates"],
+                    "properties": {
+                        "type": {"enum": ["Polygon", "MultiPolygon"]},
+                        "coordinates": {"type": "array"},
+                    },
+                }),
+            )
+            .required()
+            .reads(&[
+                (
+                    json!({"type": "Feature", "properties": {}, "geometry": square(true)}),
+                    square(true),
+                ),
+                (square(false), square(true)),
+            ])],
+        ),
+        op(
+            "core/union@1",
+            "The union of two or more shapes (GEOS).",
+            &[Shape],
+            inputs(2, None, &["shape"]),
+            vec![],
+        ),
+        op(
+            "core/intersection@1",
+            "The intersection of two shapes (GEOS); an error when they do not overlap.",
+            &[Shape],
+            inputs(2, Some(2), &["a", "b"]),
+            vec![],
+        ),
+        op(
+            "core/difference@1",
+            "The first shape minus the second (GEOS).",
+            &[Shape],
+            inputs(2, Some(2), &["shape", "minus"]),
+            vec![],
+        ),
+        op(
+            "core/buffer@1",
+            "The shape grown by `distance` (shrunk when negative), in metres in its UTM zone (GEOS).",
+            &[Shape],
+            inputs(1, Some(1), &["shape"]),
+            vec![param(
+                "distance",
+                "How far to grow the shape, in metres; negative shrinks it.",
+                json!({"type": "string", "pattern": "^-?[0-9.]+m$", "examples": ["10m", "-10m"]}),
+            )
+            .required()
+            .reads(&[(json!("-10 metres"), json!("-10m")), (json!(10), json!("10m"))])],
+        ),
+        op(
+            "core/mask@1",
+            "A layer on a grid with the pixels whose centre is outside a shape (`[layer, shape]`) set to nodata.",
+            &[Pointwise],
+            inputs(1, Some(2), &["layer", "shape"]),
+            vec![param(
+                "boundary",
+                "The shape as GeoJSON in WGS 84, when no shape is connected.",
+                json!({"type": "object"}),
+            )],
+        ),
+        op(
             "core/management_zones@1",
             "Pixels grouped into `n` zones by k-means over the inputs; zone 1 is where they are lowest.",
             &[Global],
@@ -599,19 +687,21 @@ pub fn builtin(op: &str) -> Option<&'static Op> {
 }
 
 /// The params of every connector: where, at what pixel size and when.
+/// A small field as GeoJSON, with its ring closed or not, for the spellings of a geometry.
+fn square(close: bool) -> Value {
+    let mut ring = vec![
+        json!([-4.81, 37.89]),
+        json!([-4.8, 37.89]),
+        json!([-4.8, 37.9]),
+        json!([-4.81, 37.9]),
+    ];
+    if close {
+        ring.push(json!([-4.81, 37.89]));
+    }
+    json!({"type": "Polygon", "coordinates": [ring]})
+}
+
 fn area_params() -> Vec<Param> {
-    let square = |close: bool| {
-        let mut ring = vec![
-            json!([-4.81, 37.89]),
-            json!([-4.8, 37.89]),
-            json!([-4.8, 37.9]),
-            json!([-4.81, 37.9]),
-        ];
-        if close {
-            ring.push(json!([-4.81, 37.89]));
-        }
-        json!({"type": "Polygon", "coordinates": [ring]})
-    };
     let mut crs = crs();
     crs.summary = "Coordinate reference system of the grid, as an EPSG code; with a `boundary`, the field's UTM zone by default.".to_string();
     let when =
@@ -672,7 +762,7 @@ fn connector(
             name,
             summary,
             &[Kind::Source],
-            inputs(0, Some(0), &[]),
+            inputs(0, Some(1), &["field"]),
             params,
         )
     }

@@ -30,6 +30,7 @@ mod reproject;
 pub mod scenario;
 #[cfg(feature = "gdal")]
 pub mod sentinel2;
+pub mod shape;
 pub mod sink;
 pub mod stats;
 pub mod time;

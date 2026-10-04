@@ -21,6 +21,7 @@ use crate::grid::{self, Bbox, Grid, Method};
 use crate::ir::{Graph, Node};
 use crate::plugin::Registry;
 use crate::points::{self, Point, PointMethod, SampleMethod};
+use crate::shape;
 use crate::stats;
 use crate::time::{Freq, FREQ_HELP};
 use crate::units::{self, Terms, Unit};
@@ -45,6 +46,9 @@ pub enum Kind {
     /// `core/management_zones@1`, a per-zone result put back on a grid): computed once over the
     /// whole grid, then read like an input by the tiles.
     Global,
+    /// A shape: polygons with no values (a field, a part of it), computed when the node is added
+    /// and read by the ops that take a field ([`crate::shape`]).
+    Shape,
 }
 
 /// Inferred description of a node's output. `variable` is a catalog alias and is only set when
@@ -70,6 +74,10 @@ pub struct Spec {
     /// [`crate::points`]). A layer has points or a grid, never both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub points: Option<Vec<Point>>,
+    /// The geometry of a shape (kind `shape`): a GeoJSON `Polygon` or `MultiPolygon` in WGS 84,
+    /// computed when the node is added (see [`crate::shape`]). A shape has no values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -95,6 +103,10 @@ pub enum Code {
     InvalidUnit,
     UnitMismatch,
     Misaligned,
+    /// A shape where a layer with values goes, or the other way round.
+    WrongInputKind,
+    /// A shape op that leaves no area (shapes that do not overlap, a buffer that eats it all).
+    EmptyShape,
 }
 
 impl Code {
@@ -110,6 +122,8 @@ impl Code {
             Code::InvalidUnit => "InvalidUnit",
             Code::UnitMismatch => "UnitMismatch",
             Code::Misaligned => "Misaligned",
+            Code::WrongInputKind => "WrongInputKind",
+            Code::EmptyShape => "EmptyShape",
         }
     }
 }
@@ -229,6 +243,8 @@ impl Session {
         let plugin = self.plugins.get(&node.op).cloned();
         let arity = match (describe::builtin(&node.op), &plugin) {
             (Some(op), _) => Arity::of(op.inputs.min, op.inputs.max),
+            // A connector reads its field from a param, or from a connected shape.
+            (None, Some(_)) if crate::connectors::is_connector(&node.op) => Arity::Range(0, 1),
             (None, Some(p)) => {
                 let (lo, hi) = p.manifest().inputs;
                 Arity::Range(lo, hi)
@@ -284,7 +300,77 @@ impl Session {
             };
             inputs.push(spec);
         }
+        // A param the op does not have is the first thing to fix, whatever is connected.
+        if describe::builtin(&node.op).is_some() {
+            check_params(node)?;
+        }
+        for (j, spec) in inputs.iter().enumerate() {
+            let want = shape::takes_shape(&node.op, j);
+            let have = spec.kind == Kind::Shape;
+            if want != have {
+                let name = &node.inputs[j];
+                let (detail, fix) = if have {
+                    (
+                        format!("`{name}` is a shape: it says where, and has no values to compute with"),
+                        "connect it to a satellite or weather node's field, or to Cut to shape; connect a layer with values here",
+                    )
+                } else {
+                    (
+                        format!(
+                            "`{}` takes a shape here, and `{name}` is a layer with values",
+                            node.op
+                        ),
+                        "connect a shape (draw one with core/shape@1)",
+                    )
+                };
+                return Err(error(
+                    Code::WrongInputKind,
+                    &format!("/inputs/{j}"),
+                    detail,
+                    fix,
+                ));
+            }
+        }
         let spec = match node.op.as_str() {
+            op if shape::is_shape_op(op) => {
+                check_params(node)?;
+                shape::infer(node, &inputs)?
+            }
+            "core/mask@1" => infer_mask(node, &inputs)?,
+            op if crate::connectors::is_connector(op) && inputs.len() == 1 => {
+                let op = plugin.as_ref().expect("a connector is registered");
+                check_names(
+                    node,
+                    &op.manifest()
+                        .params
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>(),
+                )?;
+                if let Some(key) = ["boundary", "bbox"]
+                    .into_iter()
+                    .find(|k| node.params.contains_key(*k))
+                {
+                    return Err(error(
+                        Code::InvalidParam,
+                        &format!("/params/{key}"),
+                        format!("`{key}` and the connected shape both say where to read"),
+                        format!("drop `{key}`, or disconnect the shape"),
+                    ));
+                }
+                let mut params = node.params.clone();
+                params.insert(
+                    "boundary".to_string(),
+                    inputs[0].shape.clone().expect("a shape"),
+                );
+                let spec = op.infer(&[], &params).map_err(|mut e| {
+                    if e.r#where == "/params/boundary" {
+                        e.r#where = "/inputs/0".to_string();
+                    }
+                    e
+                })?;
+                Registry::check_spec(&node.op, spec)?
+            }
             _ if plugin.is_some() => {
                 let op = plugin.as_ref().expect("checked");
                 let allowed: Vec<&str> = op.manifest().params.iter().map(String::as_str).collect();
@@ -412,6 +498,7 @@ impl Session {
             resolution,
             bbox,
             points,
+            shape: None,
         })
     }
 }
@@ -710,29 +797,55 @@ pub fn normalize_node(
                 );
                 out.params.insert("cloud_max".to_string(), to);
             }
-            if let Some(value) = out.params.get("boundary") {
-                let (boundary, rewritten) = crate::field::Boundary::read(value).map_err(|why| {
-                    error(
-                        Code::InvalidParam,
-                        "/params/boundary",
-                        why,
-                        crate::connectors::BOUNDARY_FIX,
-                    )
-                })?;
-                if rewritten {
-                    let from = value.get("type").and_then(Value::as_str).unwrap_or("");
+        }
+        "core/buffer@1" => {
+            if let Some(value) = out.params.get("distance") {
+                let to = shape::distance_canonical(value)?;
+                if value.as_str() != Some(to.as_str()) {
+                    let from = value
+                        .as_str()
+                        .map_or_else(|| value.to_string(), str::to_string);
                     changed.insert(
-                        "boundary".to_string(),
+                        "distance".to_string(),
                         Rewrite {
-                            from: format!("a {from}"),
-                            to: format!("its {}", boundary.kind()),
+                            from,
+                            to: to.clone(),
                         },
                     );
                 }
-                out.params.insert("boundary".to_string(), boundary.value());
+                out.params.insert("distance".to_string(), Value::String(to));
             }
         }
         _ => {}
+    }
+    // A field, wherever it is written: a connector's or a mask's `boundary`, a shape's `geometry`.
+    let geometry_key = match node.op.as_str() {
+        "core/shape@1" => Some("geometry"),
+        op if shape::reads_boundary(op) => Some("boundary"),
+        _ => None,
+    };
+    if let Some(key) = geometry_key {
+        if let Some(value) = out.params.get(key) {
+            let (boundary, rewritten) = crate::field::Boundary::read(value).map_err(|why| {
+                error(
+                    Code::InvalidParam,
+                    &format!("/params/{key}"),
+                    why,
+                    crate::connectors::BOUNDARY_FIX.replace("boundary", key),
+                )
+            })?;
+            if rewritten {
+                let from = value.get("type").and_then(Value::as_str).unwrap_or("");
+                changed.insert(
+                    key.to_string(),
+                    Rewrite {
+                        from: format!("a {from}"),
+                        to: format!("its {}", boundary.kind()),
+                    },
+                );
+            }
+            out.params.insert(key.to_string(), boundary.value());
+        }
     }
     if matches!(
         node.op.as_str(),
@@ -1004,6 +1117,7 @@ fn infer_expr(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
         resolution: shared.resolution,
         bbox: shared.bbox,
         points: shared.points,
+        shape: None,
     })
 }
 
@@ -1050,6 +1164,7 @@ fn infer_where(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
         resolution: shared.resolution,
         bbox: shared.bbox,
         points: shared.points,
+        shape: None,
     })
 }
 
@@ -1097,6 +1212,46 @@ fn infer_clip(node: &Node, input: &Spec) -> Result<Spec, Error> {
         resolution: input.resolution.clone(),
         bbox: input.bbox,
         points: input.points.clone(),
+        shape: None,
+    })
+}
+
+/// `core/mask@1`: a layer on a grid with the pixels outside a shape set to nodata. The shape is
+/// its second input, or (once [`shape::lower`] has run, or written by hand) its `boundary` param.
+fn infer_mask(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
+    check_params(node)?;
+    let has_boundary = node.params.contains_key("boundary");
+    match (inputs.len(), has_boundary) {
+        (2, true) => {
+            return Err(error(
+                Code::InvalidParam,
+                "/params/boundary",
+                "`boundary` and the connected shape both say what to keep",
+                "drop `boundary`, or disconnect the shape",
+            ))
+        }
+        (1, false) => {
+            return Err(error(
+                Code::WrongArity,
+                "/inputs",
+                "`core/mask@1` needs the shape to cut to",
+                "connect a shape as its second input",
+            ))
+        }
+        _ => {}
+    }
+    let layer = inputs[0];
+    let (Some(_), Some(_), Some(_)) = (&layer.crs, &layer.resolution, &layer.bbox) else {
+        return Err(error(
+            Code::Misaligned,
+            "/inputs/0",
+            format!("`{}` is not a map on a grid with a CRS", node.inputs[0]),
+            "cut a map (a grid with `crs`, `resolution` and `bbox`); put points on a grid first with core/on@2",
+        ));
+    };
+    Ok(Spec {
+        kind: Kind::Pointwise,
+        ..layer.clone()
     })
 }
 
@@ -1212,6 +1367,7 @@ impl Session {
                 resolution: values.resolution.clone(),
                 bbox: values.bbox,
                 points: values.points.clone(),
+                shape: None,
             });
         }
         match optional_str(node, "to")? {
@@ -1256,6 +1412,7 @@ impl Session {
             resolution: shared.resolution,
             bbox: shared.bbox,
             points: shared.points,
+            shape: None,
         })
     }
 }
@@ -1314,6 +1471,7 @@ impl Session {
             resolution: input.resolution.clone(),
             bbox: input.bbox,
             points: input.points.clone(),
+            shape: None,
         })
     }
 }
@@ -1407,6 +1565,7 @@ impl Session {
             resolution: Some(res),
             bbox: Some(bbox),
             points: None,
+            shape: None,
         })
     }
 }
@@ -1546,6 +1705,7 @@ impl Session {
             resolution: Some(res),
             bbox: Some(bbox),
             points: None,
+            shape: None,
         })
     }
 }
@@ -1600,6 +1760,7 @@ impl Session {
             resolution: None,
             bbox: None,
             points: Some(points.clone()),
+            shape: None,
         })
     }
 }
@@ -1730,6 +1891,7 @@ impl Session {
             resolution: Some(res),
             bbox: Some(bbox),
             points: None,
+            shape: None,
         })
     }
 }
@@ -1846,6 +2008,7 @@ fn infer_on_zones(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
         resolution: zones.resolution.clone(),
         bbox: zones.bbox,
         points: None,
+        shape: None,
     })
 }
 
@@ -1956,6 +2119,7 @@ fn infer_zones(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
         resolution: shared.resolution,
         bbox: shared.bbox,
         points: None,
+        shape: None,
     })
 }
 
@@ -2054,6 +2218,7 @@ fn infer_focal_mean(node: &Node, input: &Spec) -> Result<Spec, Error> {
         resolution: input.resolution.clone(),
         bbox: input.bbox,
         points: input.points.clone(),
+        shape: None,
     })
 }
 
@@ -2120,6 +2285,7 @@ fn aligned(inputs: &[&Spec]) -> Result<Spec, Error> {
         resolution: shared.resolution,
         bbox: shared.bbox,
         points: shared.points,
+        shape: None,
     })
 }
 
@@ -2208,6 +2374,7 @@ fn infer_convert(node: &Node, input: &Spec) -> Result<Spec, Error> {
         resolution: input.resolution.clone(),
         bbox: input.bbox,
         points: input.points.clone(),
+        shape: None,
     })
 }
 

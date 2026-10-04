@@ -38,6 +38,7 @@ impl Operator for Scenes {
             resolution: self.grid.then(|| "10m".into()),
             bbox: self.grid.then_some([0.0, 0.0, 30.0, 20.0]),
             points: None,
+            shape: None,
         })
     }
 

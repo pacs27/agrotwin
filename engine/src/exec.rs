@@ -288,6 +288,8 @@ struct Run<'a> {
     cleans: HashMap<usize, (Vec<Point>, Cleaning)>,
     /// The statistic of each `core/aggregate@1` node over space, by node index.
     stats: HashMap<usize, String>,
+    /// The shape each `core/mask@1` node keeps, in the CRS of its grid, and that grid.
+    masks: HashMap<usize, (crate::field::Boundary, grid::Bbox, f64)>,
     /// Whole results of the global nodes (kind `global`), computed once by the first tile that
     /// reads them.
     whole: std::cell::RefCell<HashMap<usize, std::rc::Rc<Vec<f64>>>>,
@@ -310,7 +312,7 @@ pub fn execute(
     want: &[&str],
     options: Options,
 ) -> Result<HashMap<String, Raster>, Error> {
-    let graph = &graph::normalize_graph(graph)?;
+    let graph = &lowered(graph, want, &options)?;
     let specs = Session::builtin()
         .with_plugins(options.plugins.clone())
         .add_graph(graph)?;
@@ -363,7 +365,12 @@ pub fn execute(
     let mut reprojections = HashMap::new();
     let mut cleans = HashMap::new();
     let mut stats = HashMap::new();
+    let mut masks = HashMap::new();
     for (i, node) in graph.nodes.iter().enumerate() {
+        if node.op == "core/mask@1" {
+            masks.insert(i, mask_of(node, &specs[&node.id])?);
+            continue;
+        }
         if node.op == "core/clean@1" {
             let src = &specs[&node.inputs[0]];
             let points = src.points.clone().expect("checked by graph.add");
@@ -576,6 +583,7 @@ pub fn execute(
         kept,
         cleans,
         stats,
+        masks,
         whole: Default::default(),
         shapes,
         fallback,
@@ -661,6 +669,45 @@ pub fn execute(
         out.remove(&graph.nodes[i].id);
     }
     Ok(out)
+}
+
+/// `graph` canonical and with its shapes lowered ([`crate::shape::lower`]); a shape cannot be
+/// asked for, since it has no values.
+fn lowered(graph: &Graph, want: &[&str], options: &Options) -> Result<Graph, Error> {
+    let graph = graph::normalize_graph(graph)?;
+    let specs = Session::builtin()
+        .with_plugins(options.plugins.clone())
+        .add_graph(&graph)?;
+    if let Some(id) = want
+        .iter()
+        .find(|id| specs.get(**id).is_some_and(|s| s.kind == Kind::Shape))
+    {
+        return Err(error(
+            Code::BadInput,
+            format!("`{id}` is a shape: it says where, and has no values to compute"),
+            "draw it from its spec (`spec.shape`), or ask for a node that reads it",
+        ));
+    }
+    Ok(crate::shape::lower(&graph, &specs))
+}
+
+/// What a `core/mask@1` node keeps: its `boundary` in the CRS of its grid.
+fn mask_of(node: &Node, spec: &Spec) -> Result<(crate::field::Boundary, grid::Bbox, f64), Error> {
+    let value = node.params.get("boundary").expect("lowered or written");
+    let (boundary, _) = crate::field::Boundary::read(value).expect("checked by graph.add");
+    let crs = spec.crs.as_deref().expect("checked by graph.add");
+    let projected = boundary.to_crs(crs).map_err(|(detail, fix)| {
+        error(
+            Code::BadInput,
+            format!("cannot cut `{}` to its shape: {detail}", node.id),
+            fix,
+        )
+    })?;
+    let (Some(b), Some(r)) = (&spec.bbox, &spec.resolution) else {
+        unreachable!("checked by graph.add")
+    };
+    let res = Grid::new(b, r).expect("checked by graph.add").res;
+    Ok((projected, *b, res))
 }
 
 /// The statistic of a `core/aggregate@1` node over space: its `stat`, or the catalog's for its
@@ -847,7 +894,7 @@ pub fn execute_series(
     want: &[&str],
     options: Options,
 ) -> Result<HashMap<String, Series>, Error> {
-    let graph = &graph::normalize_graph(graph)?;
+    let graph = &lowered(graph, want, &options)?;
     let specs = Session::builtin()
         .with_plugins(options.plugins.clone())
         .add_graph(graph)?;
@@ -1680,6 +1727,19 @@ impl Run<'_> {
                 vec![v; w * h]
             }
             "core/input@1" => window(&self.inputs[&node.id], region),
+            "core/mask@1" => {
+                let a = self.eval(self.index[node.inputs[0].as_str()], region, cache)?;
+                let mut values = a.to_vec();
+                let (shape, bbox, res) = &self.masks[&i];
+                let at = crate::plugin::Window {
+                    x: region.x0,
+                    y: region.y0,
+                    width: w,
+                    height: h,
+                };
+                crate::field::mask(&mut values, shape, bbox, *res, at);
+                values
+            }
             "core/add@1" | "core/mul@1" => {
                 let a = self.eval(self.index[node.inputs[0].as_str()], region, cache)?;
                 let b = self.eval(self.index[node.inputs[1].as_str()], region, cache)?;

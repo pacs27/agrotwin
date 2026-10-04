@@ -115,6 +115,7 @@ pub fn read_file(
             resolution,
             bbox,
             points: None,
+            shape: None,
         },
         georef,
     })
@@ -216,6 +217,7 @@ fn read_geojson(path: &Path, units: &str, property: &str) -> Result<Layer, Error
             resolution: None,
             bbox: None,
             points: Some(points),
+            shape: None,
         },
         georef: None,
     })

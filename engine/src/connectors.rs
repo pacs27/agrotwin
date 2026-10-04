@@ -275,6 +275,7 @@ impl Area {
             resolution: Some(self.resolution.clone()),
             bbox: Some(self.bbox),
             points: None,
+            shape: None,
         }
     }
 }

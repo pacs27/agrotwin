@@ -56,6 +56,7 @@ impl Operator for Scale {
             resolution: None,
             bbox: None,
             points: None,
+            shape: None,
         })
     }
 
@@ -252,6 +253,7 @@ fn plugin_specs_are_canonicalized_and_checked() {
         resolution: None,
         bbox: None,
         points: None,
+        shape: None,
     };
     let add = |s: Spec| {
         let mut r = Registry::new();
@@ -290,6 +292,7 @@ impl Operator for Columns {
             resolution: None,
             bbox: None,
             points: None,
+            shape: None,
         })
     }
     fn compute(&self, _: &[&[f64]], _: &Params, w: Window) -> Result<Vec<f64>, PluginError> {

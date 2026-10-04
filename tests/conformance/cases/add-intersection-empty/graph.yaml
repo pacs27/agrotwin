@@ -1,0 +1,12 @@
+ir: agrotwin/1
+nodes:
+  - id: north
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.949]]]}
+  - id: south
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.001, 37.94], [-2.999, 37.94], [-2.999, 37.941], [-3.001, 37.94]]]}
+  # the two fields do not overlap: nothing is left
+  - {id: both, op: core/intersection@1, inputs: [north, south]}

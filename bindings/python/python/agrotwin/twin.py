@@ -149,6 +149,12 @@ class Twin:
             params["start"], params["end"] = period.split("/", 1)
         return params
 
+    def shape(self, geometry: dict, name: str | None = None) -> Layer:
+        """A field or a part of it, as GeoJSON in WGS 84 (a Polygon, a MultiPolygon, a Feature):
+        connect it to a connector (`tw.sentinel2.ndvi(field=plot)`) or cut a map to it
+        (`ndvi.mask(plot)`). `.union`, `.intersection`, `.difference` and `.buffer` make new ones."""
+        return self._new("core/shape@1", name=name, geometry=geometry)
+
     def const(self, value: float, units: str = "1", name: str | None = None, **spec) -> Layer:
         return self._new("core/const@1", name=name, value=value, units=units, **spec)
 
@@ -522,13 +528,19 @@ class Connector:
             )
         op = f"{self._name}/{layer}@1"
 
-        def make(name: str | None = None, **params) -> Layer:
+        def make(name: str | None = None, field: Layer | None = None, **params) -> Layer:
             tw = self._twin
             if name is None and layer not in tw._nodes:
                 name = layer
-            return tw._new(op, (), name, **{**tw._where(), **params})
+            where = tw._where()
+            if field is not None:
+                where.pop("boundary", None)
+            inputs = () if field is None else (field,)
+            return tw._new(op, inputs, name, **{**where, **params})
 
-        make.__doc__ = f"The `{op}` layer on the twin's area and period."
+        make.__doc__ = (
+            f"The `{op}` layer on the twin's area (or on the shape given as `field`) and period."
+        )
         return make
 
     def __repr__(self) -> str:
@@ -724,6 +736,26 @@ class Layer:
     def where(self, then, otherwise) -> Layer:
         """Where this (a 1/0 mask) holds, `then`, else `otherwise`."""
         return self._expr("where({0}, {1}, {2})", self, then, otherwise)
+
+    def union(self, *others: Layer) -> Layer:
+        """This shape joined with the others."""
+        return self.twin._new("core/union@1", [self, *others])
+
+    def intersection(self, other: Layer) -> Layer:
+        """Only the part this shape shares with `other`."""
+        return self.twin._new("core/intersection@1", [self, other])
+
+    def difference(self, other: Layer) -> Layer:
+        """This shape with `other` cut out of it."""
+        return self.twin._new("core/difference@1", [self, other])
+
+    def buffer(self, distance) -> Layer:
+        """This shape grown by `distance` metres (`"10m"`), shrunk when it is negative."""
+        return self.twin._new("core/buffer@1", [self], distance=distance)
+
+    def mask(self, shape: Layer) -> Layer:
+        """This map, empty outside `shape`."""
+        return self.twin._new("core/mask@1", [self, shape])
 
     def clip(self, min=None, max=None) -> Layer:
         params = {k: v for k, v in (("min", min), ("max", max)) if v is not None}

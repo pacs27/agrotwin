@@ -1,0 +1,14 @@
+ir: agrotwin/1
+nodes:
+  # the field as a GeoJSON Feature with an open ring, as drawing tools export it
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry:
+        type: Feature
+        properties: {name: north}
+        geometry: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.951]]]}
+  - {id: inner, op: core/buffer@1, inputs: [plot], params: {distance: -10 metres}}
+  # the connector reads its field from the shape: no boundary, no bbox
+  - {id: ndvi, op: sentinel2/ndvi@1, inputs: [plot], params: {start: "2026-09-01", end: "2026-09-30"}}
+  - {id: cut, op: core/mask@1, inputs: [ndvi, inner]}

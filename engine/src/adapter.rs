@@ -647,6 +647,7 @@ impl Operator for CardModel {
             resolution: shared.resolution,
             bbox: shared.bbox,
             points: shared.points,
+            shape: None,
         })
     }
 
