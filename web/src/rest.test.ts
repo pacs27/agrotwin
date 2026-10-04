@@ -1,11 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { timeOf, type OpDoc, type Spec } from "./api";
-import { portColor, portKey, rampStops, SHAPE_COLOR } from "./colors";
+import type { OpDoc, Spec } from "./api";
+import { portColor, portKey, SHAPE_COLOR } from "./colors";
 import { slots } from "./editor";
 import { freqWords, newest, nodeTip, specWords, unitsWords } from "./explain";
 import { placeholder, read, show } from "./params";
 import { boundsOf, geometryParam, givesShape, isShape, readGeoJson, shapeWords, takesShape } from "./shapes";
-import { metres, radiusAtZoom0, valuesOf } from "./values";
 
 const op = (inputs: OpDoc["inputs"]): OpDoc => ({ op: "core/x@1", origin: "builtin", title: "X", sector: "calculate", help: "", summary: "", kinds: [], inputs, params: [] });
 
@@ -47,25 +46,6 @@ describe("ports", () => {
     expect(slots({ id: "e", op: "core/expr@1" }, op({ min: 1, max: null, names: ["layer"] }))).toEqual(["+"]);
     expect(slots({ id: "s", op: "core/const@1" }, op({ min: 0, max: 0, names: [] }))).toEqual([]);
     expect(slots({ id: "u", op: "x/y@1", inputs: ["a"] }, undefined)).toEqual(["in 1", "in 2"]);
-  });
-});
-
-describe("map", () => {
-  it("reads the time of a file of a series", () => {
-    expect(timeOf("/files/kc-3489a57f46ea/kc-20260901T000000Z.geojson")).toBe("2026-09-01T00:00:00Z");
-    expect(timeOf("/files/kc-3489a57f46ea.geojson")).toBeUndefined();
-  });
-  it("sizes cells and scales colours", () => {
-    expect(metres("10m", 40)).toBe(10);
-    expect(metres("0.0001deg", 0)).toBeCloseTo(11.132);
-    expect(radiusAtZoom0(10, 0) * 2 ** 20).toBeCloseTo((10 * 0.62) / (78_271.517 / 2 ** 20), 6);
-    expect(rampStops(0, 1)).toEqual([0, "#440154", 0.25, "#3b528b", 0.5, "#21918c", 0.75, "#5ec962", 1, "#fde725"]);
-    expect(rampStops(2, 2)[8]).toBe(3);
-    const fc = {
-      type: "FeatureCollection" as const,
-      features: [0.5, null, undefined, 0].map((v) => ({ geometry: { type: "Point", coordinates: [0, 0] }, properties: { kc: v } })),
-    };
-    expect(valuesOf(fc, "kc")).toEqual([0.5, 0]);
   });
 });
 

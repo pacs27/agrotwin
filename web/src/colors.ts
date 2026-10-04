@@ -1,5 +1,5 @@
 // Colours: a port is coloured by the variable of its layer (or its units when it has none), so
-// layers that can meet look alike; a map ramp for values.
+// layers that can meet look alike; a map ramp for values (`raster.ts` colours pixels with it).
 
 import type { Spec } from "./api";
 
@@ -29,9 +29,3 @@ export const SHAPE_COLOR = "#ffd166";
 
 /** Viridis, five stops, for values from low to high. */
 export const RAMP = ["#440154", "#3b528b", "#21918c", "#5ec962", "#fde725"];
-
-/** MapLibre stops of the ramp between `min` and `max`. */
-export function rampStops(min: number, max: number): (number | string)[] {
-  const span = max > min ? max - min : 1;
-  return RAMP.flatMap((c, i) => [min + (span * i) / (RAMP.length - 1), c]);
-}

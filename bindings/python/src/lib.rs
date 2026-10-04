@@ -967,6 +967,59 @@ fn output<'py>(
     Ok((written, counts).into_pyobject(py)?.into_any())
 }
 
+/// A layer as a map draws it (`agrotwin_engine::view`): `({width, height, step, lattice,
+/// times?, values}, report)`, where `values` holds one `bytes` per time, `width * height`
+/// little-endian `float32` (NaN is nodata), and `lattice` the `[lon, lat]` corners of its blocks.
+#[pyfunction]
+#[pyo3(signature = (graph, layer, inputs=None, plugins=None, tile=256, cache=None))]
+fn view<'py>(
+    py: Python<'py>,
+    graph: &Bound<'py, PyAny>,
+    layer: &str,
+    inputs: Option<HashMap<String, RasterIn>>,
+    plugins: Option<&Bound<'py, Plugins>>,
+    tile: usize,
+    cache: Option<&Bound<'py, PyCache>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let graph = graph_of(py, graph)?;
+    let mut series = HashMap::new();
+    for (id, input) in inputs.unwrap_or_default() {
+        let s = series_in(py, &id, input)?;
+        series.insert(id, s);
+    }
+    let report = Arc::new(exec::Report::default());
+    let options = exec::Options {
+        tile,
+        plugins: registry_of(plugins),
+        cache: cache.map(|c| c.borrow().inner.clone() as Arc<dyn cache::Cache>),
+        report: Some(report.clone()),
+        ..exec::Options::default()
+    };
+    let v = py
+        .detach(|| agrotwin_engine::view::view(&graph, layer, &series, options))
+        .map_err(|e| exec_error(py, &e))?;
+    let out = PyDict::new(py);
+    out.set_item("width", v.width)?;
+    out.set_item("height", v.height)?;
+    out.set_item("step", v.step)?;
+    out.set_item("lattice", v.lattice)?;
+    if !v.times.is_empty() {
+        let times: Vec<String> = v.times.iter().map(|&t| time::format_time(t)).collect();
+        out.set_item("times", times)?;
+    }
+    let values = PyList::empty(py);
+    for step in &v.steps {
+        let bytes: Vec<u8> = step.iter().flat_map(|x| x.to_le_bytes()).collect();
+        values.append(pyo3::types::PyBytes::new(py, &bytes))?;
+    }
+    out.set_item("values", values)?;
+    let counts = from_json(
+        py,
+        &serde_json::to_value(report.counts()).unwrap_or(Value::Null),
+    )?;
+    Ok((out, counts).into_pyobject(py)?.into_any())
+}
+
 /// The connectors built into the engine that this build has (none without GDAL): sources that
 /// read public data with no key, e.g. `sentinel2/ndvi@1`.
 #[pyfunction]
@@ -1136,6 +1189,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(describe, m)?)?;
     m.add_function(wrap_pyfunction!(connectors, m)?)?;
     m.add_function(wrap_pyfunction!(output, m)?)?;
+    m.add_function(wrap_pyfunction!(view, m)?)?;
     m.add_function(wrap_pyfunction!(explain, m)?)?;
     m.add_class::<Plugins>()?;
     m.add_class::<PyCache>()?;

@@ -1,6 +1,7 @@
 // The routes of `agrotwin serve` (bindings/python/python/agrotwin/serve.py), typed.
 
 import type { Graph, Replacement, Trigger } from "./graph";
+import type { ViewAnswer } from "./raster";
 
 export interface EngineError {
   code: string;
@@ -141,15 +142,11 @@ export const api = {
   add: (graph: Graph) => call<Added>("POST", "/api/add", { graph }),
   output: (graph: Graph, layer: string, format: string, series: boolean, scenario?: string) =>
     call<{ files: string[]; report: Report }>("POST", "/api/output", { graph, layer, format, series, scenario }),
+  view: (graph: Graph, layer: string, scenario?: string) =>
+    call<ViewAnswer & { report: Report }>("POST", "/api/view", { graph, layer, scenario }),
   tick: (now?: string) => call<Ticked>("POST", "/api/tick", now ? { now } : {}),
   load: (text: string) => call<Graph>("POST", "/api/load", { text }),
   dump: (graph: Graph) => call<{ text: string }>("POST", "/api/dump", { graph }),
   twin: () => call<Graph>("GET", "/api/twin"),
   saveTwin: (graph: Graph) => call<{ text: string }>("PUT", "/api/twin", { graph }),
 };
-
-/** The instant of a file of a series (`kc-20260901T000000Z.geojson`), as ISO 8601. */
-export function timeOf(file: string): string | undefined {
-  const m = /-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z\.\w+$/.exec(file);
-  return m ? `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z` : undefined;
-}

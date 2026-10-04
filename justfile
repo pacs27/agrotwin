@@ -59,8 +59,9 @@ web:
     pnpm --dir web install --frozen-lockfile
     pnpm --dir web run check
 
-# The engine over local HTTP with the web editor, on http://127.0.0.1:8765.
+# The engine over local HTTP with the web editor, on http://127.0.0.1:8765. Results are kept in
+# ~/.cache/agrotwin, so running a layer again reads what did not change instead of downloading it.
 editor *args: web
-    uv run --project bindings/python agrotwin serve --web web/dist {{args}}
+    uv run --project bindings/python agrotwin serve --web web/dist --cache ~/.cache/agrotwin {{args}}
 
 check: fmt lint deny test conformance web

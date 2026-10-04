@@ -226,6 +226,7 @@ main {
   pointer-events: auto;
 }
 .map-bar select,
+.map-bar .opacity:not([hidden]),
 .map-bar .legend:not(:empty),
 .map-bar .clock:not(:empty) {
   width: auto;
@@ -243,11 +244,71 @@ main {
   align-items: center;
   gap: 6px;
 }
-.legend i {
+.legend i.ramp {
   display: inline-block;
   width: 110px;
   height: 10px;
   border-radius: 2px;
+}
+.legend .class {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.legend .class i {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  border: 1px solid rgb(0 0 0 / 0.25);
+}
+.map-bar .opacity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.map-bar .opacity[hidden] {
+  display: none;
+}
+.map-bar .opacity input {
+  width: 70px;
+  height: 12px;
+  margin: 0;
+}
+/* The value of the pixel under the pointer. */
+.probe {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  pointer-events: none;
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  flex-wrap: wrap;
+  max-width: 220px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 4px 8px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.25);
+  font: 12px system-ui, sans-serif;
+}
+.probe[hidden] {
+  display: none;
+}
+.probe b {
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.probe small {
+  flex-basis: 100%;
+  opacity: 0.65;
+}
+.probe.nodata b {
+  font-weight: 400;
+  font-style: italic;
+  opacity: 0.7;
 }
 
 .canvas {

@@ -1,6 +1,9 @@
 """`agrotwin serve`: each route answers what the engine answers, over HTTP."""
 
+import base64
 import json
+import math
+import struct
 import subprocess
 import sys
 import urllib.error
@@ -103,6 +106,32 @@ def test_layers_are_written_under_files(server, tmp_path):
     status, answer = call(server, "/api/output", {**body, "format": "modbus"})
     assert status == 400 and "trigger" in answer["error"]["fix"][0]
     status, answer = call(server, "/api/output", {**body, "layer": "nope"})
+    assert status == 422 and answer["error"]["fix"]
+
+
+def test_a_layer_is_viewed_as_its_own_pixels_placed_in_wgs84(server):
+    body = {"graph": graph(), "layer": "kc", "inputs": {"ndvi": NDVI}}
+    status, view = call(server, "/api/view", body)
+    assert status == 200
+    assert (view["width"], view["height"], view["step"]) == (3, 2, 256)
+    assert view["times"] == ["2026-09-01T00:00:00Z", "2026-09-02T00:00:00Z"]
+    first = struct.unpack("<6f", base64.b64decode(view["values"][0]))
+    assert first[0] == pytest.approx(1.44 * 0.5 - 0.1) and math.isnan(first[5])
+    # One block: its four corners, from the top-left, 30 m by 20 m on the meridian of UTM 30N.
+    (w, n), (e, _), (_, s), _ = view["lattice"]
+    assert w == pytest.approx(-3.0, abs=1e-9) and 0.00033 < e - w < 0.00035
+    assert 0.00017 < n - s < 0.00019
+    assert view["report"]["kc"]["computed"] >= 1
+
+    status, bare = call(
+        server,
+        "/api/view",
+        {**body, "graph": {**graph(), "scenarios": {"b": {"kc": 0.2}}}, "scenario": "b"},
+    )
+    assert status == 200 and struct.unpack("<6f", base64.b64decode(bare["values"][0]))[
+        0
+    ] == pytest.approx(0.2)
+    status, answer = call(server, "/api/view", {**body, "layer": "nope"})
     assert status == 422 and answer["error"]["fix"]
 
 

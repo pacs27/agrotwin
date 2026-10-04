@@ -30,6 +30,7 @@ import { newest, opTip, sectorColor } from "./explain";
 import { errorHtml, esc } from "./html";
 import { Inspector } from "./inspector";
 import { ResultMap } from "./map";
+import { decode } from "./raster";
 import { readGeoJson } from "./shapes";
 import { Tip } from "./tip";
 import "./style.css";
@@ -195,16 +196,18 @@ async function run(id: string): Promise<void> {
   status(`Running ${id}${of}…`);
   const started = performance.now();
   try {
-    const { files, report } = await api.output(toIr(state.graph), id, "geojson", true, state.scenario);
-    state.report = report;
-    await map.show(id, files, state.specs[id]);
+    const answer = await api.view(toIr(state.graph), id, state.scenario);
+    const raster = decode(answer);
+    state.report = answer.report;
+    const report = answer.report;
+    await map.show(id, raster, state.specs[id]);
     const r = Object.values(report).reduce((a, b) => ({ computed: a.computed + b.computed, cached: a.cached + b.cached }), {
       computed: 0,
       cached: 0,
     });
     const secs = ((performance.now() - started) / 1000).toFixed(1);
     status(
-      `${id}${of}: ${files.length} time${files.length === 1 ? "" : "s"} in ${secs} s (${r.computed} steps computed, ${r.cached} from the cache; each node says what it did)`,
+      `${id}${of}: ${raster.width}×${raster.height} pixels, ${raster.steps.length} time${raster.steps.length === 1 ? "" : "s"} in ${secs} s (${r.computed} steps computed, ${r.cached} from the cache; each node says what it did)`,
       "ok",
     );
   } catch (e) {

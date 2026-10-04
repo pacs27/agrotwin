@@ -1,16 +1,31 @@
-// The map: a layer's values as the engine wrote them (GeoJSON, one point per cell centre in
-// WGS 84, one file per time), the shapes of the graph (their geometry is the engine's, in their
-// specs), and drawing a new one.
+// The map: a layer's values as the engine computed them (its own pixels, one image per block of
+// the grid, pinned where the engine says; the value under the pointer is read from those same
+// pixels), the shapes of the graph (their geometry is the engine's, in their specs), and drawing
+// a new one.
 
-import { LngLatBounds, Map as MapLibre, NavigationControl, setWorkerUrl, type GeoJSONSource } from "maplibre-gl";
+import { LngLatBounds, Map as MapLibre, NavigationControl, setWorkerUrl, type GeoJSONSource, type ImageSource } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import worker from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import type { Geometry, Spec } from "./api";
-import { timeOf } from "./api";
-import { RAMP, rampStops, SHAPE_COLOR } from "./colors";
+import { SHAPE_COLOR } from "./colors";
+import { esc } from "./html";
+import {
+  blocks,
+  boundsOfRaster,
+  cellAt,
+  cellCorners,
+  legendHtml,
+  paint,
+  scaleOf,
+  valueText,
+  type Block,
+  type Raster,
+  type Scale,
+} from "./raster";
 import { boundsOf } from "./shapes";
-import { metres, radiusAtZoom0, valuesOf, type Fc } from "./values";
 import type { Graph } from "./graph";
+
+type Fc = { type: "FeatureCollection"; features: unknown[] };
 
 type Polygon = { type: "Polygon"; coordinates: number[][][] };
 
@@ -30,12 +45,25 @@ const BASES = {
   },
 };
 
+/** What a layer on show is: its pixels, how they are coloured, and what to call them. */
+interface Shown {
+  layer: string;
+  units: string;
+  raster: Raster;
+  blocks: Block[];
+  scale: Scale;
+  time: number;
+}
+
 export class ResultMap {
   readonly map: MapLibre;
-  private times: { time?: string; data: Fc }[] = [];
+  private shown: Shown | undefined;
+  private sources: string[] = [];
+  private opacity = 0.85;
   private legend: HTMLElement;
   private slider: HTMLInputElement;
   private clock: HTMLElement;
+  private probe: HTMLElement;
   private styled: Promise<void>;
   private drawing: { points: number[][]; done: (p: Polygon | undefined) => void } | undefined;
   private shapes = new Map<string, Geometry>();
@@ -67,9 +95,8 @@ export class ResultMap {
     // The style is inline, so its sources can be added before the first tiles arrive.
     this.map.once("style.load", () => {
       this.map.addSource("fields", { type: "geojson", data: EMPTY });
-      this.map.addSource("values", { type: "geojson", data: EMPTY });
+      this.map.addSource("cell", { type: "geojson", data: EMPTY });
       this.map.addSource("draft", { type: "geojson", data: EMPTY });
-      this.map.addLayer({ id: "values", type: "circle", source: "values", paint: { "circle-opacity": 0.85 } });
       this.map.addLayer({
         id: "fields-fill",
         type: "fill",
@@ -86,6 +113,9 @@ export class ResultMap {
           "line-dasharray": [2, 1],
         },
       });
+      // The pixel under the pointer: a dark edge inside a light one reads on any colour.
+      this.map.addLayer({ id: "cell-halo", type: "line", source: "cell", paint: { "line-color": "#fff", "line-width": 3 } });
+      this.map.addLayer({ id: "cell", type: "line", source: "cell", paint: { "line-color": "#111", "line-width": 1.2 } });
       this.map.addLayer({ id: "draft", type: "line", source: "draft", paint: { "line-color": "#ef476f", "line-width": 2 } });
       this.map.addLayer({
         id: "draft-points",
@@ -104,27 +134,39 @@ export class ResultMap {
       const id = hit?.properties?.id;
       if (typeof id === "string" && id) pick(id);
     });
-    this.map.on("mousemove", "fields-fill", () => {
-      if (!this.drawing) this.map.getCanvas().style.cursor = "pointer";
+    this.map.on("mousemove", (e) => {
+      if (this.drawing) return;
+      const onShape = this.map.queryRenderedFeatures(e.point, { layers: ["fields-fill"] }).length > 0;
+      this.map.getCanvas().style.cursor = onShape ? "pointer" : "";
+      this.hover([e.lngLat.lng, e.lngLat.lat], e.point);
     });
-    this.map.on("mouseleave", "fields-fill", () => {
-      if (!this.drawing) this.map.getCanvas().style.cursor = "";
-    });
+    this.map.getCanvas().addEventListener("mouseleave", () => this.hover(undefined));
     this.map.on("dblclick", (e) => {
       if (!this.drawing) return;
       e.preventDefault();
       this.finish();
     });
 
+    this.probe = document.createElement("div");
+    this.probe.className = "probe";
+    this.probe.hidden = true;
+    root.append(this.probe);
+
     const bar = document.createElement("div");
     bar.className = "map-bar";
     bar.innerHTML = `<select class="base"><option value="satellite">Satellite</option><option value="streets">Streets</option></select>
+      <label class="opacity" hidden title="How much of the map under the values shows through">Opacity <input type="range" min="0" max="100" value="85" /></label>
       <span class="clock"></span><input class="time" type="range" min="0" max="0" value="0" hidden />
       <div class="legend"></div>`;
     root.append(bar);
     bar.querySelector<HTMLSelectElement>(".base")!.onchange = (e) => {
       const base = (e.target as HTMLSelectElement).value;
       for (const k of Object.keys(BASES)) this.map.setLayoutProperty(k, "visibility", k === base ? "visible" : "none");
+    };
+    const opacity = bar.querySelector<HTMLInputElement>(".opacity input")!;
+    opacity.oninput = () => {
+      this.opacity = Number(opacity.value) / 100;
+      for (const id of this.sources) this.map.setPaintProperty(id, "raster-opacity", this.opacity);
     };
     this.legend = bar.querySelector(".legend")!;
     this.clock = bar.querySelector(".clock")!;
@@ -180,49 +222,96 @@ export class ResultMap {
     if (!bounds.isEmpty()) this.map.fitBounds(bounds, { padding: 60, maxZoom: 18, duration: 600 });
   }
 
-  /** The files of a layer, one per time, on one colour scale. */
-  async show(layer: string, files: string[], spec: Spec | undefined): Promise<void> {
+  /** A layer's pixels, every time on one colour scale, its latest time on show. */
+  async show(layer: string, raster: Raster, spec: Spec | undefined): Promise<void> {
     await this.ready();
-    const data = await Promise.all(files.map((f) => fetch(f).then((r) => r.json() as Promise<Fc>)));
-    this.times = files.map((f, i) => ({ time: timeOf(f), data: data[i] }));
-    const all = data.flatMap((fc) => valuesOf(fc, layer));
-    const min = all.length ? Math.min(...all) : 0;
-    const max = all.length ? Math.max(...all) : 1;
-    const bounds = new LngLatBounds();
-    for (const fc of data) for (const f of fc.features) bounds.extend(f.geometry.coordinates as [number, number]);
-    const lat = bounds.isEmpty() ? 0 : bounds.getCenter().lat;
-    const r0 = radiusAtZoom0(metres(spec?.resolution, lat), lat);
-    this.map.setPaintProperty("values", "circle-radius", ["interpolate", ["exponential", 2], ["zoom"], 0, r0, 24, r0 * 2 ** 24]);
-    this.map.setPaintProperty("values", "circle-color", [
-      "case",
-      ["==", ["typeof", ["get", layer]], "number"],
-      ["interpolate", ["linear"], ["get", layer], ...rampStops(min, max)],
-      "rgba(0,0,0,0)",
-    ]);
-    const units = spec?.units && spec.units !== "1" ? ` ${spec.units}` : "";
-    const fmt = (v: number) => (Math.abs(v) >= 100 ? v.toFixed(0) : v.toPrecision(3));
-    this.legend.innerHTML = all.length
-      ? `<b>${layer}</b> <span>${fmt(min)}</span><i style="background:linear-gradient(90deg,${RAMP.join(",")})"></i><span>${fmt(max)}${units}</span>`
-      : `<b>${layer}</b> <span>no values: every cell is nodata</span>`;
-    this.slider.max = String(Math.max(0, this.times.length - 1));
-    this.slider.hidden = this.times.length < 2;
+    this.clear();
+    const shown: Shown = {
+      layer,
+      units: spec?.units && spec.units !== "1" ? spec.units : "",
+      raster,
+      blocks: blocks(raster),
+      scale: scaleOf(raster.steps),
+      time: raster.steps.length - 1,
+    };
+    this.shown = shown;
+    shown.blocks.forEach((b, i) => {
+      const id = `values-${i}`;
+      this.map.addSource(id, { type: "image", coordinates: b.corners as never });
+      // Bilinear between the corners, as `cellAt` reads it back; and no smoothing between pixels.
+      (this.map.getSource(id) as ImageSource).setWarp("flat");
+      this.map.addLayer(
+        {
+          id,
+          type: "raster",
+          source: id,
+          paint: { "raster-resampling": "nearest", "raster-fade-duration": 0, "raster-opacity": this.opacity },
+        },
+        "fields-fill",
+      );
+      this.sources.push(id);
+    });
+    this.legend.innerHTML = legendHtml(layer, shown.scale, shown.units);
+    this.legend.parentElement!.querySelector<HTMLElement>(".opacity")!.hidden = false;
+    this.slider.max = String(Math.max(0, raster.steps.length - 1));
+    this.slider.hidden = raster.steps.length < 2;
     this.slider.value = this.slider.max;
-    this.showTime(this.times.length - 1);
-    if (!bounds.isEmpty()) this.map.fitBounds(bounds, { padding: 60, maxZoom: 18, duration: 600 });
+    this.showTime(shown.time);
+    const [w, s, e, n] = boundsOfRaster(raster);
+    this.map.fitBounds([w, s, e, n], { padding: 60, maxZoom: 18, duration: 600 });
   }
 
-  private showTime(i: number): void {
-    const t = this.times[i];
-    this.source("values").setData((t?.data ?? EMPTY) as never);
-    this.clock.textContent = t?.time ? `${t.time.slice(0, 16).replace("T", " ")} (${i + 1}/${this.times.length})` : "";
+  private showTime(k: number): void {
+    const shown = this.shown;
+    if (!shown) return;
+    shown.time = k;
+    shown.blocks.forEach((b, i) => {
+      const image = new ImageData(paint(shown.raster, k, b, shown.scale), b.width, b.height);
+      (this.map.getSource(`values-${i}`) as ImageSource | undefined)?.updateImage({ image });
+    });
+    const t = shown.raster.times[k];
+    const n = shown.raster.steps.length;
+    this.clock.textContent = t ? `${t.slice(0, 16).replace("T", " ")}${n > 1 ? ` (${k + 1}/${n})` : ""}` : "";
+    this.probe.hidden = true;
+  }
+
+  /** Outlines the pixel under the pointer and says its value; `undefined` when the pointer left. */
+  private hover(at: [number, number] | undefined, point?: { x: number; y: number }): void {
+    const shown = this.shown;
+    const cell = shown && at ? cellAt(shown.blocks, at) : undefined;
+    if (!shown || !cell || !point) {
+      this.probe.hidden = true;
+      if (this.map.getSource("cell")) this.source("cell").setData(EMPTY as never);
+      return;
+    }
+    const [col, row] = cell;
+    const v = shown.raster.steps[shown.time][row * shown.raster.width + col];
+    const ring = cellCorners(shown.blocks, col, row)!;
+    this.source("cell").setData({
+      type: "FeatureCollection",
+      features: [{ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: [...ring, ring[0]] } }],
+    } as never);
+    const units = Number.isFinite(v) && shown.units ? ` <span>${esc(shown.units)}</span>` : "";
+    const t = shown.raster.times[shown.time];
+    const when = t ? ` · ${t.slice(0, 16).replace("T", " ")}` : "";
+    this.probe.innerHTML = `<b>${esc(valueText(v))}</b>${units}<small>${esc(shown.layer)}${esc(when)}</small>`;
+    this.probe.classList.toggle("nodata", !Number.isFinite(v));
+    this.probe.style.transform = `translate(${point.x + 14}px, ${point.y + 14}px)`;
+    this.probe.hidden = false;
   }
 
   clear(): void {
-    this.times = [];
+    this.shown = undefined;
+    for (const id of this.sources) {
+      if (this.map.getLayer(id)) this.map.removeLayer(id);
+      if (this.map.getSource(id)) this.map.removeSource(id);
+    }
+    this.sources = [];
     this.legend.innerHTML = "";
+    this.legend.parentElement!.querySelector<HTMLElement>(".opacity")!.hidden = true;
     this.clock.textContent = "";
     this.slider.hidden = true;
-    if (this.map.getSource("values")) this.source("values").setData(EMPTY as never);
+    this.hover(undefined);
   }
 
   /** A polygon clicked on the map: Enter or a double click ends it, Escape drops it. */

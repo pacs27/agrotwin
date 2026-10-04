@@ -12,6 +12,10 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
     POST /api/output   {graph, layer, format, series?, options?, inputs?, scenario?}
                                   writes the layer (cog, geojson, isoxml) under /files/, of
                                   the graph or of one of its scenarios
+    POST /api/view     {graph, layer, scenario?, inputs?}
+                                  the layer as a map draws it: its own pixels (one base64 string
+                                  per time, little-endian float32, NaN nodata) and the WGS 84
+                                  corners of its blocks (`agrotwin_engine::view`)
     POST /api/load     {text}     `.twin.yaml` text as a graph
     POST /api/dump     {graph}    a graph as canonical `.twin.yaml` text
     GET  /api/twin                the twin file the server was started with, as a graph
@@ -31,6 +35,7 @@ no graph, so a request cannot choose a path or a device.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import math
@@ -185,6 +190,14 @@ class Server(ThreadingHTTPServer):
         ]
         return {"files": files, "report": report}
 
+    def view(self, body) -> dict:
+        graph, layer = _field(body, "graph"), _field(body, "layer")
+        if body.get("scenario") is not None:
+            graph = self._scenario(graph, body["scenario"])
+        out, report = _native.view(graph, layer, _inputs(body), self.plugins, cache=self.cache)
+        out["values"] = [base64.b64encode(v).decode("ascii") for v in out["values"]]
+        return {**out, "report": report}
+
     def _scenario(self, graph, name) -> dict:
         scenarios = graph.get("scenarios") or {} if isinstance(graph, dict) else {}
         if name not in scenarios:
@@ -250,6 +263,7 @@ _ROUTES = {
     ("POST", "/api/plan"): Server.plan,
     ("POST", "/api/run"): Server.run,
     ("POST", "/api/output"): Server.output,
+    ("POST", "/api/view"): Server.view,
     ("POST", "/api/load"): Server.load,
     ("POST", "/api/dump"): Server.dump,
     ("GET", "/api/twin"): Server.get_twin,
