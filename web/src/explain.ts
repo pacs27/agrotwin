@@ -11,14 +11,12 @@ import { shapeWords } from "./shapes";
 
 /** A colour per sector, so a node and its palette group look alike. */
 const SECTOR_COLORS: Record<string, string> = {
-  data: "#8a9bb3",
-  shapes: SHAPE_COLOR,
-  weather: "#4fa3e0",
-  satellite: "#6cc070",
-  calculate: "#e0a84f",
-  map: "#a585e0",
+  sources: "#4fa3e0",
+  vector: SHAPE_COLOR,
+  raster: "#a585e0",
   time: "#4fc2b5",
   zones: "#e07a9a",
+  plugins: "#8a9bb3",
 };
 
 export function sectorColor(sector: string | undefined): string {

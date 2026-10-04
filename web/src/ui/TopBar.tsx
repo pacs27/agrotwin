@@ -1,0 +1,149 @@
+// The top bar: the brand, the twin's file (new, open, save), the scenario on show and the colour
+// scheme.
+
+import {
+  ActionIcon,
+  Badge,
+  Burger,
+  Button,
+  Divider,
+  FileButton,
+  Group,
+  Kbd,
+  Modal,
+  Select,
+  Text,
+  ThemeIcon,
+  Tooltip,
+  useComputedColorScheme,
+  useMantineColorScheme,
+} from "@mantine/core";
+import { useDisclosure } from "@mantine/hooks";
+import {
+  IconDeviceFloppy,
+  IconDownload,
+  IconFilePlus,
+  IconFolderOpen,
+  IconLayoutSidebarRight,
+  IconMoon,
+  IconPlant2,
+  IconSun,
+} from "@tabler/icons-react";
+import { openEmpty, openFile, save, showScenario, type State } from "../store";
+
+const mod = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl";
+
+interface Props {
+  state: State;
+  palette: boolean;
+  togglePalette: () => void;
+  toggleInspector: () => void;
+}
+
+export function TopBar({ state, palette, togglePalette, toggleInspector }: Props) {
+  const [asking, ask] = useDisclosure(false);
+  const { setColorScheme } = useMantineColorScheme();
+  const scheme = useComputedColorScheme("light");
+  const scenarios = Object.keys(state.graph.scenarios ?? {});
+  const fresh = () => (state.graph.nodes.length && state.dirty ? ask.open() : openEmpty());
+
+  return (
+    <Group h="100%" px="md" gap="sm" wrap="nowrap">
+      <Burger opened={palette} onClick={togglePalette} hiddenFrom="md" size="sm" />
+      <Group gap={10} wrap="nowrap" mr="sm">
+        <ThemeIcon size={30} radius="md" variant="gradient" gradient={{ from: "teal.6", to: "lime.5", deg: 135 }}>
+          <IconPlant2 size={18} />
+        </ThemeIcon>
+        <Text fw={700} size="lg" style={{ letterSpacing: "-0.02em" }} visibleFrom="xs">
+          agrotwin
+        </Text>
+      </Group>
+
+      <Divider orientation="vertical" my={14} visibleFrom="sm" />
+
+      <Group gap={4} wrap="nowrap">
+        <Tooltip label="Start an empty twin">
+          <Button variant="subtle" color="gray" size="compact-sm" leftSection={<IconFilePlus size={16} />} onClick={fresh}>
+            New
+          </Button>
+        </Tooltip>
+        <FileButton onChange={(f) => f && void openFile(f)} accept=".yaml,.yml">
+          {(props) => (
+            <Tooltip label="Open a .twin.yaml">
+              <Button {...props} variant="subtle" color="gray" size="compact-sm" leftSection={<IconFolderOpen size={16} />}>
+                Open
+              </Button>
+            </Tooltip>
+          )}
+        </FileButton>
+        <Tooltip
+          label={
+            <>
+              {state.twinFile ? "Save the twin file, written canonically by the engine" : "Download the twin as field.twin.yaml"}{" "}
+              <Kbd size="xs">{mod}</Kbd> <Kbd size="xs">S</Kbd>
+            </>
+          }
+        >
+          <Button
+            variant={state.dirty ? "light" : "subtle"}
+            color={state.dirty ? "teal" : "gray"}
+            size="compact-sm"
+            leftSection={state.twinFile ? <IconDeviceFloppy size={16} /> : <IconDownload size={16} />}
+            onClick={() => void save()}
+          >
+            {state.twinFile ? "Save" : "Download"}
+          </Button>
+        </Tooltip>
+        {state.dirty && state.graph.nodes.length > 0 && (
+          <Badge variant="dot" color="orange" size="sm" visibleFrom="sm">
+            unsaved
+          </Badge>
+        )}
+      </Group>
+
+      <Group gap="sm" ml="auto" wrap="nowrap">
+        {scenarios.length > 0 && (
+          <Select
+            size="xs"
+            w={170}
+            aria-label="Scenario on show"
+            leftSection={<Text size="xs" c="violet" fw={700}>⇄</Text>}
+            data={[{ value: "", label: "Base twin" }, ...scenarios.map((s) => ({ value: s, label: s }))]}
+            value={state.scenario ?? ""}
+            onChange={(v) => showScenario(v || undefined)}
+            allowDeselect={false}
+            styles={state.scenario ? { input: { borderColor: "var(--mantine-color-violet-5)" } } : undefined}
+          />
+        )}
+        <Tooltip label={scheme === "dark" ? "Light mode" : "Dark mode"}>
+          <ActionIcon size="lg" onClick={() => setColorScheme(scheme === "dark" ? "light" : "dark")} aria-label="Colour scheme">
+            {scheme === "dark" ? <IconSun size={18} /> : <IconMoon size={18} />}
+          </ActionIcon>
+        </Tooltip>
+        <ActionIcon size="lg" hiddenFrom="md" onClick={toggleInspector} aria-label="Inspector">
+          <IconLayoutSidebarRight size={18} />
+        </ActionIcon>
+      </Group>
+
+      <Modal opened={asking} onClose={ask.close} title="Start an empty twin?" centered size="sm">
+        <Text size="sm" c="dimmed">
+          The changes since the last save are lost.
+        </Text>
+        <Group justify="flex-end" mt="lg">
+          <Button variant="default" onClick={ask.close}>
+            Keep editing
+          </Button>
+          <Button
+            color="red"
+            onClick={() => {
+              ask.close();
+              openEmpty();
+            }}
+          >
+            Start empty
+          </Button>
+        </Group>
+      </Modal>
+    </Group>
+  );
+}

@@ -11,9 +11,17 @@
     "check": "tsc --noEmit && vitest run && vite build"
   },
   "dependencies": {
-    "maplibre-gl": "^6.11.2"
+    "@mantine/core": "^7.17.8",
+    "@mantine/hooks": "^7.17.8",
+    "@tabler/icons-react": "^3.48.0",
+    "maplibre-gl": "^6.11.2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@types/react": "^18.3.31",
+    "@types/react-dom": "^18.3.7",
+    "@vitejs/plugin-react": "^6.1.1",
     "typescript": "^7.0.2",
     "vite": "^8.3.2",
     "vitest": "^5.0.3"

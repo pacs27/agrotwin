@@ -14,7 +14,6 @@ import {
   boundsOfRaster,
   cellAt,
   cellCorners,
-  legendHtml,
   paint,
   scaleOf,
   valueText,
@@ -34,7 +33,7 @@ setWorkerUrl(worker);
 
 const EMPTY: Fc = { type: "FeatureCollection", features: [] };
 
-const BASES = {
+export const BASES = {
   satellite: {
     tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],
     attribution: "Imagery © Esri, Maxar, Earthstar Geographics",
@@ -44,6 +43,17 @@ const BASES = {
     attribution: "© OpenStreetMap contributors",
   },
 };
+
+export type Base = keyof typeof BASES;
+
+/** What the map's controls show about the layer on show; `undefined` when there is none. */
+export interface OnShow {
+  layer: string;
+  units: string;
+  scale: Scale;
+  times: (string | undefined)[];
+  time: number;
+}
 
 /** What a layer on show is: its pixels, how they are coloured, and what to call them. */
 interface Shown {
@@ -60,16 +70,20 @@ export class ResultMap {
   private shown: Shown | undefined;
   private sources: string[] = [];
   private opacity = 0.85;
-  private legend: HTMLElement;
-  private slider: HTMLInputElement;
-  private clock: HTMLElement;
   private probe: HTMLElement;
   private styled: Promise<void>;
   private drawing: { points: number[][]; done: (p: Polygon | undefined) => void } | undefined;
   private shapes = new Map<string, Geometry>();
 
-  /** `pick(id)` is called when a shape is clicked on the map. */
-  constructor(root: HTMLElement, pick: (id: string) => void = () => {}) {
+  /**
+   * `pick(id)` is called when a shape is clicked on the map, `onShow` whenever the layer on show
+   * or its time changes.
+   */
+  constructor(
+    root: HTMLElement,
+    pick: (id: string) => void = () => {},
+    private onShow: (shown: OnShow | undefined) => void = () => {},
+  ) {
     const el = document.createElement("div");
     el.className = "map";
     root.append(el);
@@ -89,7 +103,7 @@ export class ResultMap {
       zoom: 5,
       attributionControl: { compact: true },
     });
-    this.map.addControl(new NavigationControl({ showCompass: false }), "top-right");
+    this.map.addControl(new NavigationControl({ showCompass: false }), "bottom-right");
     let styled = () => {};
     this.styled = new Promise((r) => (styled = r));
     // The style is inline, so its sources can be added before the first tiles arrive.
@@ -152,31 +166,32 @@ export class ResultMap {
     this.probe.hidden = true;
     root.append(this.probe);
 
-    const bar = document.createElement("div");
-    bar.className = "map-bar";
-    bar.innerHTML = `<select class="base"><option value="satellite">Satellite</option><option value="streets">Streets</option></select>
-      <label class="opacity" hidden title="How much of the map under the values shows through">Opacity <input type="range" min="0" max="100" value="85" /></label>
-      <span class="clock"></span><input class="time" type="range" min="0" max="0" value="0" hidden />
-      <div class="legend"></div>`;
-    root.append(bar);
-    bar.querySelector<HTMLSelectElement>(".base")!.onchange = (e) => {
-      const base = (e.target as HTMLSelectElement).value;
-      for (const k of Object.keys(BASES)) this.map.setLayoutProperty(k, "visibility", k === base ? "visible" : "none");
-    };
-    const opacity = bar.querySelector<HTMLInputElement>(".opacity input")!;
-    opacity.oninput = () => {
-      this.opacity = Number(opacity.value) / 100;
-      for (const id of this.sources) this.map.setPaintProperty(id, "raster-opacity", this.opacity);
-    };
-    this.legend = bar.querySelector(".legend")!;
-    this.clock = bar.querySelector(".clock")!;
-    this.slider = bar.querySelector(".time")!;
-    this.slider.oninput = () => this.showTime(Number(this.slider.value));
-    document.addEventListener("keydown", (e) => {
-      if (!this.drawing) return;
-      if (e.key === "Enter") this.finish();
-      if (e.key === "Escape") this.finish(true);
-    });
+    document.addEventListener("keydown", this.keys);
+  }
+
+  private keys = (e: KeyboardEvent) => {
+    if (!this.drawing) return;
+    if (e.key === "Enter") this.finish();
+    if (e.key === "Escape") this.finish(true);
+  };
+
+  /** The map's resources freed (its component is gone). */
+  remove(): void {
+    document.removeEventListener("keydown", this.keys);
+    this.finish(true);
+    this.map.remove();
+    this.probe.remove();
+  }
+
+  /** Satellite or street tiles under everything. */
+  setBase(base: Base): void {
+    for (const k of Object.keys(BASES)) this.map.setLayoutProperty(k, "visibility", k === base ? "visible" : "none");
+  }
+
+  /** How much the values hide of the map under them, from 0 to 1. */
+  setOpacity(opacity: number): void {
+    this.opacity = opacity;
+    for (const id of this.sources) this.map.setPaintProperty(id, "raster-opacity", this.opacity);
   }
 
   /** Resolves once the style and the sources are there (`map.loaded()` is false while tiles load). */
@@ -251,17 +266,13 @@ export class ResultMap {
       );
       this.sources.push(id);
     });
-    this.legend.innerHTML = legendHtml(layer, shown.scale, shown.units);
-    this.legend.parentElement!.querySelector<HTMLElement>(".opacity")!.hidden = false;
-    this.slider.max = String(Math.max(0, raster.steps.length - 1));
-    this.slider.hidden = raster.steps.length < 2;
-    this.slider.value = this.slider.max;
     this.showTime(shown.time);
     const [w, s, e, n] = boundsOfRaster(raster);
     this.map.fitBounds([w, s, e, n], { padding: 60, maxZoom: 18, duration: 600 });
   }
 
-  private showTime(k: number): void {
+  /** Time `k` of the layer on show, on the same colour scale as the others. */
+  showTime(k: number): void {
     const shown = this.shown;
     if (!shown) return;
     shown.time = k;
@@ -269,10 +280,8 @@ export class ResultMap {
       const image = new ImageData(paint(shown.raster, k, b, shown.scale), b.width, b.height);
       (this.map.getSource(`values-${i}`) as ImageSource | undefined)?.updateImage({ image });
     });
-    const t = shown.raster.times[k];
-    const n = shown.raster.steps.length;
-    this.clock.textContent = t ? `${t.slice(0, 16).replace("T", " ")}${n > 1 ? ` (${k + 1}/${n})` : ""}` : "";
     this.probe.hidden = true;
+    this.onShow({ layer: shown.layer, units: shown.units, scale: shown.scale, times: shown.raster.times, time: k });
   }
 
   /** Outlines the pixel under the pointer and says its value; `undefined` when the pointer left. */
@@ -307,11 +316,8 @@ export class ResultMap {
       if (this.map.getSource(id)) this.map.removeSource(id);
     }
     this.sources = [];
-    this.legend.innerHTML = "";
-    this.legend.parentElement!.querySelector<HTMLElement>(".opacity")!.hidden = true;
-    this.clock.textContent = "";
-    this.slider.hidden = true;
     this.hover(undefined);
+    this.onShow(undefined);
   }
 
   /** A polygon clicked on the map: Enter or a double click ends it, Escape drops it. */
@@ -320,6 +326,11 @@ export class ResultMap {
     this.map.doubleClickZoom.disable();
     this.map.getCanvas().style.cursor = "crosshair";
     return new Promise((done) => (this.drawing = { points: [], done }));
+  }
+
+  /** Drops a drawing under way. */
+  stopDrawing(): void {
+    this.finish(true);
   }
 
   private finish(cancel = false): void {

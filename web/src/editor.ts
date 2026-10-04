@@ -11,8 +11,8 @@ import { esc } from "./html";
 import { connect, disconnect, layers, showReplacement, type Graph, type IrNode, type Replacement } from "./graph";
 import { Tip } from "./tip";
 
-const W = 150;
-const H = 36;
+const W = 168;
+const H = 40;
 const PORT_GAP = 16;
 const GAP_X = 210;
 const GAP_Y = 34;
@@ -94,18 +94,22 @@ export class Editor {
     | undefined;
 
   constructor(
-    root: HTMLElement,
     private hooks: Hooks,
     private remember: (at: Map<string, Point>) => void,
   ) {
     this.svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     this.svg.classList.add("canvas");
-    root.append(this.svg);
     this.svg.addEventListener("pointerdown", (e) => this.down(e));
     this.svg.addEventListener("pointermove", (e) => this.move(e));
     this.svg.addEventListener("pointerleave", () => this.tip.hide());
     this.svg.addEventListener("pointerup", (e) => this.up(e));
     this.svg.addEventListener("wheel", (e) => this.wheel(e), { passive: false });
+  }
+
+  /** Puts the canvas in `root` (the page's canvas pane). */
+  mount(root: HTMLElement): void {
+    root.append(this.svg);
+    if (this.view) this.render(this.view);
   }
 
   /** Where a new node goes: the middle of what is on screen. */
@@ -149,11 +153,11 @@ export class Editor {
         .filter(Boolean)
         .join(" ");
       const badge = ranText(ran)
-        ? `<text class="ran${ran!.computed ? " computed" : ""}" x="2" y="-7">${esc(ranText(ran))}</text>`
+        ? `<text class="ran${ran!.computed ? " computed" : ""}" x="4" y="-8">${esc(ranText(ran))}</text>`
         : "";
       const replaced =
         swap !== undefined
-          ? `<text class="swap" x="${W - 2}" y="-7" text-anchor="end">= ${esc(showReplacement(swap))}</text>`
+          ? `<text class="swap" x="${W - 4}" y="-8" text-anchor="end">= ${esc(showReplacement(swap))}</text>`
           : "";
       const ports = names
         .map((name, i) => {
@@ -161,17 +165,17 @@ export class Editor {
           const color = from ? portColor(specs[from]) : "transparent";
           const shape = shapeSlot(op, i);
           return `<g class="port in${shape ? " shape" : ""}" data-node="${esc(n.id)}" data-slot="${i}" data-name="${esc(name)}">
-            ${dot(0, portY(i, names.length, h), shape ? 5 : 6, color, shape)}</g>`;
+            ${dot(0, portY(i, names.length, h), shape ? 5 : 5.5, color, shape)}</g>`;
         })
         .join("");
       boxes.push(`<g class="${cls}" data-node="${esc(n.id)}" transform="translate(${p.x},${p.y})">
-        <rect class="box" width="${W}" height="${h}" rx="6" />
-        <rect class="stripe" x="10" y="0" width="${W - 20}" height="3" fill="${sectorColor(op?.sector)}" />
-        <text class="id" x="14" y="${h / 2 + 5}">${esc(n.id)}</text>
+        <rect class="box" width="${W}" height="${h}" rx="10" />
+        <rect class="stripe" x="9" y="${h / 2 - 9}" width="4" height="18" rx="2" fill="${sectorColor(op?.sector)}" />
+        <text class="id" x="22" y="${h / 2 + 4.5}">${esc(n.id)}</text>
         ${replaced}${badge}
         ${ports}
         <g class="port out" data-node="${esc(n.id)}">
-          ${dot(W, h / 2, isShape(spec) || givesShape(op) ? 6 : 7, portColor(spec), isShape(spec) || givesShape(op))}
+          ${dot(W, h / 2, 6, portColor(spec), isShape(spec) || givesShape(op))}
         </g>
       </g>`);
       n.inputs?.forEach((from, i) => {
@@ -193,7 +197,7 @@ export class Editor {
     }
     const empty = graph.nodes.length
       ? ""
-      : `<text class="hint" x="0" y="0">Add something from the left, or open a .twin.yaml.</text>`;
+      : `<text class="hint" x="0" y="0">Pick something from the left to start, or open a .twin.yaml.</text>`;
     this.svg.innerHTML = `<g transform="translate(${this.pan.x},${this.pan.y}) scale(${this.zoom})">
       ${edges.join("")}${link}${boxes.join("")}${empty}</g>`;
   }
@@ -339,6 +343,17 @@ export class Editor {
     this.zoom = Math.min(2.5, Math.max(0.25, this.zoom * Math.exp(-e.deltaY / 500)));
     const r = this.svg.getBoundingClientRect();
     this.pan = { x: e.clientX - r.left - before.x * this.zoom, y: e.clientY - r.top - before.y * this.zoom };
+    this.render(this.view);
+  }
+
+  /** Zooms in (`factor` > 1) or out about the middle of the canvas. */
+  zoomBy(factor: number): void {
+    if (!this.view) return;
+    const r = this.svg.getBoundingClientRect();
+    const mid = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    const before = this.toGraph(mid);
+    this.zoom = Math.min(2.5, Math.max(0.25, this.zoom * factor));
+    this.pan = { x: mid.x - r.left - before.x * this.zoom, y: mid.y - r.top - before.y * this.zoom };
     this.render(this.view);
   }
 

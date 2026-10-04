@@ -40,6 +40,11 @@ export interface OpDoc {
   /** `shapes`: the ports that take a shape (a field), not a layer with values. */
   inputs: { min: number; max: number | null; names: string[]; shapes?: string[] };
   params: Param[];
+  /** The group of its sector it is listed under (`satellite`), its provider (`Sentinel-2`), and
+   * the other sectors it is listed in too. */
+  group?: string;
+  family?: string;
+  also?: string[];
 }
 
 export interface Variable {
@@ -61,6 +66,8 @@ export interface Describe {
   catalog: string;
   /** What ops are for, in the order a palette lists them. */
   sectors: Sector[];
+  /** The sub-groups of a sector, in palette order. */
+  groups?: Group[];
   ops: OpDoc[];
   variables: Variable[];
   triggers: TriggerDoc;
@@ -68,6 +75,13 @@ export interface Describe {
 
 export interface Sector {
   key: string;
+  title: string;
+  summary: string;
+}
+
+export interface Group {
+  key: string;
+  sector: string;
   title: string;
   summary: string;
 }

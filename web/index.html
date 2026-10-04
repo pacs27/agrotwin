@@ -4,30 +4,17 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>agrotwin editor</title>
+    <script>
+      // The colour scheme before the first paint, as Mantine's ColorSchemeScript does.
+      try {
+        const s = localStorage.getItem("mantine-color-scheme-value") || "auto";
+        const dark = s === "dark" || (s === "auto" && matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.setAttribute("data-mantine-color-scheme", dark ? "dark" : "light");
+      } catch {}
+    </script>
   </head>
   <body>
-    <header>
-      <b class="brand">agrotwin</b>
-      <button id="new">New</button>
-      <button id="open">Open…</button>
-      <input id="file" type="file" accept=".yaml,.yml" hidden />
-      <button id="save">Save</button>
-      <button id="layout">Arrange</button>
-      <select id="scenario" title="The scenario on show" hidden></select>
-      <span id="status"></span>
-      <span id="version"></span>
-    </header>
-    <main>
-      <aside id="palette">
-        <input id="search" type="search" placeholder="Search: rain, formula, zones…" spellcheck="false" />
-        <div id="ops"></div>
-      </aside>
-      <section id="work">
-        <div id="canvas"><div id="banner" hidden></div></div>
-        <div id="map"></div>
-      </section>
-      <aside id="inspector"></aside>
-    </main>
-    <script type="module" src="/src/main.ts"></script>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

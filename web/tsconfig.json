@@ -10,6 +10,7 @@
     "noUnusedParameters": true,
     "noEmit": true,
     "isolatedModules": true,
+    "jsx": "react-jsx",
     "skipLibCheck": true
   },
   "include": ["src", "vite.config.ts"]
