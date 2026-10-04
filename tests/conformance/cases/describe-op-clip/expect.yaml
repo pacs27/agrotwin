@@ -23,3 +23,6 @@ entry:
       type: number
     summary: Highest value.
   summary: The layer limited to `min` and/or `max`, in its units.
+  title: Limit
+  sector: calculate
+  help: Keeps values between a lowest and a highest one, for example a dose between 0 and 200 kg/ha.

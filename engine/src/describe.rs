@@ -8,6 +8,9 @@
 //!   a client should write), a default when it has one, and `spellings`: other ways the engine
 //!   reads it and what it writes for each (`{"from": "12min", "to": "PT12M"}`). The tests run
 //!   every spelling through `normalize_node`, so this document cannot drift from the engine.
+//! - `sectors`: what the ops are for, in the order a palette lists them; each op names its
+//!   `sector`, and has a `title` and a `help` in plain words for someone who is not a GIS
+//!   specialist (`summary` stays the exact, technical sentence).
 //! - `variables`: the catalog, `units`: the UCUM atoms and prefixes the engine knows, `triggers`:
 //!   what a twin can write by itself and where.
 //!
@@ -67,6 +70,12 @@ pub struct Op {
     /// `builtin`; `connector` for a source built into the engine that reads public data over
     /// the network ([`crate::connectors`]); or `plugin` for an op registered at run time.
     pub origin: &'static str,
+    /// A short name in plain words (`Formula`, `Rain`).
+    pub title: String,
+    /// One of [`SECTORS`].
+    pub sector: &'static str,
+    /// What the op is for, in plain words, with an example.
+    pub help: String,
     pub summary: String,
     /// The kinds the op's result can have; empty when a plugin does not say.
     pub kinds: Vec<Kind>,
@@ -80,6 +89,88 @@ impl Op {
         self.params.iter().map(|p| p.name.as_str()).collect()
     }
 }
+
+/// What ops are for, in the order a palette lists them: key, title and what the sector holds.
+pub const SECTORS: &[(&str, &str, &str)] = &[
+    (
+        "data",
+        "My data",
+        "Your own maps and readings, and fixed numbers.",
+    ),
+    (
+        "weather",
+        "Weather",
+        "Daily weather at the field, downloaded for you.",
+    ),
+    (
+        "satellite",
+        "Satellite",
+        "Crop maps from free satellite images, downloaded for you.",
+    ),
+    (
+        "calculate",
+        "Calculate",
+        "Formulas over layers, spot by spot: add, multiply, limit, choose.",
+    ),
+    (
+        "map",
+        "Map",
+        "Where and how finely values are mapped: points to maps, pixel size, smoothing.",
+    ),
+    (
+        "time",
+        "Time",
+        "How often there is a value: fill in or summarise over time.",
+    ),
+    (
+        "zones",
+        "Zones and summaries",
+        "Parts of the field that behave alike, and one number per part.",
+    ),
+    ("plugins", "Plugins", "Ops added by a plugin."),
+];
+
+/// The sector, title and help of each built-in op.
+const ABOUT: &[(&str, &str, &str, &str)] = &[
+    ("core/const@1", "data", "Number",
+     "A fixed value for the whole field and every day: a price, a crop coefficient, a threshold."),
+    ("core/input@1", "data", "My data",
+     "Your own data, given when the twin runs: a map (a drone flight, a soil map) or readings at points (sensors, samples)."),
+    ("core/focal_mean@1", "map", "Smooth",
+     "Each spot becomes the average of its neighbours, which removes noise and lone spikes."),
+    ("core/add@1", "calculate", "Add",
+     "Adds two layers spot by spot, for example rain plus irrigation. Both must measure the same thing."),
+    ("core/mul@1", "calculate", "Multiply",
+     "Multiplies two layers spot by spot, for example a crop coefficient times ET0."),
+    ("core/convert@1", "calculate", "Change units",
+     "The same values in other units, for example mm into m3/ha."),
+    ("core/expr@1", "calculate", "Formula",
+     "Your own formula over the connected layers, by name: `1.44 * ndvi - 0.1`. Units are checked for you."),
+    ("core/where@1", "calculate", "If / then",
+     "Chooses between two layers spot by spot: where the condition holds the first, elsewhere the second."),
+    ("core/clip@1", "calculate", "Limit",
+     "Keeps values between a lowest and a highest one, for example a dose between 0 and 200 kg/ha."),
+    ("core/aggregate@1", "zones", "Summarise",
+     "One number per zone (the mean yield of each zone) or per period (weekly rain from daily rain)."),
+    ("core/resample@1", "time", "Fill in time",
+     "More frequent values from less frequent ones, for example daily values from weekly readings."),
+    ("core/resample@2", "time", "Fill in time",
+     "More frequent values from less frequent ones, for example daily values from weekly readings."),
+    ("core/regrid@1", "map", "Change pixel size",
+     "The same map with larger or smaller squares, or matched to another map so that both line up."),
+    ("core/on@1", "map", "Points to map",
+     "A continuous map from readings at points (sensors, samples, a yield monitor), filling the gaps between them."),
+    ("core/on@2", "map", "Points to map",
+     "A continuous map from readings at points (sensors, samples, a yield monitor), filling the gaps between them; also a per-zone result back on the map."),
+    ("core/reproject@1", "map", "Change projection",
+     "The same map in another coordinate system, so that it lines up with maps made in that system."),
+    ("core/sample@1", "map", "Read map at points",
+     "The value of a map at each point, for example the NDVI at each sensor."),
+    ("core/clean@1", "zones", "Clean yield data",
+     "Drops the yield monitor readings that cannot be trusted: those near the edge of the field and the extreme ones."),
+    ("core/management_zones@1", "zones", "Management zones",
+     "Splits the field into a few zones that behave alike, from one or more maps; zone 1 is where values are lowest."),
+];
 
 fn param(name: &str, summary: &str, schema: Value) -> Param {
     Param {
@@ -208,9 +299,16 @@ fn inputs(min: usize, max: Option<usize>, names: &[&str]) -> Inputs {
 }
 
 fn op(name: &str, summary: &str, kinds: &[Kind], inputs: Inputs, params: Vec<Param>) -> Op {
+    let (sector, title, help) = ABOUT
+        .iter()
+        .find(|a| a.0 == name)
+        .map_or(("plugins", name, ""), |a| (a.1, a.2, a.3));
     Op {
         op: name.to_string(),
         origin: "builtin",
+        title: title.to_string(),
+        sector,
+        help: help.to_string(),
         summary: summary.to_string(),
         kinds: kinds.to_vec(),
         inputs,
@@ -557,11 +655,19 @@ fn area_params() -> Vec<Param> {
     ]
 }
 
-fn connector(name: &str, summary: &str, extra: Vec<Param>) -> Op {
+fn connector(
+    name: &str,
+    (summary, title, help): (&str, &str, &str),
+    sector: &'static str,
+    extra: Vec<Param>,
+) -> Op {
     let mut params = area_params();
     params.extend(extra);
     Op {
         origin: "connector",
+        title: title.to_string(),
+        sector,
+        help: help.to_string(),
         ..op(
             name,
             summary,
@@ -576,13 +682,18 @@ fn build_connectors() -> Vec<Op> {
     let mut ops: Vec<Op> = crate::connectors::OPS
         .iter()
         .filter_map(|id| {
-            let summary = crate::openmeteo::summary(id)?;
-            Some(connector(id, summary, vec![]))
+            let about = crate::openmeteo::about(id)?;
+            Some(connector(id, about, "weather", vec![]))
         })
         .collect();
     ops.push(connector(
         "sentinel2/ndvi@1",
-        "NDVI from Sentinel-2 L2A scenes found through STAC (Earth Search), one time per day of acquisition; clouds, their shadows and cirrus are nodata.",
+        (
+            "NDVI from Sentinel-2 L2A scenes found through STAC (Earth Search), one time per day of acquisition; clouds, their shadows and cirrus are nodata.",
+            "NDVI (Sentinel-2)",
+            "How green and dense the crop is, from free satellite images every few days; spots under cloud are left empty.",
+        ),
+        "satellite",
         vec![param(
             "cloud_max",
             "Scenes with more cloud than this over their whole tile, in %, are left out; pixels under cloud are nodata in any case.",
@@ -609,6 +720,9 @@ fn plugin_op(registry: &Registry, id: &str) -> Option<Op> {
     Some(Op {
         op: id.to_string(),
         origin: "plugin",
+        title: id.to_string(),
+        sector: "plugins",
+        help: String::new(),
         summary: String::new(),
         kinds: Vec::new(),
         inputs: Inputs {
@@ -648,6 +762,10 @@ pub fn describe(catalog: &Catalog, plugins: &Arc<Registry>) -> Value {
         "engine": crate::version(),
         "ir": IR_VERSION,
         "catalog": catalog.version,
+        "sectors": SECTORS
+            .iter()
+            .map(|(key, title, summary)| json!({"key": key, "title": title, "summary": summary}))
+            .collect::<Vec<_>>(),
         "ops": ops,
         "variables": variables,
         "units": {"atoms": atoms, "prefixes": prefixes},
@@ -681,8 +799,17 @@ mod tests {
     #[test]
     fn ports_and_params_are_described() {
         assert_eq!(connector_ops().len(), crate::connectors::OPS.len());
+        for (id, ..) in ABOUT {
+            assert!(builtin(id).is_some(), "{id} is not a built-in op");
+        }
         for op in builtin_ops().iter().chain(connector_ops()) {
             assert!(!op.summary.is_empty() && !op.kinds.is_empty(), "{}", op.op);
+            assert!(!op.title.is_empty() && !op.help.is_empty(), "{}", op.op);
+            assert!(
+                op.sector != "plugins" && SECTORS.iter().any(|s| s.0 == op.sector),
+                "{}",
+                op.op
+            );
             let ports = op.inputs.max.unwrap_or(1);
             assert_eq!(op.inputs.names.len(), ports, "{}", op.op);
             for p in &op.params {

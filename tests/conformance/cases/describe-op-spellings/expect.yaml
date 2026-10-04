@@ -26,3 +26,6 @@ entry:
       to: 3
     summary: The number of zones.
   summary: Pixels grouped into `n` zones by k-means over the inputs; zone 1 is where they are lowest.
+  title: Management zones
+  sector: zones
+  help: Splits the field into a few zones that behave alike, from one or more maps; zone 1 is where values are lowest.

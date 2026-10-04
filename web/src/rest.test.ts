@@ -2,10 +2,11 @@ import { describe, expect, it } from "vitest";
 import { timeOf, type OpDoc } from "./api";
 import { portColor, portKey, rampStops } from "./colors";
 import { slots } from "./editor";
+import { freqWords, newest, nodeTip, specWords, unitsWords } from "./explain";
 import { placeholder, read, show } from "./params";
 import { metres, radiusAtZoom0, valuesOf } from "./values";
 
-const op = (inputs: OpDoc["inputs"]): OpDoc => ({ op: "core/x@1", origin: "builtin", summary: "", kinds: [], inputs, params: [] });
+const op = (inputs: OpDoc["inputs"]): OpDoc => ({ op: "core/x@1", origin: "builtin", title: "X", sector: "calculate", help: "", summary: "", kinds: [], inputs, params: [] });
 
 describe("params", () => {
   const str = { name: "freq", schema: { type: "string" } };
@@ -64,5 +65,35 @@ describe("map", () => {
       features: [0.5, null, undefined, 0].map((v) => ({ geometry: { type: "Point", coordinates: [0, 0] }, properties: { kc: v } })),
     };
     expect(valuesOf(fc, "kc")).toEqual([0.5, 0]);
+  });
+});
+
+describe("plain words", () => {
+  it("says frequencies and units in words", () => {
+    expect(freqWords("P1D")).toBe("every day");
+    expect(freqWords("PT12M")).toBe("every 12 minutes");
+    expect(freqWords("P1M")).toBe("every month");
+    expect(freqWords("P2W")).toBe("every 2 weeks");
+    expect(unitsWords("1")).toBe("no units");
+    expect(unitsWords("Cel")).toBe("°C");
+    expect(unitsWords("mm/d")).toBe("mm per day");
+    expect(specWords({ kind: "pointwise", units: "mm", freq: "P1D" })).toBe("mm, every day");
+  });
+  it("lists the newest version of each op", () => {
+    const at = (id: string) => ({ ...op({ min: 1, max: 1, names: ["layer"] }), op: id });
+    expect(newest([at("core/on@1"), at("core/a@1"), at("core/on@2")]).map((o) => o.op)).toEqual(["core/a@1", "core/on@2"]);
+  });
+  it("says what a node does here, what it reads and what it gives", () => {
+    const expr = { ...op({ min: 1, max: null, names: ["layer"] }), title: "Formula", help: "Your own formula." };
+    const html = nodeTip({
+      node: { id: "kc", op: "core/expr@1", inputs: ["ndvi"], params: { expr: "1.44 * ndvi - 0.1" } },
+      op: expr,
+      spec: { kind: "pointwise", units: "1", freq: "P1D" },
+      failed: false,
+    });
+    expect(html).toContain("Formula");
+    expect(html).toContain("<code>1.44 * ndvi - 0.1</code>");
+    expect(html).toContain("<dt>Reads</dt><dd>ndvi</dd>");
+    expect(html).toContain("no units, every day");
   });
 });

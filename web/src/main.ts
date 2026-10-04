@@ -26,9 +26,11 @@ import {
   type Graph,
   type Trigger,
 } from "./graph";
-import { errorHtml } from "./html";
+import { newest, opTip, sectorColor } from "./explain";
+import { errorHtml, esc } from "./html";
 import { Inspector } from "./inspector";
 import { ResultMap } from "./map";
+import { Tip } from "./tip";
 import "./style.css";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
@@ -96,6 +98,7 @@ const inspector = new Inspector($("#inspector"), {
   tick: () => void tick(),
 });
 const map = new ResultMap($("#map"));
+const tip = new Tip();
 
 function render(): void {
   const replaced = state.scenario ? state.graph.scenarios?.[state.scenario] : undefined;
@@ -241,38 +244,41 @@ async function drawField(id: string, param: string): Promise<void> {
 
 // --- palette -------------------------------------------------------------------------------
 
+/** The ops by sector, each by its plain name; the cursor over one says what it is for. */
 function palette(doc: Describe): void {
   const list = $("#ops");
   const search = $<HTMLInputElement>("#search");
+  const ops = newest(doc.ops);
+  const sectors = new Map(doc.sectors.map((s) => [s.key, s]));
   const draw = () => {
     const q = search.value.trim().toLowerCase();
-    const groups = new Map<string, OpDoc[]>();
-    for (const op of doc.ops) {
-      if (q && !`${op.op} ${op.summary}`.toLowerCase().includes(q)) continue;
-      const ns = op.op.split("/")[0];
-      groups.set(ns, [...(groups.get(ns) ?? []), op]);
-    }
-    list.innerHTML = [...groups]
-      .map(
-        ([ns, ops]) =>
-          `<h4>${ns}</h4>` +
-          ops
-            .map((o) => {
-              const name = o.op.slice(ns.length + 1);
-              return `<button data-op="${o.op}" title="${o.summary.replace(/"/g, "&quot;")}">${name}</button>`;
-            })
-            .join(""),
-      )
+    list.innerHTML = doc.sectors
+      .map((s) => {
+        const mine = ops.filter(
+          (o) => o.sector === s.key && (!q || `${o.title} ${o.help} ${o.op} ${s.title}`.toLowerCase().includes(q)),
+        );
+        if (!mine.length) return "";
+        return `<h4 title="${esc(s.summary)}"><i style="background:${sectorColor(s.key)}"></i>${esc(s.title)}</h4>${mine
+          .map((o) => `<button data-op="${esc(o.op)}">${esc(o.title)}</button>`)
+          .join("")}`;
+      })
       .join("");
   };
   search.oninput = draw;
   list.onclick = (e) => {
     const op = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-op]")?.dataset.op;
     if (!op) return;
+    tip.hide();
     const [graph, id] = addNode(state.graph, op);
     editor.at.set(id, editor.centre());
     change(graph, id);
   };
+  list.onpointermove = (e) => {
+    const op = state.ops.get((e.target as HTMLElement).closest<HTMLButtonElement>("[data-op]")?.dataset.op ?? "");
+    if (op) tip.show(op.op, () => opTip(op, sectors.get(op.sector)), e);
+    else tip.hide();
+  };
+  list.onpointerleave = () => tip.hide();
   draw();
 }
 

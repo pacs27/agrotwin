@@ -8,7 +8,6 @@
   --bad: #c2410c;
   --bad-bg: #fff4ed;
   --node: #ffffff;
-  --node-head: #eef3ef;
   --grid: #e6e9ee;
   --swap: #7c3aed;
   color-scheme: light;
@@ -25,7 +24,6 @@
     --bad: #fb923c;
     --bad-bg: #2a1d14;
     --node: #222831;
-    --node-head: #26332b;
     --grid: #1f242b;
     --swap: #a78bfa;
     color-scheme: dark;
@@ -154,11 +152,23 @@ main {
   border-left: 1px solid var(--line);
 }
 #ops h4 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin: 12px 0 4px;
   color: var(--muted);
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
+}
+#ops h4 i,
+.tip-head i,
+.op-name .dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  flex: none;
 }
 #ops button {
   display: block;
@@ -252,9 +262,6 @@ main {
   stroke: var(--line);
   stroke-width: 1.2;
 }
-.node .head {
-  fill: var(--node-head);
-}
 .node.selected .box {
   stroke: var(--accent);
   stroke-width: 2.5;
@@ -263,7 +270,7 @@ main {
   stroke: var(--bad);
   stroke-width: 2.5;
 }
-.node.unknown .head {
+.node.unknown .box {
   fill: var(--bad-bg);
 }
 .node.replaced .box {
@@ -292,11 +299,7 @@ main {
 }
 .node .id {
   font-weight: 600;
-}
-.node .op,
-.node .spec {
-  fill: var(--muted);
-  font-size: 10.5px;
+  font-size: 13px;
 }
 .port {
   cursor: crosshair;
@@ -304,10 +307,6 @@ main {
 .port circle {
   stroke: var(--muted);
   stroke-width: 1.5;
-}
-.port.in text {
-  font-size: 11px;
-  fill: var(--muted);
 }
 .port:hover circle {
   stroke: var(--accent);
@@ -348,8 +347,68 @@ main {
   border-color: var(--line);
 }
 .op-name {
-  font: 12px ui-monospace, Menlo, monospace;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
   margin: 2px 4px;
+}
+.gives {
+  margin: -4px 4px 10px;
+  color: var(--muted);
+}
+details.tech {
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+details.tech summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.tip {
+  position: fixed;
+  z-index: 10;
+  max-width: 300px;
+  padding: 8px 10px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
+  font: 12.5px/1.45 system-ui, sans-serif;
+  pointer-events: none;
+}
+.tip p {
+  margin: 4px 0;
+}
+.tip-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tip-head span {
+  color: var(--muted);
+}
+.tip dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 8px;
+  margin: 6px 0;
+}
+.tip dt {
+  color: var(--muted);
+}
+.tip dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.tip small {
+  color: var(--muted);
+}
+.tip .tip-bad {
+  color: var(--bad);
 }
 .summary {
   margin: 6px 4px 10px;

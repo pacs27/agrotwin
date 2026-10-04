@@ -1,17 +1,30 @@
 // The node canvas: an SVG of the graph's nodes and edges. Drag a node to move it, drag from an
 // output (right) to an input (left) to connect, drag a connected input away to detach it, drag the
-// background to pan, wheel to zoom.
+// background to pan, wheel to zoom. A node shows only its name and a bar of its sector's colour;
+// the cursor over it shows what it does in plain words.
 
 import type { OpDoc, Report, Spec } from "./api";
-import { portColor, portKey } from "./colors";
+import { portColor } from "./colors";
+import { nodeTip, sectorColor } from "./explain";
 import { esc } from "./html";
 import { connect, disconnect, layers, showReplacement, type Graph, type IrNode, type Replacement } from "./graph";
+import { Tip } from "./tip";
 
-const W = 200;
-const HEAD = 46;
-const ROW = 20;
-const GAP_X = 260;
-const GAP_Y = 40;
+const W = 150;
+const H = 36;
+const PORT_GAP = 16;
+const GAP_X = 210;
+const GAP_Y = 34;
+
+/** A node's height: room for its input ports. */
+function heightOf(ports: number): number {
+  return Math.max(H, ports * PORT_GAP + 8);
+}
+
+/** Where input port `i` of `count` is, down the left side; one port is level with the output. */
+function portY(i: number, count: number, height: number): number {
+  return (height * (i + 1)) / (count + 1);
+}
 
 export interface View {
   graph: Graph;
@@ -53,16 +66,11 @@ export function ranText(ran: { computed: number; cached: number } | undefined): 
   return [ran.computed && `${ran.computed} computed`, ran.cached && `${ran.cached} cached`].filter(Boolean).join(" · ");
 }
 
-function describeSpec(spec: Spec | undefined): string {
-  if (!spec) return "no spec";
-  const parts = [spec.variable ?? null, spec.units === "1" ? "unitless" : spec.units, spec.freq, spec.kind];
-  return parts.filter(Boolean).join(" · ");
-}
-
 export class Editor {
   readonly svg: SVGSVGElement;
   readonly at = new Map<string, Point>();
   private view: View | undefined;
+  private tip = new Tip();
   private pan: Point = { x: 40, y: 40 };
   private zoom = 1;
   private drag:
@@ -81,6 +89,7 @@ export class Editor {
     root.append(this.svg);
     this.svg.addEventListener("pointerdown", (e) => this.down(e));
     this.svg.addEventListener("pointermove", (e) => this.move(e));
+    this.svg.addEventListener("pointerleave", () => this.tip.hide());
     this.svg.addEventListener("pointerup", (e) => this.up(e));
     this.svg.addEventListener("wheel", (e) => this.wheel(e), { passive: false });
   }
@@ -97,7 +106,7 @@ export class Editor {
     for (const n of graph.nodes) {
       if (!all && this.at.has(n.id)) continue;
       const [col, row] = grid.get(n.id) ?? [0, 0];
-      this.at.set(n.id, { x: col * GAP_X, y: row * (HEAD + 3 * ROW + GAP_Y) });
+      this.at.set(n.id, { x: col * GAP_X, y: row * (H + 2 * PORT_GAP + GAP_Y) });
     }
     for (const id of [...this.at.keys()]) if (!graph.nodes.some((n) => n.id === id)) this.at.delete(id);
   }
@@ -107,11 +116,12 @@ export class Editor {
     const { graph, specs, ops } = view;
     const edges: string[] = [];
     const boxes: string[] = [];
+    const height = new Map(graph.nodes.map((n) => [n.id, heightOf(slots(n, ops.get(n.op)).length)]));
     for (const n of graph.nodes) {
       const p = this.at.get(n.id) ?? { x: 0, y: 0 };
       const op = ops.get(n.op);
       const names = slots(n, op);
-      const height = HEAD + Math.max(1, names.length) * ROW + 8;
+      const h = height.get(n.id)!;
       const spec = specs[n.id];
       const swap = view.replaced?.[n.id];
       const ran = view.report?.[n.id];
@@ -129,38 +139,34 @@ export class Editor {
         : "";
       const replaced =
         swap !== undefined
-          ? `<text class="swap" x="${W - 14}" y="17" text-anchor="end">= ${esc(showReplacement(swap))}</text>`
+          ? `<text class="swap" x="${W - 2}" y="-7" text-anchor="end">= ${esc(showReplacement(swap))}</text>`
           : "";
       const ports = names
         .map((name, i) => {
           const from = n.inputs?.[i];
-          const y = HEAD + i * ROW + ROW / 2;
           const color = from ? portColor(specs[from]) : "transparent";
-          const label = from && op?.inputs.max !== null ? `${name}: ${from}` : name;
-          return `<g class="port in" data-node="${esc(n.id)}" data-slot="${i}">
-            <circle cx="0" cy="${y}" r="6" fill="${color}" />
-            <text x="12" y="${y + 4}">${esc(label)}</text></g>`;
+          return `<g class="port in" data-node="${esc(n.id)}" data-slot="${i}" data-name="${esc(name)}">
+            <circle cx="0" cy="${portY(i, names.length, h)}" r="6" fill="${color}" /></g>`;
         })
         .join("");
       boxes.push(`<g class="${cls}" data-node="${esc(n.id)}" transform="translate(${p.x},${p.y})">
-        <rect class="box" width="${W}" height="${height}" rx="6" />
-        <rect class="head" width="${W}" height="${HEAD - 6}" rx="6" />
-        <text class="id" x="10" y="17">${esc(n.id)}</text>
-        <text class="op" x="10" y="33">${esc(n.op)}</text>
+        <rect class="box" width="${W}" height="${h}" rx="6" />
+        <rect class="stripe" x="10" y="0" width="${W - 20}" height="3" fill="${sectorColor(op?.sector)}" />
+        <text class="id" x="14" y="${h / 2 + 5}">${esc(n.id)}</text>
         ${replaced}${badge}
-        <title>${esc(op?.summary ?? "not an op this engine knows")}\n${esc(describeSpec(spec))}</title>
         ${ports}
         <g class="port out" data-node="${esc(n.id)}">
-          <circle cx="${W}" cy="${HEAD / 2 - 3}" r="7" fill="${portColor(spec)}" />
-          <title>${esc(portKey(spec) ?? "no spec: see the error")}</title>
+          <circle cx="${W}" cy="${h / 2}" r="7" fill="${portColor(spec)}" />
         </g>
-        <text class="spec" x="${W - 10}" y="${height - 6}" text-anchor="end">${esc(describeSpec(spec))}</text>
       </g>`);
       n.inputs?.forEach((from, i) => {
         const a = this.at.get(from);
         if (!a) return;
         const key = `${n.id}:${i}`;
-        const d = this.curve({ x: a.x + W, y: a.y + HEAD / 2 - 3 }, { x: p.x, y: p.y + HEAD + i * ROW + ROW / 2 });
+        const d = this.curve(
+          { x: a.x + W, y: a.y + height.get(from)! / 2 },
+          { x: p.x, y: p.y + portY(i, names.length, h) },
+        );
         edges.push(`<g class="edge${key === view.edge ? " selected" : ""}" data-edge="${key}">
           <path class="hit" d="${d}" /><path d="${d}" stroke="${portColor(specs[from])}" /></g>`);
       });
@@ -168,13 +174,37 @@ export class Editor {
     let link = "";
     if (this.drag?.kind === "link") {
       const a = this.at.get(this.drag.from)!;
-      link = `<path class="link" d="${this.curve({ x: a.x + W, y: a.y + HEAD / 2 - 3 }, this.drag.to)}" />`;
+      link = `<path class="link" d="${this.curve({ x: a.x + W, y: a.y + height.get(this.drag.from)! / 2 }, this.drag.to)}" />`;
     }
     const empty = graph.nodes.length
       ? ""
-      : `<text class="hint" x="0" y="0">Add an op from the left, or open a .twin.yaml.</text>`;
+      : `<text class="hint" x="0" y="0">Add something from the left, or open a .twin.yaml.</text>`;
     this.svg.innerHTML = `<g transform="translate(${this.pan.x},${this.pan.y}) scale(${this.zoom})">
       ${edges.join("")}${link}${boxes.join("")}${empty}</g>`;
+  }
+
+  /** The card for what is under the cursor: a port says what goes in or out, a node what it does. */
+  private hover(e: PointerEvent): void {
+    const view = this.view!;
+    const target = e.target as Element;
+    const port = target.closest(".port") as SVGGElement | null;
+    const box = target.closest(".node") as SVGGElement | null;
+    if (!box) return this.tip.hide();
+    const id = box.dataset.node!;
+    const n = view.graph.nodes.find((m) => m.id === id)!;
+    if (port?.classList.contains("in")) {
+      const slot = Number(port.dataset.slot);
+      const from = n.inputs?.[slot];
+      const what = port.dataset.name === "+" ? "another input" : `input <b>${esc(port.dataset.name!)}</b>`;
+      return this.tip.show(`${id}:in:${slot}`, () =>
+        from
+          ? `<p>${what} reads <b>${esc(from)}</b>. Drag it away to disconnect it.</p>`
+          : `<p>${what}: drag here the dot on the right of the node it should read.</p>`, e);
+    }
+    if (port) {
+      return this.tip.show(`${id}:out`, () => `<p>What <b>${esc(id)}</b> gives. Drag from here onto another node's left side to connect.</p>`, e);
+    }
+    this.tip.show(id, () => nodeTip({ node: n, op: view.ops.get(n.op), spec: view.specs[id], failed: id === view.failed }), e);
   }
 
   private curve(a: Point, b: Point): string {
@@ -189,6 +219,7 @@ export class Editor {
 
   private down(e: PointerEvent): void {
     if (!this.view || e.button !== 0) return;
+    this.tip.hide();
     const target = e.target as Element;
     const at = { x: e.clientX, y: e.clientY };
     const port = target.closest(".port") as SVGGElement | null;
@@ -220,7 +251,9 @@ export class Editor {
 
   private move(e: PointerEvent): void {
     const d = this.drag;
-    if (!d || !this.view) return;
+    if (!this.view) return;
+    if (!d) return this.hover(e);
+    this.tip.hide();
     if (d.kind === "link") {
       d.to = this.toGraph({ x: e.clientX, y: e.clientY });
     } else {
@@ -269,7 +302,7 @@ export class Editor {
     const xs = [...this.at.values()].map((p) => p.x);
     const ys = [...this.at.values()].map((p) => p.y);
     const w = Math.max(...xs) - Math.min(...xs) + W + 80;
-    const h = Math.max(...ys) - Math.min(...ys) + HEAD + 4 * ROW + 80;
+    const h = Math.max(...ys) - Math.min(...ys) + H + 2 * PORT_GAP + 80;
     this.zoom = Math.min(1.2, Math.max(0.25, Math.min(r.width / w, r.height / h)));
     this.pan = { x: 40 - Math.min(...xs) * this.zoom, y: 40 - Math.min(...ys) * this.zoom };
     this.render(this.view);

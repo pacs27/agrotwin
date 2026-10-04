@@ -30,6 +30,10 @@ export interface Param {
 export interface OpDoc {
   op: string;
   origin: string;
+  /** A short name in plain words, its sector and what it is for; `summary` is the exact sentence. */
+  title: string;
+  sector: string;
+  help: string;
   summary: string;
   kinds: string[];
   inputs: { min: number; max: number | null; names: string[] };
@@ -53,9 +57,17 @@ export interface Describe {
   format: string;
   engine: string;
   catalog: string;
+  /** What ops are for, in the order a palette lists them. */
+  sectors: Sector[];
   ops: OpDoc[];
   variables: Variable[];
   triggers: TriggerDoc;
+}
+
+export interface Sector {
+  key: string;
+  title: string;
+  summary: string;
 }
 
 export interface Spec {

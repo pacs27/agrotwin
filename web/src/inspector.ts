@@ -1,5 +1,6 @@
-// The inspector: the selected node's id, op, params (a box per param `describe` lists), the spec
-// the engine inferred, and the engine's error with its fix.
+// The inspector: the selected node's name, what it does in plain words, its params (a box per
+// param `describe` lists) and the engine's error with its fix; the op id and the spec the engine
+// inferred are under "Technical details".
 
 import type { OpDoc, Param, Report, Spec } from "./api";
 import { portColor } from "./colors";
@@ -15,6 +16,7 @@ import {
   showReplacement,
   type Graph,
 } from "./graph";
+import { sectorColor, specWords } from "./explain";
 import { errorHtml, esc, prose } from "./html";
 import { TwinPanel, type TwinHooks, type TwinView } from "./twin-panel";
 import { multiline, placeholder, read, show } from "./params";
@@ -106,8 +108,9 @@ export class Inspector {
       : "";
     this.root.innerHTML = `
       <div class="title"><input class="node-id" value="${esc(n.id)}" spellcheck="false" title="Node id" /></div>
-      <div class="op-name">${esc(n.op)}${op ? ` <span class="muted">${esc(op.origin)} · ${esc(op.kinds.join(", "))}</span>` : ""}</div>
-      <p class="summary">${op ? prose(op.summary) : "Not an op this engine knows (see the error)."}</p>
+      <div class="op-name"><i class="dot" style="background:${sectorColor(op?.sector)}"></i>${esc(op?.title ?? n.op)}</div>
+      <p class="summary">${op ? prose(op.help || op.summary) : "Not an op this engine knows (see the error)."}</p>
+      ${spec ? `<p class="gives">Gives: ${esc(specWords(spec)!)}</p>` : ""}
       <div class="actions">
         <button class="primary" data-run ${view.busy ? "disabled" : ""}>Run on map${name ? ` (${esc(name)})` : ""}</button>
         <button data-remove>Delete</button>
@@ -116,7 +119,10 @@ export class Inspector {
       ${mine ? errorHtml(mine) : ""}${swap}
       ${inputs ? `<h3>Inputs</h3><ul class="inputs">${inputs}</ul>` : ""}
       ${params.length ? `<h3>Params</h3>${fields}` : ""}
-      <h3>Spec <span class="muted">from the engine</span></h3>${specHtml(spec)}`;
+      <details class="tech"><summary>Technical details</summary>
+        <p><code>${esc(n.op)}</code>${op ? ` <span class="muted">${esc(op.origin)} · ${esc(op.kinds.join(", "))}</span>` : ""}</p>
+        ${op ? `<p>${prose(op.summary)}</p>` : ""}
+        <h3>Spec <span class="muted">from the engine</span></h3>${specHtml(spec)}</details>`;
 
     const id = n.id;
     this.root.querySelector<HTMLInputElement>(".node-id")!.onchange = (e) => {
@@ -152,8 +158,8 @@ export class Inspector {
     const loose = view.error && !view.failed && !shown ? errorHtml(view.error) : "";
     const count = view.graph.nodes.length;
     this.root.innerHTML = `<div class="title"><b>Twin</b></div>
-      <p class="summary">${count} node${count === 1 ? "" : "s"}. Select a node to edit its params and see its spec;
-      drag from an output (right) to an input (left) to connect; Delete removes the selection.</p>
+      <p class="summary">${count} node${count === 1 ? "" : "s"}. Rest the cursor on a node to see what it does, click it to
+      edit it; drag the dot on its right onto another node to connect them; Delete removes the selection.</p>
       ${loose}
       ${view.error && view.failed ? `<p>The engine refused <b>${esc(view.failed)}</b>: select it to see the fix.</p>` : ""}
       ${this.twin.html(view)}`;

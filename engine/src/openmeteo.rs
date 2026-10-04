@@ -35,6 +35,9 @@ struct Variable {
     variable: &'static str,
     units: &'static str,
     summary: &'static str,
+    /// Its name and what it is for, in plain words (`describe`'s `title` and `help`).
+    title: &'static str,
+    help: &'static str,
 }
 
 const VARIABLES: &[Variable] = &[
@@ -44,6 +47,8 @@ const VARIABLES: &[Variable] = &[
         variable: "et0",
         units: "mm/d",
         summary: "Daily FAO-56 reference evapotranspiration from Open-Meteo, at the field.",
+        title: "Reference ET (ET0)",
+        help: "How much water a reference grass would lose each day with this weather; times a crop coefficient it gives the water the crop uses.",
     },
     Variable {
         name: "rain",
@@ -51,6 +56,8 @@ const VARIABLES: &[Variable] = &[
         variable: "rain",
         units: "mm",
         summary: "Daily precipitation from Open-Meteo, at the field.",
+        title: "Rain",
+        help: "The rain of each day at the field, in mm.",
     },
     Variable {
         name: "tmax",
@@ -58,6 +65,8 @@ const VARIABLES: &[Variable] = &[
         variable: "tmax",
         units: "Cel",
         summary: "Daily maximum air temperature at 2 m from Open-Meteo, at the field.",
+        title: "Max temperature",
+        help: "The highest air temperature of each day at the field.",
     },
     Variable {
         name: "tmin",
@@ -65,15 +74,17 @@ const VARIABLES: &[Variable] = &[
         variable: "tmin",
         units: "Cel",
         summary: "Daily minimum air temperature at 2 m from Open-Meteo, at the field.",
+        title: "Min temperature",
+        help: "The lowest air temperature of each day at the field; below 0 °C there is frost.",
     },
 ];
 
-/// What `describe` says about the op `op`, if it is one of these.
-pub(crate) fn summary(op: &str) -> Option<&'static str> {
+/// What `describe` says about the op `op`, if it is one of these: its summary, title and help.
+pub(crate) fn about(op: &str) -> Option<(&'static str, &'static str, &'static str)> {
     VARIABLES
         .iter()
         .find(|v| format!("openmeteo/{}@1", v.name) == op)
-        .map(|v| v.summary)
+        .map(|v| (v.summary, v.title, v.help))
 }
 
 /// Seconds since the epoch at the start of today (UTC).
