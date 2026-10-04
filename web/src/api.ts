@@ -36,7 +36,8 @@ export interface OpDoc {
   help: string;
   summary: string;
   kinds: string[];
-  inputs: { min: number; max: number | null; names: string[] };
+  /** `shapes`: the ports that take a shape (a field), not a layer with values. */
+  inputs: { min: number; max: number | null; names: string[]; shapes?: string[] };
   params: Param[];
 }
 
@@ -78,7 +79,15 @@ export interface Spec {
   crs?: string;
   resolution?: string;
   bbox?: number[];
+  /** A shape's geometry (kind `shape`): GeoJSON in WGS 84, computed by the engine. */
+  shape?: Geometry;
   [key: string]: unknown;
+}
+
+/** A GeoJSON Polygon or MultiPolygon, as the engine writes a shape. */
+export interface Geometry {
+  type: "Polygon" | "MultiPolygon";
+  coordinates: number[][][] | number[][][][];
 }
 
 export type Report = Record<string, { computed: number; cached: number }>;

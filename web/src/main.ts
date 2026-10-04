@@ -30,6 +30,7 @@ import { newest, opTip, sectorColor } from "./explain";
 import { errorHtml, esc } from "./html";
 import { Inspector } from "./inspector";
 import { ResultMap } from "./map";
+import { readGeoJson } from "./shapes";
 import { Tip } from "./tip";
 import "./style.css";
 
@@ -94,10 +95,13 @@ const inspector = new Inspector($("#inspector"), {
   run: (id) => run(id),
   remove: (id) => change(removeNode(state.graph, id), null),
   draw: (id, param) => drawField(id, param),
+  load: (id, param) => loadField(id, param),
   scenario: (name) => showScenario(name),
   tick: () => void tick(),
 });
-const map = new ResultMap($("#map"));
+const map = new ResultMap($("#map"), (id) => select(id));
+/** Zoom the map to the shapes once the engine has checked the graph (after opening a twin). */
+let focusShapes = false;
 const tip = new Tip();
 
 function render(): void {
@@ -120,6 +124,7 @@ function render(): void {
 function select(id: string | undefined, edge?: string): void {
   state.selected = id;
   state.edge = edge;
+  void map.fields(state.graph, state.specs, id);
   render();
 }
 
@@ -136,7 +141,6 @@ function change(graph: Graph, select?: string | null, record = true): void {
   if (state.selected && !graph.nodes.some((n) => n.id === state.selected)) state.selected = undefined;
   state.edge = undefined;
   editor.place(graph);
-  void map.fields(graph);
   void check();
   render();
 }
@@ -172,9 +176,19 @@ async function check(): Promise<void> {
     status(`${error.code}${failed ? ` in ${failed}` : ""}: ${error.detail}`, "bad");
   }
   render();
+  // The map may still be loading; a later check (another change meanwhile) draws over this one.
+  const any = await map.fields(state.graph, state.specs, state.selected);
+  if (focusShapes && any) {
+    map.focus();
+    focusShapes = false;
+  }
 }
 
 async function run(id: string): Promise<void> {
+  if (state.specs[id]?.kind === "shape") {
+    map.focus(id);
+    return status(`${id} is a shape: it says where, and has no values. Connect it to a square dot to use it.`, "ok");
+  }
   state.busy = true;
   render();
   const of = state.scenario ? ` in scenario ${state.scenario}` : "";
@@ -242,6 +256,23 @@ async function drawField(id: string, param: string): Promise<void> {
   change(setParam(state.graph, id, param, polygon));
 }
 
+/** A GeoJSON file (from SIGPAC, QGIS, a drawing tool) into a node's field. */
+function loadField(id: string, param: string): void {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = ".geojson,.json,application/geo+json,application/json";
+  input.onchange = async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    const read = readGeoJson(await file.text());
+    if ("why" in read) return status(`${file.name}: ${read.why}`, "bad");
+    focusShapes = true;
+    change(setParam(state.graph, id, param, read.value));
+    status(`Read ${file.name}.`);
+  };
+  input.click();
+}
+
 // --- palette -------------------------------------------------------------------------------
 
 /** The ops by sector, each by its plain name; the cursor over one says what it is for. */
@@ -265,11 +296,19 @@ function palette(doc: Describe): void {
       .join("");
   };
   search.oninput = draw;
-  list.onclick = (e) => {
+  list.onclick = async (e) => {
     const op = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-op]")?.dataset.op;
     if (!op) return;
     tip.hide();
-    const [graph, id] = addNode(state.graph, op);
+    // A new shape is drawn first, so that it is never a node without its geometry.
+    let geometry: unknown;
+    if (op === "core/shape@1") {
+      status("Click the corners of the field on the map; Enter or a double click ends it, Escape drops it.");
+      geometry = await map.draw();
+      if (!geometry) return status("No shape drawn.");
+    }
+    let [graph, id] = addNode(state.graph, op);
+    if (geometry) graph = setParam(graph, id, "geometry", geometry);
     editor.at.set(id, editor.centre());
     change(graph, id);
   };
@@ -315,6 +354,7 @@ function open(graph: Graph, what: string): void {
   redo.length = 0;
   map.clear();
   Object.assign(state, { scenario: undefined, report: undefined, ticked: undefined });
+  focusShapes = true;
   change(graph, null, false);
   state.dirty = false;
   editor.fit();

@@ -4,7 +4,7 @@
 
 import type { OpDoc, Param, Report, Spec } from "./api";
 import { portColor } from "./colors";
-import { ranText, slots } from "./editor";
+import { ranText, shapeSlot, slots } from "./editor";
 import {
   node,
   paramAt,
@@ -34,6 +34,8 @@ export interface InspectorHooks extends TwinHooks {
   run(id: string): void;
   remove(id: string): void;
   draw(id: string, param: string): void;
+  /** Reads a GeoJSON file into a node's `param`. */
+  load(id: string, param: string): void;
 }
 
 function clip(text: string): string {
@@ -71,7 +73,7 @@ export class Inspector {
       .map((name, i) => {
         const from = n.inputs?.[i];
         if (!from && name === "+") return "";
-        const dot = `<i class="dot" style="background:${from ? portColor(view.specs[from]) : "transparent"}"></i>`;
+        const dot = `<i class="dot${shapeSlot(op, i) ? " square" : ""}" style="background:${from ? portColor(view.specs[from]) : "transparent"}"></i>`;
         return `<li>${dot}<span>${esc(op?.inputs.max === null ? `${op.inputs.names[0]} ${i + 1}` : name)}</span>
           <b>${from ? esc(from) : '<span class="muted">not connected</span>'}</b></li>`;
       })
@@ -90,7 +92,10 @@ export class Inspector {
               .map((s) => `<code>${esc(clip(show(s.from)))}</code> → <code>${esc(clip(show(s.to)))}</code>`)
               .join(", ")}</div>`
           : "";
-        const draw = p.name === "boundary" ? `<button class="small" data-draw="${esc(p.name)}">Draw on map</button>` : "";
+        const draw =
+          p.name === "boundary" || p.name === "geometry"
+            ? `<button class="small" data-draw="${esc(p.name)}">Draw on map</button><button class="small" data-load="${esc(p.name)}">Load file</button>`
+            : "";
         return `<label class="param${p.name === bad ? " bad" : ""}${known || !op ? "" : " unknown"}">
           <span class="name">${esc(p.name)}${p.required ? " <em>required</em>" : ""}${known || !op ? "" : " <em>not a param of this op</em>"}${draw}</span>
           ${box}<small>${prose(p.summary ?? "")}</small>${spellings}</label>`;
@@ -112,7 +117,7 @@ export class Inspector {
       <p class="summary">${op ? prose(op.help || op.summary) : "Not an op this engine knows (see the error)."}</p>
       ${spec ? `<p class="gives">Gives: ${esc(specWords(spec)!)}</p>` : ""}
       <div class="actions">
-        <button class="primary" data-run ${view.busy ? "disabled" : ""}>Run on map${name ? ` (${esc(name)})` : ""}</button>
+        <button class="primary" data-run ${view.busy ? "disabled" : ""}>${spec?.kind === "shape" ? "Show on map" : `Run on map${name ? ` (${esc(name)})` : ""}`}</button>
         <button data-remove>Delete</button>
       </div>
       ${ran ? `<p class="ran-line">Last run: ${esc(ran)}</p>` : ""}
@@ -143,6 +148,12 @@ export class Inspector {
       b.onclick = (e) => {
         e.preventDefault();
         this.hooks.draw(id, b.dataset.draw!);
+      };
+    }
+    for (const b of this.root.querySelectorAll<HTMLButtonElement>("[data-load]")) {
+      b.onclick = (e) => {
+        e.preventDefault();
+        this.hooks.load(id, b.dataset.load!);
       };
     }
     const swapBox = this.root.querySelector<HTMLInputElement>("[data-swap]");

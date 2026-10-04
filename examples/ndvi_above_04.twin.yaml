@@ -1,0 +1,23 @@
+# Where is the crop green and dense? A field (a made-up olive plot, synthetic), the NDVI of
+# Sentinel-2 over it, and a map that is 1 where NDVI is above 0.4 and 0 elsewhere.
+#
+#   just editor examples/ndvi_above_04.twin.yaml
+ir: agrotwin/1
+
+nodes:
+  # The field: draw your own with "Draw on map", or load a GeoJSON with "Load file".
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry:
+        type: Polygon
+        coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
+  # The satellite reads only the field connected to it.
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [plot]
+    params: { start: "2026-09-01", end: "2026-09-30", cloud_max: 20 }
+  - id: above_04
+    op: core/expr@1
+    inputs: [ndvi]
+    params: { expr: "ndvi > 0.4" }

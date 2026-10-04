@@ -1,12 +1,14 @@
 // The map: a layer's values as the engine wrote them (GeoJSON, one point per cell centre in
-// WGS 84, one file per time), the fields of the graph, and drawing a new field.
+// WGS 84, one file per time), the shapes of the graph (their geometry is the engine's, in their
+// specs), and drawing a new one.
 
 import { LngLatBounds, Map as MapLibre, NavigationControl, setWorkerUrl, type GeoJSONSource } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import worker from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
-import type { Spec } from "./api";
+import type { Geometry, Spec } from "./api";
 import { timeOf } from "./api";
-import { RAMP, rampStops } from "./colors";
+import { RAMP, rampStops, SHAPE_COLOR } from "./colors";
+import { boundsOf } from "./shapes";
 import { metres, radiusAtZoom0, valuesOf, type Fc } from "./values";
 import type { Graph } from "./graph";
 
@@ -36,8 +38,10 @@ export class ResultMap {
   private clock: HTMLElement;
   private styled: Promise<void>;
   private drawing: { points: number[][]; done: (p: Polygon | undefined) => void } | undefined;
+  private shapes = new Map<string, Geometry>();
 
-  constructor(root: HTMLElement) {
+  /** `pick(id)` is called when a shape is clicked on the map. */
+  constructor(root: HTMLElement, pick: (id: string) => void = () => {}) {
     const el = document.createElement("div");
     el.className = "map";
     root.append(el);
@@ -60,16 +64,27 @@ export class ResultMap {
     this.map.addControl(new NavigationControl({ showCompass: false }), "top-right");
     let styled = () => {};
     this.styled = new Promise((r) => (styled = r));
-    this.map.on("load", () => {
+    // The style is inline, so its sources can be added before the first tiles arrive.
+    this.map.once("style.load", () => {
       this.map.addSource("fields", { type: "geojson", data: EMPTY });
       this.map.addSource("values", { type: "geojson", data: EMPTY });
       this.map.addSource("draft", { type: "geojson", data: EMPTY });
       this.map.addLayer({ id: "values", type: "circle", source: "values", paint: { "circle-opacity": 0.85 } });
       this.map.addLayer({
+        id: "fields-fill",
+        type: "fill",
+        source: "fields",
+        paint: { "fill-color": SHAPE_COLOR, "fill-opacity": ["case", ["get", "selected"], 0.25, 0.08] },
+      });
+      this.map.addLayer({
         id: "fields",
         type: "line",
         source: "fields",
-        paint: { "line-color": "#ffd166", "line-width": 2, "line-dasharray": [2, 1] },
+        paint: {
+          "line-color": SHAPE_COLOR,
+          "line-width": ["case", ["get", "selected"], 3.5, 2],
+          "line-dasharray": [2, 1],
+        },
       });
       this.map.addLayer({ id: "draft", type: "line", source: "draft", paint: { "line-color": "#ef476f", "line-width": 2 } });
       this.map.addLayer({
@@ -80,7 +95,21 @@ export class ResultMap {
       });
       styled();
     });
-    this.map.on("click", (e) => this.drawing?.points.push([e.lngLat.lng, e.lngLat.lat]) && this.drawDraft());
+    this.map.on("click", (e) => {
+      if (this.drawing) {
+        this.drawing.points.push([e.lngLat.lng, e.lngLat.lat]);
+        return this.drawDraft();
+      }
+      const hit = this.map.queryRenderedFeatures(e.point, { layers: ["fields-fill"] })[0];
+      const id = hit?.properties?.id;
+      if (typeof id === "string" && id) pick(id);
+    });
+    this.map.on("mousemove", "fields-fill", () => {
+      if (!this.drawing) this.map.getCanvas().style.cursor = "pointer";
+    });
+    this.map.on("mouseleave", "fields-fill", () => {
+      if (!this.drawing) this.map.getCanvas().style.cursor = "";
+    });
     this.map.on("dblclick", (e) => {
       if (!this.drawing) return;
       e.preventDefault();
@@ -117,14 +146,38 @@ export class ResultMap {
     return this.map.getSource(id) as GeoJSONSource;
   }
 
-  /** The `boundary` of every node that has one. */
-  async fields(graph: Graph): Promise<void> {
+  /**
+   * Every shape of the graph (from the engine's specs) and every `boundary` written by hand; the
+   * selected node's is filled more. Returns whether there is any.
+   */
+  async fields(graph: Graph, specs: Record<string, Spec>, selected?: string): Promise<boolean> {
     await this.ready();
-    const features = graph.nodes
-      .map((n) => n.params?.boundary as { type?: string; geometry?: unknown } | undefined)
-      .filter((b) => b && typeof b === "object")
-      .map((b) => ({ type: "Feature", properties: {}, geometry: b!.type === "Feature" ? b!.geometry : b }));
+    this.shapes = new Map(
+      Object.entries(specs).flatMap(([id, s]) => (s.kind === "shape" && s.shape ? [[id, s.shape] as const] : [])),
+    );
+    const drawn = [...this.shapes].map(([id, geometry]) => ({ id, geometry }));
+    for (const n of graph.nodes) {
+      const b = n.params?.boundary as { type?: string; geometry?: unknown } | undefined;
+      if (b && typeof b === "object") drawn.push({ id: n.id, geometry: (b.type === "Feature" ? b.geometry : b) as Geometry });
+    }
+    const features = drawn.map(({ id, geometry }) => ({
+      type: "Feature",
+      properties: { id, selected: id === selected },
+      geometry,
+    }));
     this.source("fields").setData({ type: "FeatureCollection", features } as never);
+    return features.length > 0;
+  }
+
+  /** Zooms to a shape (one of the graph's), or to all of them. */
+  focus(id?: string): void {
+    const bounds = new LngLatBounds();
+    for (const [key, g] of this.shapes) {
+      if (id && key !== id) continue;
+      const [w, s, e, n] = boundsOf(g);
+      bounds.extend([w, s]).extend([e, n]);
+    }
+    if (!bounds.isEmpty()) this.map.fitBounds(bounds, { padding: 60, maxZoom: 18, duration: 600 });
   }
 
   /** The files of a layer, one per time, on one colour scale. */

@@ -304,10 +304,12 @@ main {
 .port {
   cursor: crosshair;
 }
-.port circle {
+.port circle,
+.port rect {
   stroke: var(--muted);
   stroke-width: 1.5;
 }
+.port:hover rect,
 .port:hover circle {
   stroke: var(--accent);
   stroke-width: 3;
@@ -449,6 +451,9 @@ details.tech summary {
   height: 10px;
   border-radius: 50%;
   border: 1px solid var(--muted);
+}
+.dot.square {
+  border-radius: 2px;
 }
 .param {
   display: block;

@@ -6,6 +6,7 @@
 import type { OpDoc, Report, Spec } from "./api";
 import { portColor } from "./colors";
 import { nodeTip, sectorColor } from "./explain";
+import { givesShape, isShape, takesShape } from "./shapes";
 import { esc } from "./html";
 import { connect, disconnect, layers, showReplacement, type Graph, type IrNode, type Replacement } from "./graph";
 import { Tip } from "./tip";
@@ -58,6 +59,19 @@ export function slots(n: IrNode, op: OpDoc | undefined): string[] {
     );
   }
   return Array.from({ length: op.inputs.max }, (_, i) => names[i] ?? `in ${i + 1}`);
+}
+
+/** Whether input slot `i` of `op` takes a shape (an open-ended op's slots are all alike). */
+export function shapeSlot(op: OpDoc | undefined, i: number): boolean {
+  if (!op) return false;
+  return takesShape(op, op.inputs.max === null ? op.inputs.names[0] : op.inputs.names[i]);
+}
+
+/** A port's dot: round for a layer with values, square for a shape. */
+function dot(x: number, y: number, r: number, fill: string, square: boolean): string {
+  return square
+    ? `<rect x="${x - r}" y="${y - r}" width="${2 * r}" height="${2 * r}" rx="2" fill="${fill}" />`
+    : `<circle cx="${x}" cy="${y}" r="${r}" fill="${fill}" />`;
 }
 
 /** What a run did at a node (`2 computed · 3 cached`); nothing when it did not reach it. */
@@ -145,8 +159,9 @@ export class Editor {
         .map((name, i) => {
           const from = n.inputs?.[i];
           const color = from ? portColor(specs[from]) : "transparent";
-          return `<g class="port in" data-node="${esc(n.id)}" data-slot="${i}" data-name="${esc(name)}">
-            <circle cx="0" cy="${portY(i, names.length, h)}" r="6" fill="${color}" /></g>`;
+          const shape = shapeSlot(op, i);
+          return `<g class="port in${shape ? " shape" : ""}" data-node="${esc(n.id)}" data-slot="${i}" data-name="${esc(name)}">
+            ${dot(0, portY(i, names.length, h), shape ? 5 : 6, color, shape)}</g>`;
         })
         .join("");
       boxes.push(`<g class="${cls}" data-node="${esc(n.id)}" transform="translate(${p.x},${p.y})">
@@ -156,7 +171,7 @@ export class Editor {
         ${replaced}${badge}
         ${ports}
         <g class="port out" data-node="${esc(n.id)}">
-          <circle cx="${W}" cy="${h / 2}" r="7" fill="${portColor(spec)}" />
+          ${dot(W, h / 2, isShape(spec) || givesShape(op) ? 6 : 7, portColor(spec), isShape(spec) || givesShape(op))}
         </g>
       </g>`);
       n.inputs?.forEach((from, i) => {
@@ -196,13 +211,20 @@ export class Editor {
       const slot = Number(port.dataset.slot);
       const from = n.inputs?.[slot];
       const what = port.dataset.name === "+" ? "another input" : `input <b>${esc(port.dataset.name!)}</b>`;
+      const shape = port.classList.contains("shape");
       return this.tip.show(`${id}:in:${slot}`, () =>
         from
           ? `<p>${what} reads <b>${esc(from)}</b>. Drag it away to disconnect it.</p>`
-          : `<p>${what}: drag here the dot on the right of the node it should read.</p>`, e);
+          : shape
+            ? `<p>${what} takes a shape: where to read or what to keep. Drag here the square dot of a Shape.</p>`
+            : `<p>${what}: drag here the dot on the right of the node it should read.</p>`, e);
     }
     if (port) {
-      return this.tip.show(`${id}:out`, () => `<p>What <b>${esc(id)}</b> gives. Drag from here onto another node's left side to connect.</p>`, e);
+      const shape = isShape(view.specs[id]) || givesShape(view.ops.get(n.op));
+      return this.tip.show(`${id}:out`, () =>
+        shape
+          ? `<p>The shape <b>${esc(id)}</b>. Drag from here onto a square dot: a satellite or weather node's field, Cut to shape, or another shape op.</p>`
+          : `<p>What <b>${esc(id)}</b> gives. Drag from here onto another node's left side to connect.</p>`, e);
     }
     this.tip.show(id, () => nodeTip({ node: n, op: view.ops.get(n.op), spec: view.specs[id], failed: id === view.failed }), e);
   }
@@ -271,9 +293,17 @@ export class Editor {
     this.drag = undefined;
     if (!d || !this.view) return;
     if (d.kind === "link") {
-      const under = document.elementFromPoint(e.clientX, e.clientY)?.closest(".port.in") as SVGGElement | null;
-      if (under) {
-        const done = connect(this.view.graph, d.from, under.dataset.node!, Number(under.dataset.slot));
+      const point = document.elementFromPoint(e.clientX, e.clientY);
+      const under = point?.closest(".port.in") as SVGGElement | null;
+      const onto = (under ?? point?.closest(".node")) as SVGGElement | null;
+      if (onto) {
+        const to = onto.dataset.node!;
+        const slot = this.slotFor(d.from, to, under ? Number(under.dataset.slot) : undefined);
+        if (slot === undefined) {
+          this.hooks.refuse(`Drop it on one of the dots on the left of ${to}.`);
+          return this.render(this.view);
+        }
+        const done = connect(this.view.graph, d.from, to, slot);
         if (typeof done === "string") this.hooks.refuse(done);
         else return this.hooks.change(done);
       }
@@ -283,6 +313,23 @@ export class Editor {
     } else if (d.kind === "pan" && !d.moved) {
       this.hooks.select(undefined);
     }
+  }
+
+  /**
+   * Where a link from `from` goes on node `to`: the slot it was dropped on, unless that slot takes a
+   * shape and `from` is not one (or the other way round), when it goes to the first free slot
+   * that fits; dropped on the node itself, the first free slot that fits.
+   */
+  private slotFor(from: string, to: string, dropped: number | undefined): number | undefined {
+    const view = this.view!;
+    const n = view.graph.nodes.find((m) => m.id === to)!;
+    const op = view.ops.get(n.op);
+    const source = view.graph.nodes.find((m) => m.id === from);
+    const shape = isShape(view.specs[from]) || givesShape(view.ops.get(source?.op ?? ""));
+    const count = slots(n, op).length;
+    if (dropped !== undefined && (!op || shapeSlot(op, dropped) === shape)) return dropped;
+    const fits = Array.from({ length: count }, (_, i) => i).filter((i) => shapeSlot(op, i) === shape);
+    return fits.find((i) => !n.inputs?.[i]) ?? fits[0] ?? dropped;
   }
 
   private wheel(e: WheelEvent): void {

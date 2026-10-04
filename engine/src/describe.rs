@@ -42,6 +42,9 @@ pub struct Inputs {
     pub min: usize,
     pub max: Option<usize>,
     pub names: Vec<String>,
+    /// The ports that take a shape ([`crate::shape`]), not a layer with values.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shapes: Vec<String>,
 }
 
 /// A way to write a param other than its canonical form, and what the engine writes for it.
@@ -312,10 +315,15 @@ fn inputs(min: usize, max: Option<usize>, names: &[&str]) -> Inputs {
         min,
         max,
         names: names.iter().map(|n| n.to_string()).collect(),
+        shapes: Vec::new(),
     }
 }
 
-fn op(name: &str, summary: &str, kinds: &[Kind], inputs: Inputs, params: Vec<Param>) -> Op {
+fn op(name: &str, summary: &str, kinds: &[Kind], mut inputs: Inputs, params: Vec<Param>) -> Op {
+    inputs.shapes = (inputs.names.iter().enumerate())
+        .filter(|(j, _)| crate::shape::takes_shape(name, *j))
+        .map(|(_, n)| n.clone())
+        .collect();
     let (sector, title, help) = ABOUT
         .iter()
         .find(|a| a.0 == name)
@@ -819,6 +827,7 @@ fn plugin_op(registry: &Registry, id: &str) -> Option<Op> {
             min: lo,
             max: Some(hi),
             names: Vec::new(),
+            shapes: Vec::new(),
         },
         params: manifest
             .params

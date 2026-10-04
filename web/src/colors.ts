@@ -12,6 +12,7 @@ function hash(text: string): number {
 /** What a port's colour stands for. */
 export function portKey(spec: Spec | undefined): string | undefined {
   if (!spec) return undefined;
+  if (spec.kind === "shape") return "shape";
   return spec.variable ? `variable ${spec.variable}` : `units ${spec.units}`;
 }
 
@@ -19,8 +20,12 @@ export function portKey(spec: Spec | undefined): string | undefined {
 export function portColor(spec: Spec | undefined): string {
   const key = portKey(spec);
   if (key === undefined) return "#8a8f98";
+  if (key === "shape") return SHAPE_COLOR;
   return `hsl(${hash(key) % 360} 65% 52%)`;
 }
+
+/** Shapes, on the canvas and on the map. */
+export const SHAPE_COLOR = "#ffd166";
 
 /** Viridis, five stops, for values from low to high. */
 export const RAMP = ["#440154", "#3b528b", "#21918c", "#5ec962", "#fde725"];

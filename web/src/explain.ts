@@ -3,13 +3,16 @@
 // `sectors` in `describe`); this file only says canonical values back in words.
 
 import type { OpDoc, Sector, Spec } from "./api";
+import { SHAPE_COLOR } from "./colors";
 import { esc, prose } from "./html";
 import type { IrNode } from "./graph";
 import { show } from "./params";
+import { shapeWords } from "./shapes";
 
 /** A colour per sector, so a node and its palette group look alike. */
 const SECTOR_COLORS: Record<string, string> = {
   data: "#8a9bb3",
+  shapes: SHAPE_COLOR,
   weather: "#4fa3e0",
   satellite: "#6cc070",
   calculate: "#e0a84f",
@@ -54,18 +57,20 @@ export function unitsWords(units: string | undefined): string | undefined {
 /** What a layer is: `mm, every day`. */
 export function specWords(spec: Spec | undefined): string | undefined {
   if (!spec) return undefined;
+  if (spec.kind === "shape") return "a shape: where, with no values";
   return [unitsWords(spec.units), freqWords(spec.freq)].filter(Boolean).join(", ");
 }
 
 /** What this node does beyond its op: its formula, its number, or the params it sets. */
-function here(n: IrNode, op: OpDoc | undefined): string | undefined {
+function here(n: IrNode, op: OpDoc | undefined, spec: Spec | undefined): string | undefined {
   const p = n.params ?? {};
+  if (spec?.shape) return `${esc(shapeWords(spec.shape))}, drawn on the map`;
   if (n.op.startsWith("core/expr@") && p.expr !== undefined) return `<code>${esc(String(p.expr))}</code>`;
   if (n.op.startsWith("core/const@") && p.value !== undefined) {
     return `${esc(show(p.value))}${p.units && p.units !== "1" ? ` ${esc(unitsWords(String(p.units))!)}` : ""}`;
   }
   // Where a layer is (its grid, its field) is on the map; the rest are choices worth reading.
-  const skip = new Set(["crs", "bbox", "resolution", "boundary", "points", "units", "freq", "start", "end"]);
+  const skip = new Set(["crs", "bbox", "resolution", "boundary", "geometry", "points", "units", "freq", "start", "end"]);
   const set = Object.entries(p)
     .filter(([k]) => !skip.has(k))
     .map(([k, v]) => `${esc(k)} <code>${esc(show(v))}</code>`);
@@ -83,7 +88,7 @@ export interface NodeTip {
 /** The card shown over a node: what it is, what it does here, what it reads and gives. */
 export function nodeTip({ node: n, op, spec, failed }: NodeTip): string {
   const rows: [string, string | undefined][] = [
-    ["Here", here(n, op)],
+    ["Here", here(n, op, spec)],
     ["Reads", n.inputs?.filter(Boolean).map((i) => esc(i)).join(", ") || undefined],
     ["Gives", spec ? esc(specWords(spec)!) : undefined],
   ];

@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { timeOf, type OpDoc } from "./api";
-import { portColor, portKey, rampStops } from "./colors";
+import { timeOf, type OpDoc, type Spec } from "./api";
+import { portColor, portKey, rampStops, SHAPE_COLOR } from "./colors";
 import { slots } from "./editor";
 import { freqWords, newest, nodeTip, specWords, unitsWords } from "./explain";
 import { placeholder, read, show } from "./params";
+import { boundsOf, geometryParam, givesShape, isShape, readGeoJson, shapeWords, takesShape } from "./shapes";
 import { metres, radiusAtZoom0, valuesOf } from "./values";
 
 const op = (inputs: OpDoc["inputs"]): OpDoc => ({ op: "core/x@1", origin: "builtin", title: "X", sector: "calculate", help: "", summary: "", kinds: [], inputs, params: [] });
@@ -95,5 +96,36 @@ describe("plain words", () => {
     expect(html).toContain("<code>1.44 * ndvi - 0.1</code>");
     expect(html).toContain("<dt>Reads</dt><dd>ndvi</dd>");
     expect(html).toContain("no units, every day");
+  });
+});
+
+describe("shapes", () => {
+  const square = { type: "Polygon" as const, coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]] };
+  const shape: Spec = { kind: "shape", units: "1", crs: "EPSG:4326", shape: square };
+  it("are read back from the engine's geometry", () => {
+    expect(isShape(shape)).toBe(true);
+    expect(boundsOf(square)).toEqual([-4.345, 37.655, -4.34, 37.658]);
+    expect(shapeWords(square)).toBe("a polygon of 4 corners");
+    expect(shapeWords({ type: "MultiPolygon", coordinates: [square.coordinates, square.coordinates] })).toBe("2 polygons");
+    expect(specWords(shape)).toBe("a shape: where, with no values");
+    expect(portKey(shape)).toBe("shape");
+    expect(portColor(shape)).toBe(SHAPE_COLOR);
+  });
+  it("go into the ports the engine says take one", () => {
+    const ndvi = { ...op({ min: 0, max: 1, names: ["field"], shapes: ["field"] }), params: [{ name: "boundary" }] };
+    expect(takesShape(ndvi, "field")).toBe(true);
+    expect(takesShape(op({ min: 1, max: 1, names: ["layer"] }), "layer")).toBe(false);
+    expect(geometryParam(ndvi)).toBe("boundary");
+    expect(givesShape({ ...op({ min: 0, max: 0, names: [] }), kinds: ["shape"] })).toBe(true);
+  });
+  it("say where a node is drawn", () => {
+    const tip = nodeTip({ node: { id: "plot", op: "core/shape@1", params: { geometry: square } }, op: undefined, spec: shape, failed: false });
+    expect(tip).toContain("a polygon of 4 corners, drawn on the map");
+    expect(tip).toContain("a shape: where, with no values");
+  });
+  it("are read from a GeoJSON file, or say why not", () => {
+    expect(readGeoJson(JSON.stringify(square))).toEqual({ value: square });
+    expect(readGeoJson("not json")).toEqual({ why: "the file is not JSON: export the field as GeoJSON" });
+    expect("why" in readGeoJson("[1, 2]")).toBe(true);
   });
 });
