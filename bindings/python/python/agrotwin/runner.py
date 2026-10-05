@@ -52,7 +52,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 from . import _native, notify
 from .clock import Clock
 from .mqtt import Subscriber, matches
-from .serve import kept_inputs, load_flows
+from .serve import LOOPBACK, kept_inputs, load_flows
 
 # Most bytes of one posted message (the engine refuses longer ones too).
 MAX_MESSAGE = 1 << 20
@@ -99,6 +99,8 @@ class Runner(ThreadingHTTPServer):
         plugins: _native.Plugins | None = None,
         flows: list[str | Path] | None = None,
         clock: Clock | None = None,
+        allow_write: list[str | Path] | None = None,
+        devices: list[str] | None = None,
     ):
         if not token and not is_local(host):
             raise ValueError(
@@ -118,6 +120,13 @@ class Runner(ThreadingHTTPServer):
             state = base / "state" / f"{self.twin.stem.removesuffix('.twin')}-{name}.json"
         self.state = Path(state)
         self.token = token
+        # A twin file may come from anyone: its triggers write only in its folder and those
+        # given, and drive only the devices listed here (`agrotwin_engine::reach`).
+        self.allow_write = [
+            str(self.twin.parent),
+            *(str(Path(d).resolve()) for d in allow_write or []),
+        ]
+        self.devices = [*(devices or []), *devices_from_env()]
         self.check = check
         self.plugins = plugins if plugins is not None else _native.Plugins()
         self.flow_errors = load_flows(self.plugins, flows or [])
@@ -267,6 +276,8 @@ class Runner(ThreadingHTTPServer):
                     kept_inputs(graph, self.data, now=now),
                     self.plugins,
                     cache=self.cache,
+                    allow_write=self.allow_write,
+                    devices=self.devices,
                 )
             # The state is kept before anything is sent: a firing is never written twice.
             outbox = pending + [
@@ -438,9 +449,44 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
+    def _foreign(self) -> str | None:
+        """Without a token, why a browser's request must be refused, or `None`: a `Host` that is
+        not this server (a page whose name resolves to 127.0.0.1, DNS rebinding), or a `POST`
+        a page of another site sends (it would post readings into the twin). Other programs and
+        pages of this computer (any loopback origin) are served; reading an endpoint from another
+        site is a `GET` its browser does not let it read."""
+        if self.server.token is not None:
+            return None
+        host = self.headers.get("Host") or ""
+        name = urlsplit(f"http://{host}").hostname or ""
+        bound = self.server.server_address[0]
+        if name not in LOOPBACK | ({bound} if bound not in ("", "0.0.0.0", "::") else set()):
+            return f"`Host: {host}` is not this twin"
+        if self.command == "GET":
+            return None
+        origin = self.headers.get("Origin")
+        local = origin is not None and urlsplit(origin).hostname in LOOPBACK
+        if origin is not None and not local:
+            return f"a request from `{origin}`, another site"
+        if not local and self.headers.get("Sec-Fetch-Site") == "cross-site":
+            return "a request from another site"
+        return None
+
     def _allowed(self) -> tuple[str, dict] | None:
         """The path and query of a request that carries the twin's token (any, without one);
-        otherwise answers 401 and returns `None`."""
+        otherwise answers 401 (403 for another site's page) and returns `None`."""
+        why = self._foreign()
+        if why:
+            self._json(
+                HTTPStatus.FORBIDDEN,
+                _error(
+                    "Forbidden",
+                    None,
+                    why,
+                    ["call the twin from this computer, or give it a token (`--token`) for others"],
+                ),
+            )
+            return None
         parts = urlsplit(self.path)
         path = unquote(parts.path)
         query = dict(parse_qsl(parts.query, keep_blank_values=True))
@@ -599,6 +645,12 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
+
+
+def devices_from_env() -> list[str]:
+    """The field devices (`host:port`, comma-separated) in `AGROTWIN_DEVICES` that a twin may
+    drive; none by default."""
+    return [d.strip() for d in os.environ.get("AGROTWIN_DEVICES", "").split(",") if d.strip()]
 
 
 def token_from_env() -> str | None:

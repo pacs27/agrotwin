@@ -16,6 +16,7 @@ use agrotwin_engine::graph::{self, Code, Session, Spec};
 use agrotwin_engine::ir::{self, Graph};
 use agrotwin_engine::model;
 use agrotwin_engine::plugin::{About, Manifest, Operator, Params, PluginError, Registry, Window};
+use agrotwin_engine::reach::Reach;
 use agrotwin_engine::scenario as scenarios;
 use agrotwin_engine::time;
 use agrotwin_engine::trigger;
@@ -882,13 +883,31 @@ fn instant(py: Python<'_>, text: &str) -> PyResult<i64> {
     })
 }
 
+/// Where a run may write and what it may drive: anywhere when `allow_write` is `None` (a program
+/// building its own graph); else only inside those folders (a relative path read from the first,
+/// the twin's) and only the Modbus devices in `devices` (`host:port`) — for a twin read from a
+/// file, which may come from anyone ([`agrotwin_engine::reach`]).
+fn reach_of(allow_write: Option<Vec<String>>, devices: Option<Vec<String>>) -> Reach {
+    match allow_write {
+        None => Reach::Anywhere,
+        Some(dirs) => Reach::Within {
+            dirs: dirs.into_iter().map(std::path::PathBuf::from).collect(),
+            devices: devices.unwrap_or_default(),
+        },
+    }
+}
+
 /// Checks the triggers at `now` (ISO 8601) with `inputs` bound as in `run`, and writes the
 /// outputs of those that fire. `state` is what the last tick returned (`[]` before the first).
 /// Returns `(fired, state, report)`: `fired` lists `{trigger, layer, path?, zones?, messages?}`
 /// (the messages of its `notify`, `{to, subject?, text, body}`, for `agrotwin.notify.send`),
-/// `report` is what the tick computed and read from the cache, by node.
+/// `report` is what the tick computed and read from the cache, by node. With `allow_write`
+/// (folders) its files stay inside them and it drives only `devices` (see `reach_of`).
 #[pyfunction]
-#[pyo3(signature = (graph, triggers, state, now, inputs, plugins=None, tile=256, cache=None))]
+#[pyo3(signature = (
+    graph, triggers, state, now, inputs, plugins=None, tile=256, cache=None, allow_write=None,
+    devices=None,
+))]
 #[allow(clippy::too_many_arguments)]
 fn tick<'py>(
     py: Python<'py>,
@@ -900,6 +919,8 @@ fn tick<'py>(
     plugins: Option<&Bound<'py, Plugins>>,
     tile: usize,
     cache: Option<&Bound<'py, PyCache>>,
+    allow_write: Option<Vec<String>>,
+    devices: Option<Vec<String>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let graph = graph_of(py, graph)?;
     let registry = registry_of(plugins);
@@ -919,6 +940,7 @@ fn tick<'py>(
         plugins: registry,
         cache: cache.map(|c| c.borrow().inner.clone() as Arc<dyn cache::Cache>),
         report: Some(report.clone()),
+        reach: reach_of(allow_write, devices),
         ..exec::Options::default()
     };
     // Without the GIL: a sink may wait on the network, and Python threads (a device served in
@@ -1002,7 +1024,10 @@ fn describe<'py>(
 /// nothing to wait for (`/output/<field>` in errors). A file gets the layer's latest step, a
 /// folder (`uri` ending in `/`) one file per time. Returns `(paths, report)`.
 #[pyfunction]
-#[pyo3(signature = (graph, item, inputs=None, plugins=None, tile=256, cache=None))]
+#[pyo3(signature = (
+    graph, item, inputs=None, plugins=None, tile=256, cache=None, allow_write=None, devices=None,
+))]
+#[allow(clippy::too_many_arguments)]
 fn output<'py>(
     py: Python<'py>,
     graph: &Bound<'py, PyAny>,
@@ -1011,6 +1036,8 @@ fn output<'py>(
     plugins: Option<&Bound<'py, Plugins>>,
     tile: usize,
     cache: Option<&Bound<'py, PyCache>>,
+    allow_write: Option<Vec<String>>,
+    devices: Option<Vec<String>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let graph = graph_of(py, graph)?;
     let registry = registry_of(plugins);
@@ -1027,6 +1054,7 @@ fn output<'py>(
         plugins: registry,
         cache: cache.map(|c| c.borrow().inner.clone() as Arc<dyn cache::Cache>),
         report: Some(report.clone()),
+        reach: reach_of(allow_write, devices),
         ..exec::Options::default()
     };
     let written = py

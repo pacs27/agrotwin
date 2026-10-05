@@ -70,6 +70,20 @@ def main(argv: list[str] | None = None) -> int:
         help=f"folder of your Python functions (repeatable; {functions.FOLDER} is always read); "
         "install only code you trust",
     )
+    run.add_argument(
+        "--allow-write",
+        action="append",
+        default=[],
+        metavar="DIR",
+        help="a folder the twin's triggers may write besides its own (repeatable)",
+    )
+    run.add_argument(
+        "--allow-device",
+        action="append",
+        default=[],
+        metavar="HOST:PORT",
+        help="a field device (Modbus) the twin may drive (repeatable; also AGROTWIN_DEVICES)",
+    )
     args = parser.parse_args(argv)
     if args.command == "run":
         return _run(args)
@@ -116,6 +130,8 @@ def _run(args) -> int:
             state=args.state,
             check=args.check,
             flows=[FLOWS, *args.flows],
+            allow_write=args.allow_write,
+            devices=args.allow_device,
         )
         graph = runner.graph()
     except (ValueError, OSError, _native.AgrotwinError) as e:

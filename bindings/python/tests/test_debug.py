@@ -26,9 +26,10 @@ inject:
 """
 
 
-def call(url, body=None, method=None):
+def call(url, body=None, method=None, token=None):
     data = None if body is None else json.dumps(body).encode()
-    req = urllib.request.Request(url, data=data, method=method)
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(req) as r:
             return r.status, json.loads(r.read())
@@ -87,13 +88,15 @@ def test_the_editor_asks_for_debug_lines_and_sends_injects(tmp_path):
     s = agrotwin.Server(port=0, twin=twin, outputs=tmp_path / "out").start()
     try:
         graph = call(s.url + "/api/twin")[1]
-        status, answer = call(s.url + "/api/inject", {"graph": graph, "index": 1}, "POST")
+        status, answer = call(s.url + "/api/inject", {"graph": graph, "index": 1}, "POST", s.token)
         assert status == 200, answer
         assert answer["readings"][0]["value"] == 0.35
-        status, answer = call(s.url + "/api/debug", {"graph": graph}, "POST")
+        status, answer = call(s.url + "/api/debug", {"graph": graph}, "POST", s.token)
         assert status == 200, answer
         assert answer["lines"][0]["node"] == "probes" and "0.35" in answer["lines"][0]["text"]
-        status, answer = call(s.url + "/api/inject", {"graph": graph, "index": "x"}, "POST")
+        status, answer = call(
+            s.url + "/api/inject", {"graph": graph, "index": "x"}, "POST", s.token
+        )
         assert status == 400, answer
     finally:
         s.shutdown()

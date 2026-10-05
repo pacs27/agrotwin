@@ -175,3 +175,65 @@ def test_a_request_gives_the_shape_as_a_bbox_or_posted_geojson(tmp_path):
     finally:
         r.shutdown()
         r.server_close()
+
+
+def post(runner, path, body, headers=None):
+    req = urllib.request.Request(
+        runner.url + path, data=json.dumps(body).encode(), headers=headers or {}, method="POST"
+    )
+    try:
+        with urllib.request.urlopen(req) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def test_a_page_of_another_site_cannot_drive_the_twin(runner):
+    port = runner.server_address[1]
+    # A page whose own name resolves to 127.0.0.1 (DNS rebinding) is refused, even to read.
+    assert get(runner, "/irrigation", {"Host": f"evil.example:{port}"})[0] == 403
+    # Another site cannot post to it (readings, a plot)...
+    for headers in ({"Origin": "https://evil.example"}, {"Sec-Fetch-Site": "cross-site"}):
+        assert post(runner, "/irrigation", {"type": "Point"}, headers) == 403, headers
+    # ...but this computer's pages and programs can, and an endpoint can be shown elsewhere.
+    assert post(runner, "/irrigation", {}, {"Origin": "http://localhost:5173"}) != 403
+    assert get(runner, "/irrigation", {"Origin": "https://dashboard.example"})[0] == 200
+
+
+def test_a_shared_twin_writes_only_in_its_folder_and_drives_no_device(tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    field = tmp_path / "field"
+    (field / "data").mkdir(parents=True)
+    georef = {"geo_transform": [0, 0.5, 0, 1, 0, -0.5], "projection": "EPSG:4326"}
+    agrotwin.write(str(field / "data" / "ndvi.tif"), (3, 2, [0.2, 0.4, 0.6, 0.8, 0.5, 0.1]), georef)
+    (field / "field.twin.yaml").write_text(TWIN.format(out=elsewhere))
+    r = Runner(field / "field.twin.yaml", port=0, cache=tmp_path / "cache")
+    try:
+        r.tick("2026-10-05T05:00:00Z")  # the first tick starts the schedule
+        with pytest.raises(agrotwin.AgrotwinError) as e:
+            r.tick("2026-10-05T06:00:00Z")
+        assert "--allow-write" in " ".join(e.value.fix)
+        assert not elsewhere.exists()
+    finally:
+        r.server_close()
+    # Allowed where it runs, it writes there.
+    r = Runner(field / "field.twin.yaml", port=0, cache=tmp_path / "cache", allow_write=[elsewhere])
+    try:
+        r.tick("2026-10-05T05:00:00Z")
+        r.tick("2026-10-05T06:00:00Z")
+        assert list(elsewhere.glob("water-*.geojson"))
+    finally:
+        r.server_close()
+
+    modbus = TWIN.replace(
+        'format: geojson, uri: "file://{out}/"', 'format: modbus, uri: "modbus://192.0.2.7:502"'
+    )
+    (field / "pump.twin.yaml").write_text(modbus.format(out=""))
+    r = Runner(field / "pump.twin.yaml", port=0, cache=tmp_path / "cache")
+    try:
+        r.tick("2026-10-05T05:00:00Z")  # the first tick starts the schedule
+        with pytest.raises(agrotwin.AgrotwinError) as e:
+            r.tick("2026-10-05T06:00:00Z")
+        assert "--allow-device 192.0.2.7:502" in " ".join(e.value.fix)
+    finally:
+        r.server_close()

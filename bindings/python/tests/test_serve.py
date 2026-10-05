@@ -42,7 +42,8 @@ def server(tmp_path):
 def call(server, path, body=None, method=None, headers=None):
     """`(status, answer)`: the JSON answer, or the bytes of anything else."""
     data = None if body is None else json.dumps(body).encode()
-    req = urllib.request.Request(server.url + path, data=data, method=method, headers=headers or {})
+    headers = {"Authorization": f"Bearer {server.token}", **(headers or {})}
+    req = urllib.request.Request(server.url + path, data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(req) as r:
             status, kind, raw = r.status, r.headers["Content-Type"], r.read()
@@ -206,7 +207,11 @@ def test_the_server_says_what_it_does_not_serve(server):
         assert status == 404 and answer["error"]["fix"], path
     status, answer = call(server, "/api/add", {"nodes": []})
     assert status == 400 and "graph" in answer["error"]["fix"][0]
-    req = urllib.request.Request(server.url + "/api/add", data=b"{not json")
+    req = urllib.request.Request(
+        server.url + "/api/add",
+        data=b"{not json",
+        headers={"Authorization": f"Bearer {server.token}"},
+    )
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(req)
     assert e.value.code == 400
@@ -405,3 +410,32 @@ def test_only_this_computer_s_pages_may_use_the_server(server):
     nav = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"}
     assert call(server, "/", headers=nav)[0] == 200
     assert call(server, "/api/add", {"graph": graph()}, headers=nav)[0] == 403
+
+
+def test_what_changes_or_runs_needs_the_token_the_editor_s_page_brings(server):
+    """Other programs of this computer, and pages that slip past the origin checks, have no
+    token: they cannot change the twin or run anything."""
+    plain = urllib.request.Request(
+        server.url + "/api/add", data=json.dumps({"graph": graph()}).encode()
+    )
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(plain)
+    assert e.value.code == 401
+    assert "Bearer" in json.loads(e.value.read())["error"]["fix"][0]
+    status, _ = call(server, "/api/add", {"graph": graph()}, headers={"Authorization": "Bearer no"})
+    assert status == 401
+    # The page sets it as a cookie only this server gets back, and the editor's requests carry it.
+    with urllib.request.urlopen(server.url + "/") as r:
+        cookie = r.headers["Set-Cookie"]
+    assert cookie.startswith(f"agrotwin_token={server.token};")
+    assert "HttpOnly" in cookie and "SameSite=Strict" in cookie
+    with_cookie = urllib.request.Request(
+        server.url + "/api/add",
+        data=json.dumps({"graph": graph()}).encode(),
+        headers={"Cookie": cookie.split(";")[0]},
+    )
+    with urllib.request.urlopen(with_cookie) as r:
+        assert r.status == 200
+    # Reading needs no token; the editor under `pnpm dev` gets it from its first read.
+    with urllib.request.urlopen(server.url + "/api/describe") as r:
+        assert r.status == 200 and r.headers["Set-Cookie"] == cookie

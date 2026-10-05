@@ -46,16 +46,20 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import math
 import mimetypes
+import os
 import re
+import secrets
 import shutil
 import subprocess
 import tempfile
 import threading
 from datetime import UTC, datetime
 from http import HTTPStatus
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -120,6 +124,9 @@ class Server(ThreadingHTTPServer):
     ops registered from Python that graphs may call, and `flows` folders of flows (`.twin.yaml`
     files with a `flow:` block) registered as steps too; `flow_errors` lists the files that are
     not flows the engine accepts, each with why.
+
+    Requests that change or run something (`POST`, `PUT`) carry `token`, made at launch: the
+    editor's page sets it as a cookie, other programs send `Authorization: Bearer <token>`.
     """
 
     daemon_threads = True
@@ -135,6 +142,8 @@ class Server(ThreadingHTTPServer):
         plugins: _native.Plugins | None = None,
         flows: list[str | Path] | None = None,
     ):
+        # Made at launch: every request that changes or runs something carries it (`_has_token`).
+        self.token = secrets.token_urlsafe(32)
         super().__init__((host, port), _Handler)
         self.twin = Path(twin) if twin is not None else None
         self.cache = (
@@ -216,11 +225,23 @@ class Server(ThreadingHTTPServer):
         if body.get("options"):
             item["options"] = body["options"]
         inputs = self._inputs(body, graph)
-        written, report = _native.output(graph, item, inputs, self.plugins, cache=self.cache)
+        written, report = _native.output(
+            graph, item, inputs, self.plugins, cache=self.cache, **self._reach()
+        )
         files = [
             f"/files/{Path(p).resolve().relative_to(self.outputs).as_posix()}" for p in written
         ]
         return {"files": files, "report": report}
+
+    def _reach(self) -> dict:
+        """Where what the editor runs may write (the twin's folder and the outputs folder) and
+        the devices it may drive (`AGROTWIN_DEVICES`): the twin may come from anyone."""
+        dirs = [str(self.twin.resolve().parent)] if self.twin is not None else []
+        devices = os.environ.get("AGROTWIN_DEVICES", "")
+        return {
+            "allow_write": [*dirs, str(self.outputs)],
+            "devices": [d.strip() for d in devices.split(",") if d.strip()],
+        }
 
     def view(self, body) -> dict:
         graph, layer = _field(body, "graph"), _field(body, "layer")
@@ -273,7 +294,7 @@ class Server(ThreadingHTTPServer):
             last, state = self._ticks
             state = state if last == triggers else []
             fired, state, report = _native.tick(
-                graph, triggers, state, now, {}, self.plugins, cache=self.cache
+                graph, triggers, state, now, {}, self.plugins, cache=self.cache, **self._reach()
             )
             self._ticks = (triggers, state)
         canonical = _native.canonical(graph, self.plugins)["triggers"]
@@ -457,6 +478,8 @@ def _inputs(body) -> dict:
 
 
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+# The cookie that holds a server's token in the editor's browser.
+COOKIE = "agrotwin_token"
 
 
 def refused_origin(headers, bound: str, method: str = "GET") -> str | None:
@@ -508,6 +531,21 @@ class _Handler(BaseHTTPRequestHandler):
         if why:
             fix = "open the editor at http://127.0.0.1:<port>/ itself; other sites may not use it"
             return self._json(HTTPStatus.FORBIDDEN, _error("Forbidden", None, why, [fix]))
+        if method != "GET" and not self._has_token():
+            return self._json(
+                HTTPStatus.UNAUTHORIZED,
+                _error(
+                    "Unauthorized",
+                    None,
+                    "the request does not carry this server's token",
+                    [
+                        (
+                            "open the editor from this server's page (it brings the token), "
+                            "or send `Authorization: Bearer <Server.token>`"
+                        )
+                    ],
+                ),
+            )
         try:
             route = _ROUTES.get((method, path))
             if route is not None:
@@ -533,6 +571,16 @@ class _Handler(BaseHTTPRequestHandler):
                 _error("BadRequest", None, f"{type(e).__name__}: {e}", ["see `agrotwin.serve`"]),
             )
 
+    def _has_token(self) -> bool:
+        """Whether the request carries the token made when the server started: the cookie its
+        page set, or `Authorization: Bearer`. Other programs of this computer and pages of
+        other sites have neither, so they cannot change the twin or run anything."""
+        token = self.server.token.encode()
+        bearer = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+        cookies = SimpleCookie(self.headers.get("Cookie") or "")
+        sent = [bearer, cookies[COOKIE].value if COOKIE in cookies else ""]
+        return any(s and hmac.compare_digest(s.encode(), token) for s in sent)
+
     def _body(self, method: str):
         if method == "GET":
             return None
@@ -550,6 +598,13 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
+        if self.command == "GET":
+            # The editor gets the token its requests carry back with its page or its first
+            # `GET /api/describe` (also through `pnpm dev`'s proxy); `SameSite=Strict` means the
+            # browser sends it only from this site's own pages, never from another site's.
+            self.send_header(
+                "Set-Cookie", f"{COOKIE}={self.server.token}; HttpOnly; SameSite=Strict; Path=/"
+            )
         self.end_headers()
         self.wfile.write(data)
 
