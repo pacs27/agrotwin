@@ -1,6 +1,6 @@
 // The routes of `agrotwin serve` (bindings/python/python/agrotwin/serve.py), typed.
 
-import type { Graph, Replacement, Trigger } from "./graph";
+import type { Endpoint, Graph, Replacement, Trigger } from "./graph";
 import type { ViewAnswer } from "./raster";
 
 export interface EngineError {
@@ -68,6 +68,14 @@ export interface TriggerDoc {
   uri: string;
 }
 
+/** What a running twin can answer at a URL (`endpoints:`): its formats and what a request may say. */
+export interface EndpointDoc {
+  summary: string;
+  formats: { format: string; options: { name: string; what: string }[] }[];
+  palettes: { name: string; stops: string[] }[];
+  query: { name: string; what: string }[];
+}
+
 export interface Describe {
   format: string;
   engine: string;
@@ -79,6 +87,7 @@ export interface Describe {
   ops: OpDoc[];
   variables: Variable[];
   triggers: TriggerDoc;
+  endpoints?: EndpointDoc;
 }
 
 export interface Sector {
@@ -119,6 +128,7 @@ export type Report = Record<string, { computed: number; cached: number }>;
 export interface Added {
   specs: Record<string, Spec>;
   triggers: Trigger[];
+  endpoints?: Endpoint[];
   scenarios: Record<string, Record<string, Replacement>>;
 }
 

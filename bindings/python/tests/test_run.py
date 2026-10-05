@@ -133,3 +133,45 @@ def test_off_this_computer_a_token_is_needed_and_every_request_carries_it(twin, 
     finally:
         r.shutdown()
         r.server_close()
+
+
+PLOT = """ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.951], [-3.001, 37.949]]]}
+  - {id: tops, op: core/input@1, params: {units: "1", crs: "EPSG:32630", resolution: 10m, bbox: [499900, 4200100, 500100, 4200400]}}
+  - {id: trees, op: core/aggregate@1, inputs: [tops, plot], params: {dim: space, to: zones, stat: sum}}
+endpoints:
+  - {path: trees, layer: trees, format: json, shape: plot}
+"""
+
+
+def test_a_request_gives_the_shape_as_a_bbox_or_posted_geojson(tmp_path):
+    path = tmp_path / "field.twin.yaml"
+    path.write_text(PLOT)
+    (tmp_path / "data").mkdir()
+    georef = {"geo_transform": [499900, 10, 0, 4200400, 0, -10], "projection": "EPSG:32630"}
+    agrotwin.write(str(tmp_path / "data" / "tops.tif"), (20, 30, [1.0] * 600), georef)
+    r = Runner(path, port=0, cache=tmp_path / "cache", clock=TestClock("2026-10-05T05:00:00Z"))
+    r.start(tick=False)
+    try:
+        drawn = get(r, "/trees")[2]["zones"][0]["value"]
+        status, _, small = get(r, "/trees?bbox=-3.0005,37.9495,-2.9995,37.9505")
+        assert status == 200 and 0 < small["zones"][0]["value"] < drawn
+        ring = [[-3.0005, 37.9495], [-2.9995, 37.9495], [-2.9995, 37.9505], [-3.0005, 37.9505]]
+        shape = {"type": "Polygon", "coordinates": [ring + ring[:1]]}
+        req = urllib.request.Request(
+            r.url + "/trees", data=json.dumps(shape).encode(), method="POST"
+        )
+        with urllib.request.urlopen(req) as answer:
+            assert json.loads(answer.read()) == small
+        assert get(r, "/")[2]["endpoints"][0]["shape"] == "plot"
+        req = urllib.request.Request(r.url + "/trees", data=b"{not json", method="POST")
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req)
+        assert e.value.code == 422
+    finally:
+        r.shutdown()
+        r.server_close()

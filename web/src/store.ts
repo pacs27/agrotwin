@@ -19,8 +19,18 @@ import { unitsWords } from "./explain";
 import { show } from "./params";
 import {
   addNode,
+  cardEndpoint,
   disconnect,
   emptyGraph,
+  formatFor,
+  httpCards,
+  isCard,
+  pair,
+  unpair,
+  upstreamOf,
+  setEndpoint,
+  shapesOf,
+  type Loose,
   newId,
   nodeAt,
   pasteNode,
@@ -31,6 +41,7 @@ import {
   sinks,
   toIr,
   upstream,
+  type Endpoint,
   type Graph,
   type IrNode,
   type Trigger,
@@ -61,6 +72,8 @@ export const state = {
   ops: new Map<string, OpDoc>(),
   describe: undefined as Describe | undefined,
   selected: undefined as string | undefined,
+  /** HTTP cards dropped from the palette and not wired yet (not saved). */
+  loose: [] as Loose[],
   edge: undefined as string | undefined,
   error: undefined as EngineError | undefined,
   failed: undefined as string | undefined,
@@ -72,6 +85,8 @@ export const state = {
   /** What the last run or tick computed and read from the cache, by node. */
   report: undefined as Report | undefined,
   canonical: [] as Trigger[],
+  /** The endpoints as the engine wrote them back, by index. */
+  served: [] as Endpoint[],
   doc: undefined as TriggerDoc | undefined,
   ticked: undefined as Ticked | undefined,
   status: { text: "Starting…", kind: "" as StatusKind },
@@ -170,6 +185,7 @@ export const editor = new Editor(
     select: (id, edge) => select(id, edge),
     refuse: (reason) => status(reason, "bad"),
     run: (id) => void run(id),
+    wire: (from, to) => wire(from, to),
   },
   remember,
 );
@@ -302,7 +318,10 @@ export function change(graph: Graph, select?: string | null, record = true): voi
   state.dirty = true;
   if (state.scenario && !graph.scenarios?.[state.scenario]) state.scenario = undefined;
   if (select !== undefined) state.selected = select ?? undefined;
-  if (state.selected && !graph.nodes.some((n) => n.id === state.selected)) state.selected = undefined;
+  const gone = isCard(state.selected)
+    ? !httpCards(graph, state.loose).some((c) => c.id === state.selected)
+    : !graph.nodes.some((n) => n.id === state.selected);
+  if (state.selected && gone) state.selected = undefined;
   state.edge = undefined;
   editor.place(graph);
   void check();
@@ -320,9 +339,9 @@ async function check(): Promise<void> {
     return emit();
   }
   try {
-    const { specs, triggers } = await api.add(sent);
+    const { specs, triggers, endpoints } = await api.add(sent);
     if (ticket !== checking) return;
-    Object.assign(state, { specs, canonical: triggers, error: undefined, failed: undefined });
+    Object.assign(state, { specs, canonical: triggers, served: endpoints ?? [], error: undefined, failed: undefined });
     status(`${sent.nodes.length} node${sent.nodes.length === 1 ? "" : "s"}, all checked by the engine`, "ok");
   } catch (e) {
     if (ticket !== checking) return;
@@ -338,7 +357,7 @@ async function check(): Promise<void> {
     delete bare.scenarios;
     if (nodes.length) specs = await api.add(bare).then((a) => a.specs, () => ({}));
     if (ticket !== checking) return;
-    Object.assign(state, { specs, canonical: [], error, failed });
+    Object.assign(state, { specs, canonical: [], served: [], error, failed });
     status(`${error.code}${failed ? ` in ${failed}` : ""}: ${error.detail}`, "bad");
   }
   // The map may still be loading; a later check (another change meanwhile) draws over this one.
@@ -532,6 +551,7 @@ export async function loadField(id: string, param: string, file: File): Promise<
  */
 export async function add(op: string, client?: Point): Promise<void> {
   const place = client ? editor.dropAt(client) : undefined;
+  if (op === HTTP_IN || op === HTTP_OUT) return addCard(op === HTTP_IN ? "in" : "out", place);
   const doc = state.ops.get(op);
   if (op === "core/shape@1") {
     let [graph, id] = addNode(state.graph, op, {});
@@ -597,7 +617,146 @@ export async function importRaster(file: File, client?: Point): Promise<void> {
 }
 
 export function remove(id: string): void {
-  change(removeNode(state.graph, id), null);
+  if (!isCard(id)) return change(removeNode(state.graph, id), null);
+  const i = cardEndpoint(id);
+  if (i === undefined) {
+    setLoose(state.loose.filter((c) => c.id !== id));
+    return select(undefined);
+  }
+  // The other card of the pair stays, loose, where it was.
+  const [graph, [inCard, outCard]] = unpairAt(i);
+  setLoose([...state.loose, id.startsWith("http:in:") ? outCard : inCard]);
+  change(graph, null);
+}
+
+// --- HTTP cards ----------------------------------------------------------------------------
+
+/** What the palette's HTTP cards carry while dragged (not ops of the engine). */
+export const HTTP_IN = "http:card:in";
+export const HTTP_OUT = "http:card:out";
+
+let looseCount = 0;
+const looseId = () => `http:loose:${++looseCount}`;
+
+function setLoose(list: Loose[]): void {
+  state.loose = list;
+  editor.loose = list;
+}
+
+/** A loose card changed (an HTTP in's route typed before it is paired). */
+export function setLooseCard(card: Loose): void {
+  setLoose(state.loose.map((c) => (c.id === card.id ? card : c)));
+  emit();
+}
+
+/** Moves a card's place on the canvas to its new id. */
+function moveAt(from: string, to: string): void {
+  const at = editor.at.get(from);
+  if (at) editor.at.set(to, at);
+}
+
+/**
+ * Endpoint `i` taken apart into two loose cards (in, out) kept where they were; the cards of the
+ * endpoints after it take its place, so their places move down one.
+ */
+function unpairAt(i: number): [Graph, [Loose, Loose]] {
+  const ids: [string, string] = [looseId(), looseId()];
+  moveAt(`http:in:${i}`, ids[0]);
+  moveAt(`http:out:${i}`, ids[1]);
+  const [graph, loose] = unpair(state.graph, i, ids);
+  const n = state.graph.endpoints?.length ?? 0;
+  for (let j = i; j < n - 1; j++) {
+    moveAt(`http:in:${j + 1}`, `http:in:${j}`);
+    moveAt(`http:out:${j + 1}`, `http:out:${j}`);
+  }
+  return [graph, loose as [Loose, Loose]];
+}
+
+/**
+ * Pairs the loose card `id` with a loose card of the other kind it now meets through the flow (an
+ * HTTP in before an HTTP out); the pair becomes an endpoint. Otherwise it waits.
+ */
+function tryPair(id: string, graph: Graph): void {
+  const card = state.loose.find((c) => c.id === id);
+  const other = state.loose.find(
+    (c) =>
+      c.kind !== card?.kind &&
+      c.wired &&
+      card?.wired &&
+      upstreamOf(graph, card.kind === "out" ? card.wired : c.wired).has(card.kind === "out" ? c.wired : card.wired),
+  );
+  if (!card?.wired || !other) {
+    change(graph, id);
+    return status(
+      card?.kind === "in"
+        ? "Now wire what the flow gives into an HTTP out: it answers this request."
+        : "Now an HTTP in before it in the flow: its route is where this answers.",
+    );
+  }
+  const [inCard, outCard] = card.kind === "in" ? [card, other] : [other, card];
+  const done = pair(graph, inCard.wired!, outCard.wired!, { path: inCard.path, format: outCard.format ?? formatFor(state.specs[outCard.wired!]), options: outCard.options });
+  if (typeof done === "string") {
+    change(graph, id);
+    return status(done, "bad");
+  }
+  const i = graph.endpoints?.length ?? 0;
+  moveAt(inCard.id, `http:in:${i}`);
+  moveAt(outCard.id, `http:out:${i}`);
+  setLoose(state.loose.filter((c) => c !== inCard && c !== outCard));
+  change(setEndpoint(graph, i, done), `http:${card.kind}:${i}`);
+  status(`GET /${done.path} answers with ${done.layer} while the twin runs.`, "ok");
+}
+
+/** An HTTP card from the palette, wired to the selected step when there is one. */
+function addCard(kind: "in" | "out", place: Point | undefined): void {
+  const from = state.selected && !isCard(state.selected) ? state.selected : undefined;
+  const spec = from ? state.specs[from] : undefined;
+  const id = looseId();
+  editor.at.set(id, place ?? editor.centre());
+  const wired = kind === "in" || (spec && spec.kind !== "shape") ? from : undefined;
+  setLoose([...state.loose, { id, kind, wired }]);
+  if (wired) return tryPair(id, state.graph);
+  select(id);
+  status(kind === "in" ? "Wire the HTTP in's dot into where the flow starts: a Shape, and a request may bring the plot." : "Wire a step's dot into the HTTP out: it will answer with that step.");
+}
+
+/** The answer of a step at a URL at once: an HTTP in into its plot (or its source) and an HTTP out of it. */
+export function answerAt(layer: string): void {
+  const shapes = shapesOf(state.graph, layer);
+  const e = pair(state.graph, shapes[0] ?? layer, layer, { format: formatFor(state.specs[layer]) });
+  if (typeof e === "string") return status(e, "bad");
+  const i = state.graph.endpoints?.length ?? 0;
+  change(setEndpoint(state.graph, i, e), `http:out:${i}`);
+}
+
+/** A wire dropped from `from` onto `to`, one of them an HTTP card. */
+export function wire(from: string, to: string): void {
+  const g = state.graph;
+  const card = httpCards(g, state.loose).find((c) => c.id === (isCard(to) ? to : from));
+  if (!card || (isCard(from) && isCard(to)) || (isCard(to) ? card.kind !== "out" : card.kind !== "in")) {
+    return status("An HTTP in goes into the flow, and the flow goes into an HTTP out.", "bad");
+  }
+  if (card.kind === "out") {
+    const spec = state.specs[from];
+    if (!spec || spec.kind === "shape") return status(`${from} is a shape: it says where. Wire a step with values into the HTTP out.`, "bad");
+  }
+  const i = card.endpoint;
+  if (i !== undefined) {
+    // A paired card rewired: still paired if the flow still goes from its HTTP in to its HTTP out.
+    const e = g.endpoints![i];
+    const done =
+      card.kind === "in"
+        ? pair(g, to, e.layer, { path: e.path, format: e.format, options: e.options })
+        : pair(g, httpCards(g).find((c) => c.id === `http:in:${i}`)?.wired ?? from, from, { path: e.path, format: formatFor(state.specs[from]) });
+    if (typeof done !== "string") return change(setEndpoint(g, i, done), card.id);
+    const [graph, [inCard, outCard]] = unpairAt(i);
+    if (card.kind === "in") inCard.wired = to;
+    else outCard.wired = from;
+    setLoose([...state.loose, inCard, outCard]);
+    return tryPair(card.kind === "in" ? inCard.id : outCard.id, graph);
+  }
+  setLoose(state.loose.map((c) => (c.id === card.id ? { ...c, wired: card.kind === "in" ? to : from } : c)));
+  tryPair(card.id, g);
 }
 
 /** The node Ctrl+C took, as it was then; Ctrl+V adds a copy of it without its links. */

@@ -25,11 +25,12 @@ import { IconBolt, IconClockPlay, IconEye, IconEyeOff, IconPlus, IconTrash } fro
 import { useState } from "react";
 import type { Ticked } from "../api";
 import { ranText } from "../editor";
-import { addScenario, removeScenario, scenarioAt, setTrigger, showReplacement, toIr, triggerAt, type Trigger } from "../graph";
+import { addScenario, endpointAt, removeScenario, scenarioAt, setTrigger, showReplacement, toIr, triggerAt, type Trigger } from "../graph";
 import { sectorColor } from "../explain";
 import { read, show } from "../params";
 import { change, fresh, select, showScenario, status, steps, tick, type State } from "../store";
 import { CommitInput } from "./fields";
+import { Routes } from "./Http";
 import { EngineAlert, Prose } from "./Prose";
 
 const WHEN = ["every", "on", "on_new"] as const;
@@ -382,7 +383,8 @@ function Steps({ state }: { state: State }) {
 
 export function TwinPanel({ state }: { state: State }) {
   const shown = state.error && (scenarioAt(state.error.where) || triggerAt(state.error.where));
-  const loose = state.error && !state.failed && !shown ? state.error : undefined;
+  const route = endpointAt(state.error?.where);
+  const loose = state.error && !state.failed && !shown && !endpointAt(state.error.where) ? state.error : undefined;
   const advanced = Object.keys(state.graph.scenarios ?? {}).length + (state.graph.triggers?.length ?? 0);
   return (
     <Stack gap="lg" p="md">
@@ -415,6 +417,15 @@ export function TwinPanel({ state }: { state: State }) {
         </Text>
       )}
       <Steps state={state} />
+      {route && state.error && (
+        <Text size="sm" c="red">
+          The engine refused a URL of <b>{state.graph.endpoints?.[route[0]]?.layer}</b>: click it below to see how to fix it.
+        </Text>
+      )}
+      <Stack gap={6}>
+        <Heading title="HTTP" hint="What the running twin takes (POST) and answers (GET), as URLs of yours." />
+        <Routes state={state} />
+      </Stack>
       <Accordion variant="contained" radius="md" defaultValue={advanced || shown ? "advanced" : null}>
         <Accordion.Item value="advanced">
           <Accordion.Control>

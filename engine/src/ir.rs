@@ -335,7 +335,7 @@ fn check_trigger(i: usize, value: &Value) -> Result<(), GraphError> {
 }
 
 /// The fields of an endpoint, in the order [`dump`] writes them.
-const ENDPOINT_KEYS: [&str; 4] = ["path", "layer", "format", "options"];
+const ENDPOINT_KEYS: [&str; 5] = ["path", "layer", "format", "options", "shape"];
 
 /// The fields of an endpoint and their types; what they mean is [`crate::endpoint`]'s to check.
 fn check_endpoint(i: usize, value: &Value) -> Result<(), GraphError> {
@@ -354,7 +354,7 @@ fn check_endpoint(i: usize, value: &Value) -> Result<(), GraphError> {
     for (key, v) in endpoint {
         let fits = match key.as_str() {
             "options" => v.is_object(),
-            "layer" => v.as_str().is_some_and(is_node_id),
+            "layer" | "shape" => v.as_str().is_some_and(is_node_id),
             k if ENDPOINT_KEYS.contains(&k) => v.is_string(),
             _ => return Err(schema_error(&at, format!("unexpected property {key:?}"))),
         };

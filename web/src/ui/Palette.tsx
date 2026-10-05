@@ -3,12 +3,12 @@
 // over one says what it is for.
 
 import { Accordion, Box, CloseButton, Group, ScrollArea, Skeleton, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
-import { IconFileImport, IconGripVertical, IconPlus, IconSearch } from "@tabler/icons-react";
+import { IconArrowBarToRight, IconArrowBarRight, IconFileImport, IconGripVertical, IconPlus, IconSearch } from "@tabler/icons-react";
 import { useMemo, useRef, useState } from "react";
 import { opTip, sectorColor } from "../explain";
 import type { OpDoc } from "../api";
 import { sections, type Family } from "../palette";
-import { add, importRaster, type State } from "../store";
+import { add, HTTP_IN, HTTP_OUT, importRaster, type State } from "../store";
 import { OP_DRAG } from "./drag";
 import { Tip } from "../tip";
 import { opIcon } from "./opIcons";
@@ -96,13 +96,62 @@ function ImportRaster() {
   );
 }
 
+/** HTTP in and HTTP out: where a flow starts from a request and where it answers. Not ops: cards. */
+const HTTP_CARDS = [
+  {
+    id: HTTP_IN,
+    title: "HTTP in",
+    tip: "A request brings the plot (?bbox= or a POSTed GeoJSON). Wire it to a Shape.",
+    Icon: IconArrowBarRight,
+    color: "#f08c00",
+  },
+  {
+    id: HTTP_OUT,
+    title: "HTTP out",
+    tip: "A URL that answers with a step while the twin runs: an image, a GeoTIFF, GeoJSON or a value. Wire a step into it.",
+    Icon: IconArrowBarToRight,
+    color: "#0ca678",
+  },
+];
+
+function HttpCards() {
+  return (
+    <Box mb={4}>
+      {HTTP_CARDS.map(({ id, title, tip: help, Icon, color }) => (
+        <UnstyledButton
+          key={id}
+          className="op"
+          draggable
+          title={help}
+          onDragStart={(e) => {
+            e.dataTransfer.setData(OP_DRAG, id);
+            e.dataTransfer.effectAllowed = "copy";
+            e.dataTransfer.setDragImage(e.currentTarget, 16, 14);
+          }}
+          onClick={() => void add(id)}
+          aria-label={`Add ${title}`}
+        >
+          <IconGripVertical size={13} className="op-grip" />
+          <Box className="op-icon" style={{ color, background: `color-mix(in srgb, ${color} 16%, transparent)` }}>
+            <Icon size={15} stroke={1.8} />
+          </Box>
+          <Text size="sm" truncate style={{ flex: 1 }}>
+            {title}
+          </Text>
+          <IconPlus size={14} className="op-add" />
+        </UnstyledButton>
+      ))}
+    </Box>
+  );
+}
+
 export function Palette({ state }: { state: State }) {
   const [query, setQuery] = useState("");
   const doc = state.describe;
   const list = useMemo(() => (doc ? sections(doc, query) : []), [doc, query]);
   const [open, setOpen] = useState<string[] | undefined>(undefined);
   // Everything open until the user folds a sector; a search opens what it finds.
-  const value = query ? list.map((s) => s.sector.key) : (open ?? list.map((s) => s.sector.key));
+  const value = query ? ["http", ...list.map((s) => s.sector.key)] : (open ?? ["http", ...list.map((s) => s.sector.key)]);
 
   return (
     <Stack gap={0} h="100%">
@@ -133,6 +182,21 @@ export function Palette({ state }: { state: State }) {
           </Text>
         )}
         <Accordion multiple value={value} onChange={setOpen} variant="default" chevronPosition="right" className="palette">
+          {doc && (!query || "http in out request url answer".includes(query.trim().toLowerCase())) && (
+            <Accordion.Item value="http">
+              <Accordion.Control title="Where a flow starts from a request, and where it answers">
+                <Group gap={8} wrap="nowrap">
+                  <Box className="sector-dot" style={{ background: "#f08c00" }} />
+                  <Text size="xs" fw={700} tt="uppercase" c="dimmed" style={{ letterSpacing: "0.06em" }}>
+                    HTTP
+                  </Text>
+                </Group>
+              </Accordion.Control>
+              <Accordion.Panel>
+                <HttpCards />
+              </Accordion.Panel>
+            </Accordion.Item>
+          )}
           {list.map(({ sector, groups }) => (
             <Accordion.Item key={sector.key} value={sector.key}>
               <Accordion.Control title={sector.summary}>

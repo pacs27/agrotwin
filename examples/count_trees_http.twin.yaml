@@ -1,0 +1,29 @@
+# How many trees in any plot, asked over HTTP: a request brings the plot and the answer is the
+# count. It is `count_trees.twin.yaml` with an endpoint: the drawn plot (a made-up one over an
+# olive grove near Baena, Córdoba) is the example, and the answer when a request brings none.
+#
+#   uv run --project bindings/python agrotwin run examples/count_trees_http.twin.yaml
+#
+# then open in the browser (west,south,east,north in degrees):
+#
+#   http://127.0.0.1:8766/trees?bbox=-4.345,37.655,-4.34,37.658
+#
+# or post any polygon (a GeoJSON geometry, Feature or FeatureCollection):
+#
+#   curl -X POST http://127.0.0.1:8766/trees -d @my_plot.geojson
+#
+# The orthophoto has 25 cm pixels: keep plots to a few hectares, a large one takes minutes.
+ir: agrotwin/1
+
+nodes:
+  # The plot a request may replace (`shape: plot` below).
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry:
+        type: Polygon
+        coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
+  - { id: trees, op: agrotwin/count_trees@1, inputs: [plot], params: { darkest: 145 } }
+
+endpoints:
+  - { path: trees, layer: trees, format: json, shape: plot }

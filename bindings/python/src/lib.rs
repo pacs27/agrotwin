@@ -1040,12 +1040,13 @@ fn view<'py>(
 }
 
 /// Answers a request to an endpoint of `graph` (`agrotwin_engine::endpoint`): `path` as asked,
-/// `query` its words (`at`, `point`, `zone`), `now` the time it is (ISO 8601; default the clock).
+/// `query` its words (`at`, `point`, `zone`, `bbox`), `body` the GeoJSON shape a `POST` brings (if
+/// any), `now` the time it is (ISO 8601; default the clock).
 /// Returns `(content_type, body, time, report)`, `time` the step answered (`None` for a layer
 /// with no time). A path the twin does not answer raises `AgrotwinError` with code
 /// `UnknownOutput`.
 #[pyfunction]
-#[pyo3(signature = (graph, path, query=None, inputs=None, plugins=None, now=None, tile=256, cache=None))]
+#[pyo3(signature = (graph, path, query=None, inputs=None, plugins=None, now=None, tile=256, cache=None, body=None))]
 #[allow(clippy::too_many_arguments)]
 fn answer<'py>(
     py: Python<'py>,
@@ -1057,8 +1058,10 @@ fn answer<'py>(
     now: Option<&str>,
     tile: usize,
     cache: Option<&Bound<'py, PyCache>>,
+    body: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let graph = graph_of(py, graph)?;
+    let body = body.map(|b| to_json(py, b)).transpose()?;
     let mut series = HashMap::new();
     for (id, input) in inputs.unwrap_or_default() {
         let s = series_in(py, &id, input)?;
@@ -1075,7 +1078,9 @@ fn answer<'py>(
     };
     let query = query.unwrap_or_default();
     let a = py
-        .detach(|| agrotwin_engine::endpoint::answer(&graph, path, &query, &series, options))
+        .detach(|| {
+            agrotwin_engine::endpoint::answer(&graph, path, &query, body.as_ref(), &series, options)
+        })
         .map_err(|e| exec_error(py, &e))?;
     let counts = from_json(
         py,

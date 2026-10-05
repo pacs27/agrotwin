@@ -168,7 +168,7 @@ fn readings_meet_the_satellite_on_its_grid_and_answer_an_endpoint() {
             now: Some(now),
             ..Options::default()
         };
-        let a = answer(&graph, path, &query, &inputs, options).unwrap();
+        let a = answer(&graph, path, &query, None, &inputs, options).unwrap();
         serde_json::from_slice::<Value>(&a.body).unwrap()
     };
     // Day 0: west (0.15) needs (0.3 - 0.15) * 100 * 0.5 = 7.5, east (0.25) 0.05 * 100 * 0.8 = 4.

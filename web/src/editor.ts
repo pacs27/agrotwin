@@ -9,7 +9,7 @@ import { portColor, SHAPE_COLOR } from "./colors";
 import { nodeTip, sectorColor } from "./explain";
 import { boundsOf, givesShape, isShape, takesShape } from "./shapes";
 import { esc } from "./html";
-import { connect, disconnect, layers, showReplacement, type Graph, type IrNode, type Replacement } from "./graph";
+import { connect, disconnect, httpCards, isCard, layers, showReplacement, urlPath, type Card, type Graph, type IrNode, type Loose, type Replacement } from "./graph";
 import { Tip } from "./tip";
 
 const W = 184;
@@ -18,6 +18,9 @@ const H = 38;
 const BODY = 92;
 const PORT_GAP = 16;
 export const GAP_X = 250;
+/** An HTTP card: narrower and lower than a node. */
+const CW = 184;
+const CH = 46;
 const GAP_Y = 44;
 
 /** A node's height: its header and body, or more for many input ports. */
@@ -102,6 +105,8 @@ export interface View {
   replaced?: Record<string, Replacement>;
   /** What each node's body shows. */
   steps?: Record<string, Step>;
+  /** HTTP cards dropped and not wired yet. */
+  loose?: Loose[];
 }
 
 export interface Hooks {
@@ -110,6 +115,8 @@ export interface Hooks {
   refuse(reason: string): void;
   /** Computes a node (its "Compute to see" was clicked). */
   run(id: string): void;
+  /** A wire dropped from `from` onto `to` where one of them is an HTTP card. */
+  wire(from: string, to: string): void;
 }
 
 export type Point = { x: number; y: number };
@@ -159,6 +166,8 @@ export function ranText(ran: { computed: number; cached: number } | undefined): 
 export class Editor {
   readonly svg: SVGSVGElement;
   readonly at = new Map<string, Point>();
+  /** HTTP cards dropped and not wired yet (the store's). */
+  loose: Loose[] = [];
   private view: View | undefined;
   private tip = new Tip();
   private pan: Point = { x: 40, y: 40 };
@@ -207,7 +216,80 @@ export class Editor {
       const [col, row] = grid.get(n.id) ?? [0, 0];
       this.at.set(n.id, { x: col * GAP_X, y: row * (H + BODY + GAP_Y) });
     }
-    for (const id of [...this.at.keys()]) if (!graph.nodes.some((n) => n.id === id)) this.at.delete(id);
+    // An HTTP card goes next to what it is wired to: HTTP out after its layer, HTTP in before its shape.
+    const cards = httpCards(graph, this.loose);
+    const after = new Map<string, number>();
+    for (const c of cards) {
+      const p = c.wired ? this.at.get(c.wired) : undefined;
+      if (!c.wired || !p) continue;
+      // Each HTTP card of a node takes the next row on its side, placed or not.
+      const key = `${c.kind}:${c.wired}`;
+      const k = after.get(key) ?? 0;
+      after.set(key, k + 1);
+      if (!all && this.at.has(c.id)) continue;
+      const y = p.y + k * (CH + 16);
+      this.at.set(c.id, c.kind === "in" ? { x: p.x - CW - 70, y } : { x: p.x + W + 70, y });
+    }
+    for (const id of [...this.at.keys()]) {
+      if (!graph.nodes.some((n) => n.id === id) && !cards.some((c) => c.id === id)) this.at.delete(id);
+    }
+  }
+
+  /** Where wires leave `id` (a node, or an HTTP in card). */
+  private outAt(id: string): Point | undefined {
+    const p = this.at.get(id);
+    if (!p || !this.view) return undefined;
+    if (isCard(id)) return { x: p.x + CW, y: p.y + CH / 2 };
+    const n = this.view.graph.nodes.find((m) => m.id === id);
+    return n && { x: p.x + W, y: p.y + heightOf(slots(n, this.view.ops.get(n.op)).length) / 2 };
+  }
+
+  /** An HTTP card: a route on the canvas, wired like a node. */
+  private card(c: Card, view: View): { box: string; edge: string } {
+    const p = this.at.get(c.id) ?? { x: 0, y: 0 };
+    const { graph, specs } = view;
+    const i = c.endpoint;
+    const e = i === undefined ? undefined : graph.endpoints?.[i];
+    const loose = this.loose.find((l) => l.id === c.id);
+    const route =
+      c.kind === "in"
+        ? e
+          ? `${e.shape ? "GET·POST" : "GET"} /${urlPath(e.path)}`
+          : loose?.path
+            ? `GET /${urlPath(loose.path)}`
+            : c.wired
+              ? "wire the flow to an HTTP out"
+              : "wire it into the flow"
+        : e
+          ? `answers ${e.format.toLowerCase()} · /${urlPath(e.path)}`
+          : c.wired
+            ? "needs an HTTP in before it"
+            : "wire a step into it";
+    const color = c.kind === "out" ? (c.wired ? portColor(specs[c.wired]) : "transparent") : e?.shape ? SHAPE_COLOR : "var(--mantine-color-orange-6)";
+    const port =
+      c.kind === "out"
+        ? `<g class="port in" data-node="${esc(c.id)}" data-slot="0">${dot(0, CH / 2, 5.5, color, false)}</g>`
+        : `<g class="port out" data-node="${esc(c.id)}">${dot(CW, CH / 2, 6, color, !!e?.shape)}</g>`;
+    const cls = ["node", "http-card", c.kind, c.id === view.selected && "selected", i === undefined && "loose"].filter(Boolean).join(" ");
+    const box = `<g class="${cls}" data-node="${esc(c.id)}" transform="translate(${p.x},${p.y})">
+      <rect class="box" width="${CW}" height="${CH}" rx="10" />
+      <rect class="stripe" x="10" y="8" width="4" height="${CH - 16}" rx="2" />
+      <text class="id" x="22" y="19">${c.kind === "in" ? "HTTP in" : "HTTP out"}</text>
+      <text class="op-title route" x="22" y="34">${esc(clip(route, 26))}</text>
+      ${port}
+    </g>`;
+    let edge = "";
+    const wired = c.wired ? this.at.get(c.wired) : undefined;
+    if (c.wired && wired) {
+      const n = graph.nodes.find((m) => m.id === c.wired);
+      const h = n ? heightOf(slots(n, view.ops.get(n.op)).length) : H;
+      const d =
+        c.kind === "out"
+          ? this.curve(this.outAt(c.wired)!, { x: p.x, y: p.y + CH / 2 })
+          : this.curve({ x: p.x + CW, y: p.y + CH / 2 }, { x: wired.x, y: wired.y + h / 2 });
+      edge = `<g class="edge http" data-card="${esc(c.id)}"><path class="hit" d="${d}" /><path d="${d}" stroke="${color}" /></g>`;
+    }
+    return { box, edge };
   }
 
   render(view: View): void {
@@ -236,6 +318,8 @@ export class Editor {
         swap !== undefined
           ? `<text class="swap" x="${W - 4}" y="-8" text-anchor="end">= ${esc(showReplacement(swap))}</text>`
           : "";
+      // A webhook shows its route where its op's title goes.
+      const inRoute = n.op.startsWith("http/webhook@") ? `POST /${urlPath(String(n.params?.path ?? "") || n.id)}` : undefined;
       const ports = names
         .map((name, i) => {
           const from = n.inputs?.[i];
@@ -249,7 +333,7 @@ export class Editor {
         <rect class="box" width="${W}" height="${h}" rx="10" />
         <rect class="stripe" x="10" y="8" width="4" height="${H - 14}" rx="2" fill="${sectorColor(op?.sector)}" />
         <text class="id" x="22" y="19">${esc(clip(n.id, 22))}</text>
-        <text class="op-title" x="22" y="32">${esc(clip(op?.title ?? n.op, 28))}</text>
+        <text class="op-title${inRoute ? " route" : ""}" x="22" y="32">${esc(clip(inRoute ?? op?.title ?? n.op, 28))}</text>
         ${body(view.steps?.[n.id], n.id === view.selected)}
         ${replaced}
         ${ports}
@@ -269,11 +353,14 @@ export class Editor {
           <path class="hit" d="${d}" /><path d="${d}" stroke="${portColor(specs[from])}" /></g>`);
       });
     }
-    let link = "";
-    if (this.drag?.kind === "link") {
-      const a = this.at.get(this.drag.from)!;
-      link = `<path class="link" d="${this.curve({ x: a.x + W, y: a.y + height.get(this.drag.from)! / 2 }, this.drag.to)}" />`;
+    for (const c of httpCards(graph, this.loose)) {
+      const { box, edge } = this.card(c, view);
+      boxes.push(box);
+      if (edge) edges.push(edge);
     }
+    let link = "";
+    const start = this.drag?.kind === "link" ? this.outAt(this.drag.from) : undefined;
+    if (this.drag?.kind === "link" && start) link = `<path class="link" d="${this.curve(start, this.drag.to)}" />`;
     // An empty canvas says how to start in a card of its own (`ui/Workspace.tsx`).
     const empty = "";
     this.svg.innerHTML = `<g transform="translate(${this.pan.x},${this.pan.y}) scale(${this.zoom})">
@@ -288,6 +375,13 @@ export class Editor {
     const box = target.closest(".node") as SVGGElement | null;
     if (!box) return this.tip.hide();
     const id = box.dataset.node!;
+    if (isCard(id)) {
+      const c = httpCards(view.graph, this.loose).find((x) => x.id === id);
+      return this.tip.show(id, () =>
+        c?.kind === "in"
+          ? `<p><b>HTTP in</b>: a route of the running twin. A request to it runs the flow it goes into and is answered by the HTTP out after it; wired into a Shape, the request may bring the plot (<code>?bbox=</code> or a POSTed GeoJSON).</p>`
+          : `<p><b>HTTP out</b>: answers the request of the HTTP in before it with the step wired into it, as an image, a GeoTIFF, GeoJSON or a value.</p>`, e);
+    }
     const n = view.graph.nodes.find((m) => m.id === id)!;
     if (port?.classList.contains("in")) {
       const slot = Number(port.dataset.slot);
@@ -337,7 +431,7 @@ export class Editor {
     this.svg.setPointerCapture(e.pointerId);
     if (port?.classList.contains("out")) {
       this.drag = { kind: "link", from: port.dataset.node!, to: this.toGraph(at) };
-    } else if (port?.classList.contains("in")) {
+    } else if (port?.classList.contains("in") && !isCard(port.dataset.node)) {
       // A connected input is picked up from its source, to drop elsewhere or nowhere.
       const id = port.dataset.node!;
       const slot = Number(port.dataset.slot);
@@ -346,6 +440,8 @@ export class Editor {
         this.drag = { kind: "link", from, to: this.toGraph(at) };
         this.hooks.change(disconnect(this.view.graph, id, slot));
       }
+    } else if (edge?.dataset.card) {
+      this.hooks.select(edge.dataset.card);
     } else if (edge) {
       const [to] = edge.dataset.edge!.split(":");
       this.hooks.select(to, edge.dataset.edge);
@@ -383,7 +479,9 @@ export class Editor {
       const point = document.elementFromPoint(e.clientX, e.clientY);
       const under = point?.closest(".port.in") as SVGGElement | null;
       const onto = (under ?? point?.closest(".node")) as SVGGElement | null;
-      if (onto) {
+      if (onto && (isCard(d.from) || isCard(onto.dataset.node))) {
+        if (onto.dataset.node !== d.from) return this.hooks.wire(d.from, onto.dataset.node!);
+      } else if (onto) {
         const to = onto.dataset.node!;
         const slot = this.slotFor(d.from, to, under ? Number(under.dataset.slot) : undefined);
         if (slot === undefined) {

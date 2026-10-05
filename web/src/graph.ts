@@ -19,6 +19,18 @@ export interface Trigger {
   options?: Record<string, unknown>;
 }
 
+/**
+ * A URL the running twin answers with a layer (`GET /<path>`); the engine writes it back canonical.
+ * With `shape`, a request may bring that drawn shape instead (`?bbox=` or a `POST` of GeoJSON).
+ */
+export interface Endpoint {
+  path: string;
+  layer: string;
+  format: string;
+  options?: Record<string, unknown>;
+  shape?: string;
+}
+
 /** What a scenario puts in place of a layer: a number in its units, or another layer. */
 export type Replacement = number | { layer: string };
 
@@ -26,6 +38,7 @@ export interface Graph {
   ir: string;
   nodes: IrNode[];
   triggers?: Trigger[];
+  endpoints?: Endpoint[];
   scenarios?: Record<string, Record<string, Replacement>>;
   // `catalog`, `area`, `period`, `crop`: kept as read.
   [key: string]: unknown;
@@ -90,6 +103,16 @@ export function removeNode(graph: Graph, id: string): Graph {
       .filter((n) => n.id !== id)
       .map((n) => (n.inputs?.includes(id) ? { ...n, inputs: n.inputs.filter((i) => i !== id) } : n)),
   );
+  // A node's URLs go with it, as an HTTP out wired to it would.
+  if (graph.endpoints) {
+    out.endpoints = graph.endpoints
+      .filter((e) => e.layer !== id)
+      .map((e) => {
+        if (e.shape !== id) return e;
+        const { shape: _, ...rest } = e;
+        return rest;
+      });
+  }
   if (!graph.scenarios) return out;
   const uses = ([k, r]: [string, Replacement]) => k === id || (typeof r === "object" && r.layer === id);
   const scenarios = Object.fromEntries(
@@ -183,6 +206,9 @@ export function rename(graph: Graph, from: string, to: string): Graph | string {
       return renamed;
     });
   }
+  if (graph.endpoints) {
+    out.endpoints = graph.endpoints.map((e) => (e.shape ? { ...e, layer: id(e.layer)!, shape: id(e.shape)! } : { ...e, layer: id(e.layer)! }));
+  }
   if (graph.scenarios) {
     out.scenarios = Object.fromEntries(
       Object.entries(graph.scenarios).map(([name, rs]) => [
@@ -202,6 +228,65 @@ export function setTrigger(graph: Graph, i: number, trigger: Trigger | undefined
   if (trigger === undefined) triggers.splice(i, 1);
   else triggers[Math.min(i, triggers.length)] = trigger;
   return { ...graph, triggers };
+}
+
+/** Endpoint `i` replaced, appended when `i` is past the end, or removed when `undefined`. */
+export function setEndpoint(graph: Graph, i: number, endpoint: Endpoint | undefined): Graph {
+  const endpoints = [...(graph.endpoints ?? [])];
+  if (endpoint === undefined) endpoints.splice(i, 1);
+  else endpoints[Math.min(i, endpoints.length)] = endpoint;
+  return { ...graph, endpoints };
+}
+
+/**
+ * A URL path as people write it, the way the engine reads it (no slashes at the ends, lower case),
+ * for comparing and showing before the engine has answered.
+ */
+export function urlPath(text: string): string {
+  return text.trim().replace(/^\/+|\/+$/g, "").toLowerCase();
+}
+
+/** A path for a new URL of `layer`: its id, then `<id>_2`, … past the paths taken. */
+export function freePath(graph: Graph, layer: string): string {
+  const taken = new Set([
+    ...(graph.endpoints ?? []).map((e) => urlPath(e.path)),
+    ...graph.nodes.filter((n) => n.op.startsWith("http/webhook@")).map((n) => urlPath(String(n.params?.path ?? n.id))),
+  ]);
+  if (!taken.has(layer)) return layer;
+  for (let i = 2; ; i++) if (!taken.has(`${layer}_${i}`)) return `${layer}_${i}`;
+}
+
+/** The drawn shapes (`core/shape@1`) `layer` is computed from: the ones a request may give instead. */
+export function shapesOf(graph: Graph, layer: string): string[] {
+  const seen = new Set<string>();
+  const todo = [layer];
+  while (todo.length) {
+    const id = todo.pop()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    todo.push(...(graph.nodes.find((n) => n.id === id)?.inputs ?? []));
+  }
+  return graph.nodes.filter((n) => n.op === "core/shape@1" && seen.has(n.id)).map((n) => n.id);
+}
+
+/** The `west,south,east,north` around a GeoJSON geometry, Feature or FeatureCollection, rounded. */
+export function bboxOf(geojson: unknown): string | undefined {
+  const xs: number[] = [];
+  const ys: number[] = [];
+  const walk = (v: unknown) => {
+    if (!Array.isArray(v)) {
+      if (v && typeof v === "object") for (const k of ["coordinates", "geometry", "features", "geometries"]) walk((v as Record<string, unknown>)[k]);
+      return;
+    }
+    if (v.length >= 2 && typeof v[0] === "number" && typeof v[1] === "number") {
+      xs.push(v[0]);
+      ys.push(v[1]);
+    } else v.forEach(walk);
+  };
+  walk(geojson);
+  if (!xs.length) return undefined;
+  const r = (x: number) => String(Math.round(x * 1e5) / 1e5);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)].map(r).join(",");
 }
 
 /** A new scenario with nothing replaced yet, or why it cannot be. */
@@ -262,8 +347,8 @@ export function ordered(graph: Graph): Graph {
 }
 
 /**
- * The graph as sent to the engine: ordered, with empty `inputs`, `params`, `triggers` and
- * `scenarios` left out.
+ * The graph as sent to the engine: ordered, with empty `inputs`, `params`, `triggers`,
+ * `endpoints` and `scenarios` left out.
  */
 export function toIr(graph: Graph): Graph {
   const g = ordered(graph);
@@ -278,6 +363,7 @@ export function toIr(graph: Graph): Graph {
     }),
   };
   if (!g.triggers?.length) delete out.triggers;
+  if (!g.endpoints?.length) delete out.endpoints;
   if (!g.scenarios || !Object.keys(g.scenarios).length) delete out.scenarios;
   return out;
 }
@@ -291,6 +377,12 @@ export function nodeAt(sent: Graph, where: string | null | undefined): string | 
 /** The trigger and field an error is about (`/triggers/1/every` → `[1, "every"]`). */
 export function triggerAt(where: string | null | undefined): [number, string | undefined] | undefined {
   const m = /^\/triggers\/(\d+)(?:\/([^/]+))?/.exec(where ?? "");
+  return m ? [Number(m[1]), m[2]] : undefined;
+}
+
+/** The endpoint and field an error is about (`/endpoints/0/path` → `[0, "path"]`). */
+export function endpointAt(where: string | null | undefined): [number, string | undefined] | undefined {
+  const m = /^\/endpoints\/(\d+)(?:\/([^/]+))?/.exec(where ?? "");
   return m ? [Number(m[1]), m[2]] : undefined;
 }
 
@@ -370,4 +462,98 @@ export function signature(graph: Graph, id: string, scenario?: string): string {
   });
   const swaps = scenario ? (graph.scenarios?.[scenario] ?? {}) : {};
   return JSON.stringify([nodes, scenario ?? null, swaps]);
+}
+
+// --- HTTP in and HTTP out as cards on the canvas ----------------------------------------------
+//
+// As in Node-RED: an HTTP in says the route (`GET·POST /ndvi`) and what a request may bring, an
+// HTTP out how the answer goes back, and the flow between them pairs them. A pair is one entry of
+// `endpoints:`: its `path` is the HTTP in's, its `layer` the step wired into the HTTP out, its
+// `format` and `options` the HTTP out's, and its `shape` the drawn shape the HTTP in is wired to
+// (a request may bring that plot instead). Cards not paired yet are the editor's alone (`loose`)
+// and are not saved.
+
+/** A card's id: `http:in:<i>` / `http:out:<i>` for endpoint `i`, `http:loose:<n>`; never a node id. */
+export type CardId = string;
+
+export interface Card {
+  id: CardId;
+  kind: "in" | "out";
+  /** The node an HTTP in goes into, or the step wired into an HTTP out. */
+  wired?: string;
+  /** The endpoint of a paired card. */
+  endpoint?: number;
+}
+
+/** A card not paired yet: an HTTP in with its route, or an HTTP out with its format. */
+export interface Loose {
+  id: CardId;
+  kind: "in" | "out";
+  wired?: string;
+  path?: string;
+  format?: string;
+  options?: Record<string, unknown>;
+}
+
+export const isCard = (id: string | undefined): id is CardId => !!id?.startsWith("http:");
+
+/** The endpoint a paired card stands for. */
+export function cardEndpoint(id: CardId): number | undefined {
+  const m = /^http:(?:in|out):(\d+)$/.exec(id);
+  return m ? Number(m[1]) : undefined;
+}
+
+/** `id` and every node it is computed from. */
+export function upstreamOf(graph: Graph, id: string): Set<string> {
+  const seen = new Set<string>();
+  const todo = [id];
+  while (todo.length) {
+    const at = todo.pop()!;
+    if (seen.has(at)) continue;
+    seen.add(at);
+    todo.push(...(node(graph, at)?.inputs ?? []));
+  }
+  return seen;
+}
+
+/** Where a paired HTTP in is drawn going into: its shape, else a source of its layer that is not one. */
+function entryOf(graph: Graph, e: Endpoint): string | undefined {
+  if (e.shape) return e.shape;
+  const up = upstreamOf(graph, e.layer);
+  return graph.nodes.find((n) => up.has(n.id) && !n.inputs?.length && n.op !== "core/shape@1")?.id;
+}
+
+/** The HTTP cards the canvas shows: an HTTP in and an HTTP out per endpoint, then the loose ones. */
+export function httpCards(graph: Graph, loose: Loose[] = []): Card[] {
+  const pairs = (graph.endpoints ?? []).flatMap((e, i): Card[] => [
+    { id: `http:in:${i}`, kind: "in", wired: entryOf(graph, e), endpoint: i },
+    { id: `http:out:${i}`, kind: "out", wired: e.layer || undefined, endpoint: i },
+  ]);
+  return [...pairs, ...loose.map((l) => ({ id: l.id, kind: l.kind, wired: l.wired }))];
+}
+
+/** An HTTP in going into `entry` and an HTTP out of `layer`, as an endpoint; or why they do not pair. */
+export function pair(graph: Graph, entry: string, layer: string, out: { path?: string; format: string; options?: Record<string, unknown> }): Endpoint | string {
+  if (!upstreamOf(graph, layer).has(entry)) return `${layer} is not computed from ${entry}: the HTTP out answers the request of an HTTP in before it in the flow.`;
+  const e: Endpoint = { path: out.path?.trim() || freePath(graph, layer), layer, format: out.format };
+  if (out.options && Object.keys(out.options).length) e.options = out.options;
+  if (node(graph, entry)?.op === "core/shape@1") e.shape = entry;
+  return e;
+}
+
+/** The two loose cards endpoint `i` leaves when it is unpaired, wired as they were. */
+export function unpair(graph: Graph, i: number, ids: [CardId, CardId]): [Graph, Loose[]] {
+  const e = graph.endpoints![i];
+  const loose: Loose[] = [
+    { id: ids[0], kind: "in", wired: entryOf(graph, e), path: e.path },
+    { id: ids[1], kind: "out", wired: e.layer, format: e.format, options: e.options },
+  ];
+  return [setEndpoint(graph, i, undefined), loose];
+}
+
+/** The format a new URL answers a layer in: an image of a grid, GeoJSON of points, else JSON. */
+export function formatFor(spec: { kind?: string; points?: unknown; resolution?: unknown } | undefined): string {
+  if (!spec || spec.kind === "shape" || spec.points) return "geojson";
+  if (spec.resolution && spec.kind !== "reduce") return "png";
+  return "json";
 }

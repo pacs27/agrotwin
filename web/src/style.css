@@ -543,6 +543,44 @@ code {
   fill: var(--muted);
   font-size: 11px;
 }
+.node .op-title.route {
+  fill: var(--mantine-color-orange-7);
+  font: 600 11px var(--mantine-font-family-monospace);
+}
+/* HTTP cards: HTTP in (orange) starts a flow from a request, HTTP out (teal) answers. */
+.node.http-card .box {
+  stroke-width: 1.5;
+}
+.node.http-card.in .box {
+  fill: var(--mantine-color-orange-light);
+  stroke: var(--mantine-color-orange-5);
+}
+.node.http-card.out .box {
+  fill: var(--mantine-color-teal-light);
+  stroke: var(--mantine-color-teal-5);
+}
+.node.http-card.loose .box {
+  stroke-dasharray: 5 4;
+}
+.node.http-card.selected .box {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.node.http-card.in .stripe {
+  fill: var(--mantine-color-orange-6);
+}
+.node.http-card.out .stripe {
+  fill: var(--mantine-color-teal-6);
+}
+.node.http-card .id {
+  font-weight: 700;
+}
+.node.http-card.out .op-title.route {
+  fill: var(--mantine-color-teal-light-color);
+}
+.msg-field code {
+  font-size: 11px;
+}
 .node .thumb-bg {
   fill: var(--canvas-bg);
 }

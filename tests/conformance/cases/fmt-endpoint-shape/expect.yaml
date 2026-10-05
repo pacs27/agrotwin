@@ -1,0 +1,23 @@
+fmt: true
+text: |
+  ir: agrotwin/1
+
+  nodes:
+    - id: plot
+      op: core/shape@1
+      params:
+        geometry: { coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.951], [-3.001, 37.949]]], type: Polygon }
+    - id: tops
+      op: core/input@1
+      params:
+        bbox: [499900.0, 4200100.0, 500100.0, 4200400.0]
+        crs: "EPSG:32630"
+        resolution: "10m"
+        units: "1"
+    - id: trees
+      op: core/aggregate@1
+      inputs: [tops, plot]
+      params: { dim: space, stat: sum, to: zones }
+
+  endpoints:
+    - { path: trees, layer: trees, format: json, shape: plot }

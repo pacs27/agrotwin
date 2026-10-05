@@ -164,6 +164,10 @@ def test_scenarios_and_triggers_of_the_twin_file(server, tmp_path):
     assert answer["triggers"][0]["every"] == "R/1970-01-01T00:00:00Z/P1D"
     assert answer["triggers"][0]["format"] == "geojson"
     assert answer["scenarios"] == {"bare": {"kc": 0.2}}
+    assert answer["endpoints"] == []
+    served = {**twin, "endpoints": [{"path": "/KC/Latest/", "layer": "kc", "format": "tif"}]}
+    status, answer = call(server, "/api/add", {"graph": served})
+    assert answer["endpoints"] == [{"path": "kc/latest", "layer": "kc", "format": "cog"}]
     bad = {**twin, "scenarios": {"bare": {"kc": {"layer": "nope"}}}}
     status, answer = call(server, "/api/add", {"graph": bad})
     assert status == 422 and answer["error"]["where"] == "/scenarios/bare/kc"

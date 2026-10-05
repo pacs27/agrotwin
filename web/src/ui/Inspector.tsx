@@ -38,10 +38,11 @@ import { PALETTES, portColor, stopsOf } from "../colors";
 import { shapeSlot, slots } from "../editor";
 import { newest, sectorColor, specWords } from "../explain";
 import { givesShapeOut, nextOps } from "../next";
-import { node, paramAt, readReplacement, rename, scenarioAt, setParam, setReplacement, showReplacement, type IrNode } from "../graph";
+import { isCard, node, paramAt, readReplacement, rename, scenarioAt, setParam, setReplacement, showReplacement, type IrNode } from "../graph";
 import { multiline, placeholder, read, show } from "../params";
 import { addNext, change, drawField, fresh, loadField, paletteOf, remove, run, select, setPalette, showStep, status, type State } from "../store";
 import { CommitArea, CommitInput } from "./fields";
+import { CardPanel, HttpIn, HttpOut, isLive, MAPPED } from "./Http";
 import { EngineAlert, Prose } from "./Prose";
 import { TwinPanel } from "./TwinPanel";
 
@@ -399,7 +400,9 @@ function NodePanel({ n, state }: { n: IrNode; state: State }) {
   const bad = mine ? paramAt(mine.where) : undefined;
   const params: Param[] = [...(op?.params ?? [])];
   for (const name of Object.keys(n.params ?? {})) if (!params.some((p) => p.name === name)) params.push({ name });
-  const [main, more] = splitParams(params, n, op, bad);
+  // HTTP readings shows its route and its message itself.
+  const live = isLive(n.op);
+  const [main, more] = splitParams(live ? params.filter((p) => !MAPPED.has(p.name)) : params, n, op, bad);
   const name = state.scenario;
   const swapError = scenarioAt(state.error?.where);
   const swapMine = name && swapError?.[0] === name && swapError[1] === n.id ? state.error : undefined;
@@ -456,6 +459,8 @@ function NodePanel({ n, state }: { n: IrNode; state: State }) {
       {mine && <EngineAlert error={mine} />}
 
       <MissingInputs n={n} op={op} />
+
+      {live && <HttpIn n={n} state={state} bad={bad} />}
 
       {(main.length + more.length > 0 || (spec && !isShape)) && (
         <Stack gap="sm">
@@ -518,6 +523,8 @@ function NodePanel({ n, state }: { n: IrNode; state: State }) {
       <ResultCard id={n.id} state={state} />
 
       {op?.steps && <FlowSteps n={n} steps={op.steps} state={state} />}
+
+      <HttpOut n={n} state={state} />
 
       <NextSteps n={n} state={state} />
 
@@ -610,6 +617,7 @@ function FlowSteps({ n, steps, state }: { n: IrNode; steps: NonNullable<OpDoc["s
 }
 
 export function Inspector({ state }: { state: State }) {
+  if (isCard(state.selected)) return <CardPanel key={state.selected} id={state.selected} state={state} />;
   const n = state.selected ? node(state.graph, state.selected) : undefined;
   return n ? <NodePanel key={n.id} n={n} state={state} /> : <TwinPanel state={state} />;
 }

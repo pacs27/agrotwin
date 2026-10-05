@@ -20,13 +20,31 @@
 //! | `geojson` | a grid as one point per cell, a per-zone layer as one feature per zone, a points layer as one feature per point | `property` (default: the layer id) |
 //! | `json` | the value at a point, of each zone, or a grid's statistics | |
 //!
-//! `tif`, `tiff` and `geotiff` are read as `cog`. A request may say:
+//! `tif`, `tiff` and `geotiff` are read as `cog`.
+//!
+//! An endpoint may let the request say where: `shape: <id>` names a `core/shape@1` node the
+//! layer is computed from, and a request that brings a shape computes the layer over it instead
+//! (its drawn geometry is the example the editor checks and shows). The shape comes as `bbox`
+//! in the query (what a browser can ask) or as GeoJSON in the body of a `POST` (a geometry, a
+//! Feature or a FeatureCollection, read like the node's `geometry`):
+//!
+//! ```yaml
+//! endpoints:
+//!   - {path: ndvi, layer: ndvi, format: png, shape: plot}
+//! ```
+//!
+//! `GET /ndvi?bbox=-4.345,37.655,-4.34,37.658` is the NDVI of that rectangle, `GET /ndvi` the
+//! NDVI of `plot` as drawn.
+//!
+//! A request may say:
 //!
 //! - `at`: the time, an instant or one before now (`2026-09-01`, `now-P1D`, `-1d`); the answer
 //!   is the layer's latest step at or before it, and a period relative to now counts from it.
 //!   Without `at`, the time it is.
 //! - `point`: `lon,lat` in WGS 84, for `json` on a grid: the value of the pixel there.
 //! - `zone`: a zone number, for a per-zone layer: that zone alone.
+//! - `bbox`: `west,south,east,north` in WGS 84, for an endpoint with a `shape`: the layer over
+//!   that rectangle.
 //!
 //! Every answer says the time of the step it holds (`time` in JSON, [`Answer::time`]).
 
@@ -86,10 +104,14 @@ const PALETTES: &[(&str, &[u32])] = &[
 ];
 
 /// What a request may say, and how each is written (for errors and `describe`).
-const QUERY: [(&str, &str); 3] = [
+const QUERY: [(&str, &str); 4] = [
     ("at", WHEN_HELP),
     ("point", "`lon,lat` in WGS 84 degrees, for `json` on a grid"),
     ("zone", "a zone number, for a per-zone layer"),
+    (
+        "bbox",
+        "`west,south,east,north` in WGS 84 degrees, for an endpoint with a `shape`",
+    ),
 ];
 
 /// An endpoint, read and checked against its graph by [`endpoints`].
@@ -100,6 +122,8 @@ pub struct Endpoint {
     pub layer: String,
     pub format: String,
     pub options: Map<String, Value>,
+    /// The `core/shape@1` node a request may give, if any.
+    pub shape: Option<String>,
 }
 
 impl Endpoint {
@@ -111,6 +135,9 @@ impl Endpoint {
         out.insert("format".into(), json!(self.format));
         if !self.options.is_empty() {
             out.insert("options".into(), Value::Object(self.options.clone()));
+        }
+        if let Some(shape) = &self.shape {
+            out.insert("shape".into(), json!(shape));
         }
         Value::Object(out)
     }
@@ -173,7 +200,7 @@ pub fn endpoints(
     let mut out: Vec<Endpoint> = Vec::new();
     for (i, item) in items.iter().enumerate() {
         let at = format!("/endpoints/{i}");
-        let e = endpoint(&specs, &ids, item, &at)?;
+        let e = endpoint(&graph, &specs, &ids, item, &at)?;
         if out.iter().any(|o| o.path == e.path) {
             return Err(error(
                 Code::InvalidParam,
@@ -188,6 +215,7 @@ pub fn endpoints(
 }
 
 fn endpoint(
+    graph: &Graph,
     specs: &HashMap<String, Spec>,
     ids: &[&str],
     item: &Value,
@@ -201,7 +229,7 @@ fn endpoint(
             "write `{path: <path>, layer: <id>, format: png}`",
         ));
     };
-    let known = ["path", "layer", "format", "options"];
+    let known = ["path", "layer", "format", "options", "shape"];
     if let Some(k) = map.keys().find(|k| !known.contains(&k.as_str())) {
         return Err(error(
             Code::InvalidParam,
@@ -291,12 +319,76 @@ fn endpoint(
         ));
     }
     let options = options(map, &format, at)?;
+    let shape = match map.get("shape") {
+        None => None,
+        Some(_) => Some(given_shape(graph, &text("shape")?, &layer, at)?),
+    };
     Ok(Endpoint {
         path,
         layer,
         format,
         options,
+        shape,
     })
+}
+
+/// The `shape` of an endpoint: a `core/shape@1` node its layer is computed from.
+fn given_shape(graph: &Graph, id: &str, layer: &str, at: &str) -> Result<String, Error> {
+    let at = format!("{at}/shape");
+    let shapes: Vec<&str> = graph
+        .nodes
+        .iter()
+        .filter(|n| n.op == SHAPE_OP && upstream(graph, layer).contains(n.id.as_str()))
+        .map(|n| n.id.as_str())
+        .collect();
+    let fix = if shapes.is_empty() {
+        format!("connect a shape (`{SHAPE_OP}`) to `{layer}`, or leave out `shape`")
+    } else {
+        format!("use {}", shapes.join(" or "))
+    };
+    let Some(node) = graph.nodes.iter().find(|n| n.id == id) else {
+        return Err(error(
+            Code::UnknownInput,
+            &at,
+            format!("`{id}` is not a node of the graph"),
+            fix,
+        ));
+    };
+    if node.op != SHAPE_OP {
+        return Err(error(
+            Code::InvalidParam,
+            &at,
+            format!("`{id}` is `{}`, not a shape a request can give", node.op),
+            fix,
+        ));
+    }
+    if !shapes.contains(&id) {
+        return Err(error(
+            Code::InvalidParam,
+            &at,
+            format!("`{layer}` is not computed from `{id}`"),
+            fix,
+        ));
+    }
+    Ok(id.to_string())
+}
+
+/// The node a request may replace with its own shape.
+const SHAPE_OP: &str = "core/shape@1";
+
+/// `id` and every node it is computed from.
+fn upstream<'a>(graph: &'a Graph, id: &'a str) -> std::collections::BTreeSet<&'a str> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut todo = vec![id];
+    while let Some(id) = todo.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if let Some(n) = graph.nodes.iter().find(|n| n.id == id) {
+            todo.extend(n.inputs.iter().map(String::as_str));
+        }
+    }
+    seen
 }
 
 /// The options of an endpoint, checked for its format; a palette is written in lower case.
@@ -392,12 +484,13 @@ fn bad(detail: String, fix: impl Into<String>) -> exec::Error {
     }
 }
 
-/// What a request said, read: `at`, `point` and `zone` (see the module docs).
+/// What a request said, read: `at`, `point`, `zone` and `bbox` (see the module docs).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Query {
     at: Option<When>,
     point: Option<[f64; 2]>,
     zone: Option<f64>,
+    bbox: Option<[f64; 4]>,
 }
 
 fn query(given: &BTreeMap<String, String>) -> Result<Query, exec::Error> {
@@ -427,6 +520,31 @@ fn query(given: &BTreeMap<String, String>) -> Result<Query, exec::Error> {
                 }
                 q.point = Some([lon, lat]);
             }
+            "bbox" => {
+                let n: Vec<f64> = v
+                    .split(',')
+                    .filter_map(|n| n.trim().parse::<f64>().ok())
+                    .filter(|n| n.is_finite())
+                    .collect();
+                let [w, s, e, n] = n[..] else {
+                    return Err(bad(
+                        format!("`bbox` is `{v}`"),
+                        "write `bbox` as `west,south,east,north` in degrees, e.g. `-4.345,37.655,-4.34,37.658`",
+                    ));
+                };
+                let lon = -180.0..=180.0;
+                let lat = -90.0..=90.0;
+                if !(lon.contains(&w) && lon.contains(&e) && lat.contains(&s) && lat.contains(&n))
+                    || w >= e
+                    || s >= n
+                {
+                    return Err(bad(
+                        format!("`bbox` `{v}` is not a rectangle in longitude and latitude"),
+                        "write `west,south,east,north`, west below east and south below north",
+                    ));
+                }
+                q.bbox = Some([w, s, e, n]);
+            }
             "zone" => {
                 let z = v.trim().parse::<f64>().ok().filter(|z| z.is_finite());
                 q.zone = Some(z.ok_or_else(|| {
@@ -445,13 +563,15 @@ fn query(given: &BTreeMap<String, String>) -> Result<Query, exec::Error> {
     Ok(q)
 }
 
-/// Answers a request to `/<path>` of `graph` with `query` (`at`, `point`, `zone`), computing the
-/// layer with `options` (so through its cache). The time it is comes from `options.now`, else
-/// the clock. A path the twin does not answer is [`exec::Code::UnknownOutput`].
+/// Answers a request to `/<path>` of `graph` with `query` (`at`, `point`, `zone`, `bbox`) and
+/// `body` (the GeoJSON of a `POST`, if any), computing the layer with `options` (so through its
+/// cache). The time it is comes from `options.now`, else the clock. A path the twin does not
+/// answer is [`exec::Code::UnknownOutput`].
 pub fn answer(
     graph: &Graph,
     path: &str,
     query: &BTreeMap<String, String>,
+    body: Option<&Value>,
     inputs: &HashMap<String, Series>,
     options: Options,
 ) -> Result<Answer, exec::Error> {
@@ -476,6 +596,33 @@ pub fn answer(
     let q = self::query(query)?;
     let clock = options.now.unwrap_or_else(crate::time::now);
     let at = q.at.map_or(clock, |w| w.at(clock));
+    let given = match (q.bbox, body) {
+        (Some(_), Some(_)) => {
+            return Err(bad(
+                "the request gives a `bbox` and a shape in its body".into(),
+                "give the shape once: `bbox` or the GeoJSON body",
+            ))
+        }
+        (Some([w, s, e, n]), None) => Some(json!({
+            "type": "Polygon",
+            "coordinates": [[[w, s], [e, s], [e, n], [w, n], [w, s]]],
+        })),
+        (None, body) => body.cloned(),
+    };
+    let asked;
+    let graph = match (given, &e.shape) {
+        (None, _) => graph,
+        (Some(_), None) => {
+            return Err(bad(
+                format!("`/{}` computes `{}` over its own shape", e.path, e.layer),
+                "ask without `bbox` or a body, or give the endpoint a `shape`",
+            ))
+        }
+        (Some(geometry), Some(id)) => {
+            asked = with_shape(graph, id, geometry, options.plugins.clone())?;
+            &asked
+        }
+    };
     let specs = Session::builtin()
         .with_plugins(options.plugins.clone())
         .add_graph(&graph::normalize_graph(graph)?)?;
@@ -674,6 +821,32 @@ pub fn answer(
             }
             Ok(json_answer(&Value::Object(body), "application/json", time))
         }
+    }
+}
+
+/// `graph` with the geometry of the shape `id` replaced by `geometry`, read and checked as the
+/// node's own; an error says it is the request's shape that does not read.
+fn with_shape(
+    graph: &Graph,
+    id: &str,
+    geometry: Value,
+    plugins: Arc<Registry>,
+) -> Result<Graph, exec::Error> {
+    let mut out = graph.clone();
+    let node = out
+        .nodes
+        .iter_mut()
+        .find(|n| n.id == id)
+        .expect("an endpoint's shape is a node of its graph");
+    node.params.insert("geometry".into(), geometry);
+    let checked = graph::normalize_graph(&out)
+        .and_then(|g| Session::builtin().with_plugins(plugins).add_graph(&g));
+    match checked {
+        Ok(_) => Ok(out),
+        Err(e) => Err(bad(
+            format!("the shape of the request: {}", e.detail),
+            e.fix.join("; "),
+        )),
     }
 }
 

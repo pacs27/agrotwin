@@ -5,7 +5,7 @@ engine's answer (or its error, with `fix`) as JSON. Nothing here knows what a un
 node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
 
     GET  /api/describe            ops, ports, params, catalog, units, triggers
-    POST /api/add      {graph}    the spec of every node and the twin's triggers and scenarios
+    POST /api/add      {graph}    the spec of every node and the twin's triggers, endpoints and scenarios
                                   canonical, or the first error
     POST /api/plan     {graph}    the steps the engine would run, without reading data
     POST /api/run      {graph, want?, inputs?}            values of the wanted layers
@@ -179,6 +179,7 @@ class Server(ThreadingHTTPServer):
         return {
             "specs": specs,
             "triggers": twin.get("triggers", []),
+            "endpoints": twin.get("endpoints", []),
             "scenarios": twin.get("scenarios", {}),
         }
 

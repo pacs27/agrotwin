@@ -6,8 +6,11 @@ ticks its `triggers:` on their schedules by itself, remembering between restarts
     GET  /<path>?at=&point=&zone= an endpoint of the twin, as the engine answers it
                                   (`agrotwin_engine::endpoint`); the time of the step answered
                                   is in the `X-Agrotwin-Time` header
+    GET  /<path>?bbox=w,s,e,n     an endpoint with a `shape`, over that rectangle instead
     POST /<path>                  a message for an `http/webhook@1` node of the twin, read by
-                                  the engine (`agrotwin_engine::live`) and kept with its readings
+                                  the engine (`agrotwin_engine::live`) and kept with its readings;
+                                  or, to an endpoint with a `shape`, a GeoJSON shape to answer
+                                  the endpoint over
 
 Readings of the twin's live nodes are kept in `data/<id>.jsonl` next to it: a webhook's as they
 are posted, an `mqtt/subscribe@1` node's as its broker sends them (`agrotwin.mqtt`; user and
@@ -157,8 +160,9 @@ class Runner(ThreadingHTTPServer):
 
     # --- what a request asks ----------------------------------------------------------------
 
-    def answer(self, path: str, query: dict[str, str]):
-        """`(content_type, body, time, report)` for a request to `/<path>`."""
+    def answer(self, path: str, query: dict[str, str], shape=None):
+        """`(content_type, body, time, report)` for a request to `/<path>`; `shape` the GeoJSON
+        a `POST` brought, for an endpoint with a `shape`."""
         graph = self.graph()
         now = self.clock.now()
         return _native.answer(
@@ -169,6 +173,7 @@ class Runner(ThreadingHTTPServer):
             self.plugins,
             now=now,
             cache=self.cache,
+            body=shape,
         )
 
     def receive(self, node: str, payload: bytes, topic: str | None = None) -> list[dict]:
@@ -193,6 +198,7 @@ class Runner(ThreadingHTTPServer):
         now = self.clock.now()
         endpoints = [
             {"url": f"/{e['path']}", "layer": e["layer"], "format": e["format"]}
+            | ({"shape": e["shape"]} if "shape" in e else {})
             for e in graph.get("endpoints", [])
         ]
         triggers = [
@@ -405,7 +411,7 @@ class _Handler(BaseHTTPRequestHandler):
         allowed = self._allowed()
         if allowed is None:
             return
-        path, _ = allowed
+        path, query = allowed
         size = int(self.headers.get("Content-Length") or 0)
         if size > MAX_MESSAGE:
             return self._json(
@@ -415,6 +421,8 @@ class _Handler(BaseHTTPRequestHandler):
         payload = self.rfile.read(size)
         try:
             node = self.server.webhook(path)
+            if node is None and self._endpoint(path):
+                return self._answer(path, query, payload)
             if node is None:
                 hooks = [
                     f"/{s['path']}"
@@ -441,15 +449,43 @@ class _Handler(BaseHTTPRequestHandler):
             )
         self._json(HTTPStatus.OK, {"node": node, "readings": readings})
 
+    def _endpoint(self, path: str) -> bool:
+        wanted = path.strip("/").lower()
+        return any(e.get("path") == wanted for e in self.server.graph().get("endpoints", []))
+
     def do_GET(self):
         allowed = self._allowed()
         if allowed is None:
             return
         path, query = allowed
-        try:
-            if path in ("", "/"):
+        if path in ("", "/"):
+            try:
                 return self._json(HTTPStatus.OK, self.server.index())
-            kind, body, time, _ = self.server.answer(path, query)
+            except Exception as e:  # noqa: BLE001 - a twin file that does not load
+                return self._json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    _error("Failed", None, f"{type(e).__name__}: {e}", ["see the runner's output"]),
+                )
+        self._answer(path, query, None)
+
+    def _answer(self, path: str, query: dict[str, str], payload: bytes | None) -> None:
+        """Answers an endpoint; `payload` the body of a `POST`, a GeoJSON shape."""
+        try:
+            shape = None
+            if payload is not None:
+                try:
+                    shape = json.loads(payload)
+                except ValueError:
+                    return self._json(
+                        HTTPStatus.UNPROCESSABLE_ENTITY,
+                        _error(
+                            "BadInput",
+                            None,
+                            "the body is not JSON",
+                            ["post a GeoJSON geometry, Feature or FeatureCollection"],
+                        ),
+                    )
+            kind, body, time, _ = self.server.answer(path, query, shape)
         except _native.AgrotwinError as e:
             fix = e.fix if isinstance(e.fix, list) else [e.fix]
             status = (

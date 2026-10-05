@@ -64,7 +64,7 @@ fn ask_with(
         now: Some(parse_time(now).unwrap()),
         ..options
     };
-    answer(&graph, path, &query, &bound(), options)
+    answer(&graph, path, &query, None, &bound(), options)
 }
 
 fn body(a: &Answer) -> Value {
@@ -203,8 +203,8 @@ fn a_path_or_a_word_the_twin_does_not_answer_is_refused_with_a_fix() {
     assert!(e.fix.contains("json"));
     let e = ask("irrigation", &[("zone", "1")], now).unwrap_err();
     assert!(e.detail.contains("not per zone"));
-    let e = ask("irrigation", &[("bbox", "1")], now).unwrap_err();
-    assert!(e.fix.contains("at, point, zone"));
+    let e = ask("irrigation", &[("colour", "1")], now).unwrap_err();
+    assert!(e.fix.contains("at, point, zone, bbox"));
 }
 
 #[test]
@@ -235,4 +235,91 @@ fn a_cog_endpoint_answers_a_geotiff() {
     let a = ask("ndvi.tif", &[], "2026-10-05T10:00:00Z").unwrap();
     assert!(a.content_type.starts_with("image/tiff"));
     assert!(a.body.starts_with(b"II*\0") || a.body.starts_with(b"MM\0*"));
+}
+
+/// Tree tops over a plot: the sum of them inside it, answered at `/trees` for the plot drawn or
+/// for the shape the request gives.
+const PLOT: &str = "ir: agrotwin/1\nnodes:\n\
+    - {id: plot, op: core/shape@1, params: {geometry: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.951], [-3.001, 37.949]]]}}}\n\
+    - {id: tops, op: core/input@1, params: {units: '1', crs: 'EPSG:32630', resolution: 10m, bbox: [499900, 4200100, 500100, 4200400]}}\n\
+    - {id: trees, op: core/aggregate@1, inputs: [tops, plot], params: {dim: space, to: zones, stat: sum}}\n\
+    endpoints:\n\
+    - {path: trees, layer: trees, format: json, shape: plot}\n\
+    - {path: all, layer: trees, format: json}\n";
+
+fn trees(
+    path: &str,
+    query: &[(&str, &str)],
+    shape: Option<Value>,
+) -> Result<f64, agrotwin_engine::exec::Error> {
+    let graph = ir::load(PLOT).unwrap();
+    let query: BTreeMap<String, String> = query
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let tops = Series::new(vec![], vec![Raster::new(20, 30, vec![1.0; 600]).unwrap()]).unwrap();
+    let inputs = HashMap::from([("tops".to_string(), tops)]);
+    let a = answer(
+        &graph,
+        path,
+        &query,
+        shape.as_ref(),
+        &inputs,
+        Options::default(),
+    )?;
+    let b = body(&a);
+    Ok(b["zones"][0]["value"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("{b}")))
+}
+
+#[test]
+fn a_request_may_give_the_shape_an_endpoint_names() {
+    let graph = ir::load(PLOT).unwrap();
+    let out = twin::canonical(&graph, Arc::new(Registry::new())).unwrap();
+    assert_eq!(out.endpoints[0]["shape"], "plot");
+
+    let drawn = trees("trees", &[], None).unwrap();
+    let small = trees(
+        "trees",
+        &[("bbox", "-3.0005,37.9495,-2.9995,37.9505")],
+        None,
+    )
+    .unwrap();
+    assert!(0.0 < small && small < drawn, "{small} {drawn}");
+    let posted = json!({"type": "Feature", "properties": {}, "geometry":
+        {"type": "Polygon", "coordinates": [[[-3.0005, 37.9495], [-2.9995, 37.9495],
+         [-2.9995, 37.9505], [-3.0005, 37.9505], [-3.0005, 37.9495]]]}});
+    assert_eq!(trees("trees", &[], Some(posted.clone())).unwrap(), small);
+
+    // Only an endpoint with a shape takes one, once, written as a rectangle.
+    let e = trees("all", &[("bbox", "-3.0005,37.9495,-2.9995,37.9505")], None).unwrap_err();
+    assert!(e.fix.contains("shape"), "{}", e.fix);
+    let e = trees("trees", &[("bbox", "-3.1,37.9,-3,38")], Some(posted)).unwrap_err();
+    assert!(e.fix.contains("once"), "{}", e.fix);
+    let e = trees("trees", &[("bbox", "-3,37.9,-3.1,38")], None).unwrap_err();
+    assert_eq!(e.code, ExecCode::BadInput);
+    let e = trees("trees", &[], Some(json!({"type": "Polygon"}))).unwrap_err();
+    assert!(
+        e.detail.starts_with("the shape of the request"),
+        "{}",
+        e.detail
+    );
+}
+
+#[test]
+fn an_endpoint_shape_is_a_drawn_shape_its_layer_reads() {
+    let graph = ir::load(PLOT).unwrap();
+    let check = |shape: &str| {
+        endpoints(
+            &graph,
+            &json!([{"path": "a", "layer": "trees", "format": "json", "shape": shape}]),
+            Arc::new(Registry::new()),
+        )
+        .unwrap_err()
+    };
+    assert_eq!(check("nope").code, Code::UnknownInput);
+    let e = check("tops");
+    assert_eq!(e.r#where, "/endpoints/0/shape");
+    assert!(e.fix[0].contains("plot"), "{:?}", e.fix);
 }

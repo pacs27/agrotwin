@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  bboxOf,
+  cardEndpoint,
+  httpCards,
+  isCard,
+  pair,
+  unpair,
+  endpointAt,
+  shapesOf,
+  freePath,
+  setEndpoint,
+  urlPath,
   flowOf,
   signature,
   addNode,
@@ -184,5 +195,93 @@ describe("steps inside a flow node", () => {
     expect(before).not.toBe(signature(g, "trees__crown"));
     const darker = { ...g, nodes: [g.nodes[0], { ...g.nodes[1], params: { darkest: 150 } }] };
     expect(signature(darker, "trees__cover")).not.toBe(before);
+  });
+});
+
+describe("HTTP in and out", () => {
+  const g = {
+    ir: "agrotwin/1",
+    nodes: [
+      { id: "gauge", op: "http/webhook@1", params: { path: "/Rain/" } },
+      { id: "ndvi", op: "core/const@1", params: { value: 1 } },
+    ],
+  };
+
+  it("give each URL its own path, as the engine writes it", () => {
+    expect(urlPath(" /NDVI/Latest/ ")).toBe("ndvi/latest");
+    expect(freePath(g, "rain")).toBe("rain_2");
+    const served = setEndpoint(g, 0, { path: "ndvi", layer: "ndvi", format: "png" });
+    expect(freePath(served, "ndvi")).toBe("ndvi_2");
+    expect(toIr(served).endpoints).toHaveLength(1);
+    expect(toIr(setEndpoint(served, 0, undefined)).endpoints).toBeUndefined();
+  });
+
+  it("follow the layer they answer with", () => {
+    const served = setEndpoint(g, 0, { path: "ndvi", layer: "ndvi", format: "png" });
+    expect((rename(served, "ndvi", "vigour") as typeof served).endpoints?.[0].layer).toBe("vigour");
+    expect(removeNode(served, "ndvi").endpoints).toEqual([]);
+    expect(endpointAt("/endpoints/0/path")).toEqual([0, "path"]);
+    expect(endpointAt("/triggers/0")).toBeUndefined();
+  });
+});
+
+describe("a plot the request brings", () => {
+  const g = {
+    ir: "agrotwin/1",
+    nodes: [
+      { id: "plot", op: "core/shape@1", params: { geometry: { type: "Polygon", coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.655]]] } } },
+      { id: "other", op: "core/shape@1", params: {} },
+      { id: "ndvi", op: "sentinel2/ndvi@1", inputs: ["plot"] },
+    ],
+    endpoints: [{ path: "ndvi", layer: "ndvi", format: "png", shape: "plot" }],
+  };
+
+  it("is a drawn shape the layer is computed from, and follows it", () => {
+    expect(shapesOf(g, "ndvi")).toEqual(["plot"]);
+    expect(bboxOf(g.nodes[0].params?.geometry)).toBe("-4.345,37.655,-4.34,37.658");
+    expect(bboxOf({ type: "Feature", geometry: g.nodes[0].params?.geometry })).toBe("-4.345,37.655,-4.34,37.658");
+    expect((rename(g, "plot", "field") as Graph).endpoints?.[0].shape).toBe("field");
+    expect(removeNode(g, "plot").endpoints).toEqual([{ path: "ndvi", layer: "ndvi", format: "png" }]);
+  });
+});
+
+describe("HTTP cards on the canvas", () => {
+  const g: Graph = {
+    ir: "agrotwin/1",
+    nodes: [
+      { id: "plot", op: "core/shape@1", params: {} },
+      { id: "field", op: "core/shape@1", params: {} },
+      { id: "et0", op: "openmeteo/et0@1" },
+      { id: "ndvi", op: "sentinel2/ndvi@1", inputs: ["plot"] },
+    ],
+    endpoints: [{ path: "ndvi", layer: "ndvi", format: "png", shape: "plot" }],
+  };
+
+  it("are an HTTP in and an HTTP out per URL, then the loose ones", () => {
+    expect(httpCards(g, [{ id: "http:loose:1", kind: "in" }]).map((c) => [c.id, c.wired, c.endpoint])).toEqual([
+      ["http:in:0", "plot", 0],
+      ["http:out:0", "ndvi", 0],
+      ["http:loose:1", undefined, undefined],
+    ]);
+    expect(cardEndpoint("http:out:0")).toBe(0);
+    expect(cardEndpoint("http:loose:1")).toBeUndefined();
+    expect(isCard("plot")).toBe(false);
+  });
+
+  it("pair when the flow goes from the HTTP in to the HTTP out", () => {
+    expect(pair(g, "plot", "ndvi", { path: "/Vigour/", format: "png" })).toEqual({ path: "/Vigour/", layer: "ndvi", format: "png", shape: "plot" });
+    expect(pair(g, "plot", "ndvi", { format: "json" })).toMatchObject({ path: "ndvi_2", format: "json" });
+    // Into a source that is not a shape: a route with no plot to bring.
+    expect(pair(g, "et0", "et0", { format: "json" })).toEqual({ path: "et0", layer: "et0", format: "json" });
+    expect(pair(g, "field", "ndvi", { format: "png" })).toMatch(/not computed from field/);
+  });
+
+  it("come apart into two loose cards, wired as they were", () => {
+    const [h, loose] = unpair(g, 0, ["http:loose:1", "http:loose:2"]);
+    expect(h.endpoints).toEqual([]);
+    expect(loose).toEqual([
+      { id: "http:loose:1", kind: "in", wired: "plot", path: "ndvi" },
+      { id: "http:loose:2", kind: "out", wired: "ndvi", format: "png", options: undefined },
+    ]);
   });
 });

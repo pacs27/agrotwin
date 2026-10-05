@@ -122,7 +122,11 @@
         "path": { "type": "string" },
         "layer": { "$ref": "#/$defs/NodeId" },
         "format": { "type": "string" },
-        "options": { "type": "object" }
+        "options": { "type": "object" },
+        "shape": {
+          "description": "A core/shape@1 node the layer is computed from, which a request may give instead (`?bbox=` or a GeoJSON body).",
+          "$ref": "#/$defs/NodeId"
+        }
       }
     },
     "Replacement": {

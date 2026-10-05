@@ -319,9 +319,9 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
      "A fixed value for the whole field and every day: a price, a crop coefficient, a threshold."),
     ("core/input@1", "mine", "My data",
      "Your own data, given when the twin runs: a map (a drone flight, a soil map) or readings at points (sensors, samples)."),
-    ("http/webhook@1", "live", "Webhook",
-     "Readings posted to the running twin, from a datalogger, a LoRaWAN network server or a script: `POST /probes` with `{\"device\": \"north\", \"moisture\": 0.31}`."),
-    ("mqtt/subscribe@1", "live", "MQTT",
+    ("http/webhook@1", "live", "HTTP readings",
+     "Readings posted to the running twin at a URL of yours, from a datalogger, a LoRaWAN network server or a script: `POST /probes` with `{\"device\": \"north\", \"moisture\": 0.31}`."),
+    ("mqtt/subscribe@1", "live", "MQTT readings",
      "Readings from an MQTT broker: soil probes, weather stations or a PLC publishing to `farm/north/moisture`."),
     ("core/focal_mean@1", "raster_analysis", "Smooth",
      "Each spot becomes the average of its neighbours, which removes noise and lone spikes."),
@@ -1169,7 +1169,8 @@ fn live_ops() -> Vec<Op> {
         ]
     };
     let mut webhook = common();
-    webhook.push(
+    webhook.insert(
+        0,
         param(
             "path",
             "Where the running twin takes the messages, `POST /<path>`; by default the node's id.",

@@ -1,0 +1,2 @@
+fmt: true
+error: { code: InvalidParam, where: /endpoints/0/shape }
