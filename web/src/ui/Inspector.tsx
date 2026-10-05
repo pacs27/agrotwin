@@ -524,6 +524,8 @@ function NodePanel({ n, state }: { n: IrNode; state: State }) {
 
       {op?.steps && <FlowSteps n={n} steps={op.steps} state={state} />}
 
+      {op?.function && <FunctionCode fn={op.function} />}
+
       <HttpOut n={n} state={state} />
 
       <NextSteps n={n} state={state} />
@@ -560,6 +562,34 @@ function NodePanel({ n, state }: { n: IrNode; state: State }) {
         </Accordion.Item>
       </Accordion>
     </Stack>
+  );
+}
+
+/** A function's code, read only: it lives in a file on this computer, never in the twin. */
+function FunctionCode({ fn }: { fn: NonNullable<OpDoc["function"]> }) {
+  return (
+    <Accordion variant="default" className="more">
+      <Accordion.Item value="code">
+        <Accordion.Control>
+          <Text size="sm" c="dimmed">
+            Code of this function
+          </Text>
+        </Accordion.Control>
+        <Accordion.Panel>
+          <Stack gap={6}>
+            <Text size="xs" c="dimmed">
+              Your own Python, in <Code>{fn.file}</Code>. Edit it in your editor; the twin only names it, so sharing the twin never shares or runs this code.
+            </Text>
+            <Text size="xs" c="dimmed">
+              SHA-256 <Code>{fn.sha256.slice(0, 16)}</Code>
+            </Text>
+            <Code block className="function-code">
+              {fn.code}
+            </Code>
+          </Stack>
+        </Accordion.Panel>
+      </Accordion.Item>
+    </Accordion>
   );
 }
 

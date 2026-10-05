@@ -4,8 +4,10 @@ publishes the messages of its triggers (`publish`, for `agrotwin.notify`). What 
 is the engine's (`agrotwin_engine::live`, `agrotwin_engine::notify`); this only carries bytes.
 
 Credentials come from the environment where the twin runs, `AGROTWIN_MQTT_USERNAME` and
-`AGROTWIN_MQTT_PASSWORD`, never from the twin file. `mqtts://` brokers are reached over TLS with
-the system's certificates.
+`AGROTWIN_MQTT_PASSWORD`, never from the twin file, and are sent only to the broker named in
+`AGROTWIN_MQTT_HOST` (`host` or `host:port`): a twin is shared, and the broker it names could be
+anyone's. Other brokers are connected to without them. `mqtts://` brokers are reached over TLS
+with the system's certificates.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ import ssl
 import struct
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from urllib.parse import urlsplit
 
 CONNECT, CONNACK, PUBLISH, PUBACK, SUBSCRIBE, SUBACK, PINGREQ, PINGRESP, DISCONNECT = (
@@ -38,7 +40,8 @@ _REFUSED = {
     2: "the broker refused the client id",
     3: "the broker is not available",
     4: "the broker refused the user name or password (AGROTWIN_MQTT_USERNAME, AGROTWIN_MQTT_PASSWORD)",
-    5: "the broker needs a user name and password (AGROTWIN_MQTT_USERNAME, AGROTWIN_MQTT_PASSWORD)",
+    5: "the broker needs a user name and password (AGROTWIN_MQTT_USERNAME, AGROTWIN_MQTT_PASSWORD), "
+    "sent only to the broker in AGROTWIN_MQTT_HOST",
 }
 
 
@@ -115,6 +118,18 @@ def _accepted(kind: int, body: bytes) -> None:
         raise ConnectionError(_REFUSED.get(body[1], f"the broker refused ({body[1]})"))
 
 
+def credentials(
+    host: str, port: int, env: Mapping[str, str] | None = None
+) -> tuple[str | None, str | None]:
+    """The user and password for `host:port`: those of the environment when `AGROTWIN_MQTT_HOST`
+    names this broker (`host`, or `host:port`), else none."""
+    env = os.environ if env is None else env
+    trusted = (env.get("AGROTWIN_MQTT_HOST") or "").strip().lower()
+    if not trusted or trusted not in (host.lower(), f"{host.lower()}:{port}"):
+        return None, None
+    return env.get("AGROTWIN_MQTT_USERNAME"), env.get("AGROTWIN_MQTT_PASSWORD")
+
+
 def publish(
     broker: str,
     topic: str,
@@ -125,11 +140,11 @@ def publish(
 ) -> None:
     """Publishes `payload` to `topic` on `broker` (`mqtt://host:port` or `mqtts://`) at QoS 1,
     and returns once the broker acknowledged it; raises `ConnectionError` otherwise. User and
-    password default to `AGROTWIN_MQTT_USERNAME` and `AGROTWIN_MQTT_PASSWORD`."""
+    password default to the environment's (`credentials`)."""
     url = urlsplit(broker)
     host, port = url.hostname or "", url.port or (8883 if url.scheme == "mqtts" else 1883)
-    username = username if username is not None else os.environ.get("AGROTWIN_MQTT_USERNAME")
-    password = password if password is not None else os.environ.get("AGROTWIN_MQTT_PASSWORD")
+    if username is None:
+        username, password = credentials(host, port)
     with socket.create_connection((host, port), timeout=timeout) as raw:
         sock = raw
         if url.scheme == "mqtts":
@@ -169,12 +184,9 @@ class Subscriber(threading.Thread):
         self.secure = url.scheme == "mqtts"
         self.topics = topics
         self.on_message = on_message
-        self.username = (
-            username if username is not None else os.environ.get("AGROTWIN_MQTT_USERNAME")
-        )
-        self.password = (
-            password if password is not None else os.environ.get("AGROTWIN_MQTT_PASSWORD")
-        )
+        if username is None:
+            username, password = credentials(self.host, self.port)
+        self.username, self.password = username, password
         self.keepalive = keepalive
         self.connected = threading.Event()
         self._stop = threading.Event()

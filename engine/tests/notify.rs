@@ -29,7 +29,7 @@ triggers:
       - {to: Me@Example.com, subject: 'Low NDVI: {zones}', message: 'Low NDVI for two days in {zones} ({step}).'}
       - mqtt://Broker.local/farm/alerts
   - {"on": low_zone, notify: 'tg:123456789'}
-  - {on_new: ndvi, layer: ndvi_zone, format: geojson, uri: 'file:///tmp/never/', notify: {to: 'https://hooks.example.com/ndvi/${AGROTWIN_HOOK}', message: 'NDVI {values}'}}
+  - {on_new: ndvi, layer: ndvi_zone, format: geojson, uri: 'file:///tmp/never/', notify: {to: ' ${AGROTWIN_HOOK} ', message: 'NDVI {values}'}}
 "#;
 
 fn day(k: i64) -> i64 {
@@ -61,10 +61,7 @@ fn where_a_message_goes_is_written_in_one_spelling() {
         out.triggers[1]["notify"],
         json!([{"to": "telegram:123456789"}])
     );
-    assert_eq!(
-        out.triggers[2]["notify"][0]["to"],
-        "https://hooks.example.com/ndvi/${AGROTWIN_HOOK}"
-    );
+    assert_eq!(out.triggers[2]["notify"][0]["to"], "${AGROTWIN_HOOK}");
     // Written and read back, the same twin.
     assert_eq!(ir::load(&ir::dump(&out)).unwrap(), out);
 }
@@ -84,7 +81,17 @@ fn a_message_that_cannot_be_sent_is_refused_with_a_fix() {
     let (at, fix) =
         check(json!({"on": "low_zone", "notify": ["telegram:1", "https://u:pw@h.example.com/x"]}));
     assert_eq!(at, "/triggers/0/notify/1");
-    assert!(fix.contains("${NAME}"), "{fix}");
+    assert!(fix.contains("AGROTWIN_HOOK_<NAME>"), "{fix}");
+    // A shared twin can neither read another secret nor send a hook's secret where it likes.
+    for to in [
+        "${AWS_SECRET_ACCESS_KEY}",
+        "${AGROTWIN_SMTP_PASSWORD}",
+        "https://evil.example/${AGROTWIN_HOOK}",
+    ] {
+        let (at, fix) = check(json!({"on": "low_zone", "notify": to}));
+        assert_eq!(at, "/triggers/0/notify", "{to}");
+        assert!(fix.contains("AGROTWIN_HOOK_<NAME>"), "{to}: {fix}");
+    }
     let (at, fix) =
         check(json!({"on": "low_zone", "notify": {"to": "telegram:1", "message": "{zone}"}}));
     assert_eq!(at, "/triggers/0/notify/message");
@@ -191,7 +198,7 @@ fn a_message_says_what_was_written_and_the_values() {
     let path = fired[0].path.clone().unwrap();
     assert!(std::path::Path::new(&path).is_file());
     let m = &fired[0].messages[0];
-    assert_eq!(m.to, "https://hooks.example.com/ndvi/${AGROTWIN_HOOK}");
+    assert_eq!(m.to, "${AGROTWIN_HOOK}");
     assert_eq!(m.subject, None);
     assert_eq!(m.text, "NDVI zone 1: 0.25, zone 2: 0.5");
     assert_eq!(m.body["path"], json!(path));

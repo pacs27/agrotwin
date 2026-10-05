@@ -7,7 +7,7 @@ import sys
 import threading
 from pathlib import Path
 
-from . import _native
+from . import _native, functions
 from .runner import CHECK, Runner, token_from_env
 from .serve import Server
 
@@ -31,6 +31,13 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         default=[],
         help=f"folder of flows to use as steps (repeatable; {FLOWS} is always read)",
+    )
+    serve.add_argument(
+        "--functions",
+        action="append",
+        default=[],
+        help=f"folder of your Python functions (repeatable; {functions.FOLDER} is always read); "
+        "install only code you trust",
     )
     run = commands.add_parser(
         "run", help="run a twin as a service: answer its endpoints, tick its triggers"
@@ -56,11 +63,19 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help=f"folder of flows to use as steps (repeatable; {FLOWS} is always read)",
     )
+    run.add_argument(
+        "--functions",
+        action="append",
+        default=[],
+        help=f"folder of your Python functions (repeatable; {functions.FOLDER} is always read); "
+        "install only code you trust",
+    )
     args = parser.parse_args(argv)
     if args.command == "run":
         return _run(args)
 
     server = Server(
+        plugins=_functions(args),
         host=args.host,
         port=args.port,
         twin=args.twin,
@@ -81,10 +96,19 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _functions(args) -> _native.Plugins:
+    """A registry with the user's functions; the files that are not ones are printed with why."""
+    plugins = _native.Plugins()
+    for path, why in functions.load(plugins, [functions.FOLDER, *args.functions]):
+        print(f"skipped function {path}: {why}", file=sys.stderr)
+    return plugins
+
+
 def _run(args) -> int:
     try:
         runner = Runner(
             args.twin,
+            plugins=_functions(args),
             host=args.host,
             port=args.port,
             token=args.token or token_from_env(),

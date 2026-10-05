@@ -53,6 +53,9 @@ export interface OpDoc {
   /** A flow's steps inside, in the order they run: each is drawn as `<node>__<id>`, the result
    * (`result: true`) as the node itself. */
   steps?: { id: string; op: string; title: string; result?: boolean }[];
+  /** A user's function (origin `function`): the file it was read from on this computer, the
+   * SHA-256 of its text and the text itself, shown read only. */
+  function?: { file: string; sha256: string; code: string };
 }
 
 export interface Variable {

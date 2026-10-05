@@ -107,6 +107,9 @@ pub struct Op {
     pub kinds: Vec<Kind>,
     pub inputs: Inputs,
     pub params: Vec<Param>,
+    /// For a user's function (origin `function`): its file, its hash and its code, read only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub function: Option<crate::plugin::About>,
     /// The steps inside a flow ([`crate::flow`]), in the order they run; each can be drawn as
     /// `<node>__<id>` (the result as `<node>`). Empty for an op that is not a flow.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -154,6 +157,11 @@ pub const SECTORS: &[(&str, &str, &str)] = &[
         "flows",
         "Flows",
         "Whole flows that work as one step, like counting the trees of a field: connect your field and set a few numbers.",
+    ),
+    (
+        "functions",
+        "Functions",
+        "Your own Python functions (GDAL, numpy, scipy...), installed on this computer in ~/.agrotwin/functions. A shared twin only names them; their code never travels with it.",
     ),
     ("plugins", "Plugins", "Ops added by a plugin."),
 ];
@@ -560,6 +568,7 @@ fn op(name: &str, summary: &str, kinds: &[Kind], mut inputs: Inputs, params: Vec
         kinds: kinds.to_vec(),
         inputs,
         params,
+        function: None,
         steps: Vec::new(),
     }
 }
@@ -1182,7 +1191,7 @@ fn live_ops() -> Vec<Op> {
     mqtt.extend([
         param(
             "broker",
-            "The MQTT broker, `mqtt://<host>:<port>` or `mqtts://` for TLS; the user and password come from AGROTWIN_MQTT_USERNAME and AGROTWIN_MQTT_PASSWORD.",
+            "The MQTT broker, `mqtt://<host>:<port>` or `mqtts://` for TLS; the user and password come from AGROTWIN_MQTT_USERNAME and AGROTWIN_MQTT_PASSWORD, sent only to the broker in AGROTWIN_MQTT_HOST.",
             json!({"type": "string", "examples": ["mqtt://broker.local:1883"]}),
         )
         .required()
@@ -1598,19 +1607,29 @@ fn plugin_op(registry: &Registry, id: &str) -> Option<Op> {
     if let Some(op) = connector_ops().iter().find(|o| o.op == id) {
         return Some(op.clone());
     }
-    let manifest = registry.get(id)?.manifest();
+    let plugin = registry.get(id)?;
+    let manifest = plugin.manifest();
+    let about = plugin.about();
     let (lo, hi) = manifest.inputs;
     Some(Op {
         op: id.to_string(),
-        origin: "plugin",
-        title: id.to_string(),
-        sector: "plugins",
+        origin: if about.is_some() {
+            "function"
+        } else {
+            "plugin"
+        },
+        title: about.map_or_else(|| id.to_string(), |a| a.title.clone()),
+        sector: if about.is_some() {
+            "functions"
+        } else {
+            "plugins"
+        },
         group: None,
         family: None,
         also: &[],
         qgis: None,
         replaced_by: None,
-        help: String::new(),
+        help: about.map(|a| a.help.clone()).unwrap_or_default(),
         summary: String::new(),
         kinds: Vec::new(),
         inputs: Inputs {
@@ -1625,6 +1644,7 @@ fn plugin_op(registry: &Registry, id: &str) -> Option<Op> {
             .iter()
             .map(|p| param(p, "", json!({})))
             .collect(),
+        function: about.cloned(),
         steps: Vec::new(),
     })
 }

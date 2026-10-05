@@ -15,7 +15,7 @@ use agrotwin_engine::exec::{self, Raster};
 use agrotwin_engine::graph::{self, Code, Session, Spec};
 use agrotwin_engine::ir::{self, Graph};
 use agrotwin_engine::model;
-use agrotwin_engine::plugin::{Manifest, Operator, Params, PluginError, Registry, Window};
+use agrotwin_engine::plugin::{About, Manifest, Operator, Params, PluginError, Registry, Window};
 use agrotwin_engine::scenario as scenarios;
 use agrotwin_engine::time;
 use agrotwin_engine::trigger;
@@ -125,6 +125,12 @@ struct PyOperator {
     version: Option<String>,
     /// For a source with times of its own: `times(params)`, the ISO 8601 times it holds.
     times: Option<Py<PyAny>>,
+    /// Pixels of neighborhood `compute` reads on each side.
+    halo: usize,
+    /// Whether `compute` runs once over the whole grid.
+    whole: bool,
+    /// For a user's function: its title, help, file and hash.
+    about: Option<About>,
 }
 
 impl PyOperator {
@@ -135,6 +141,7 @@ impl PyOperator {
         params: &Params,
         window: Window,
         at: Option<i64>,
+        spec: Option<&Spec>,
     ) -> Result<Vec<f64>, PluginError> {
         Python::attach(|py| {
             let op = &self.manifest.op;
@@ -155,6 +162,11 @@ impl PyOperator {
             }
             if let Some(t) = at {
                 win.set_item("time", time::format_time(t)).map_err(failed)?;
+            }
+            if let Some(spec) = spec {
+                let grid = serde_json::to_value(spec).unwrap_or(Value::Null);
+                win.set_item("spec", from_json(py, &grid).map_err(failed)?)
+                    .map_err(failed)?;
             }
             let Some(compute) = &self.compute else {
                 return Err(PluginError::new(
@@ -228,7 +240,7 @@ impl Operator for PyOperator {
         window: Window,
         at: i64,
     ) -> Result<Vec<f64>, PluginError> {
-        self.call_compute(&[], params, window, Some(at))
+        self.call_compute(&[], params, window, Some(at), None)
     }
 
     fn infer(&self, inputs: &[&Spec], params: &Params) -> Result<Spec, graph::Error> {
@@ -277,7 +289,29 @@ impl Operator for PyOperator {
         params: &Params,
         window: Window,
     ) -> Result<Vec<f64>, PluginError> {
-        self.call_compute(inputs, params, window, None)
+        self.call_compute(inputs, params, window, None, None)
+    }
+
+    fn compute_on(
+        &self,
+        inputs: &[&[f64]],
+        params: &Params,
+        window: Window,
+        spec: &Spec,
+    ) -> Result<Vec<f64>, PluginError> {
+        self.call_compute(inputs, params, window, None, Some(spec))
+    }
+
+    fn halo(&self, _params: &Params) -> usize {
+        self.halo
+    }
+
+    fn whole(&self) -> bool {
+        self.whole
+    }
+
+    fn about(&self) -> Option<&About> {
+        self.about.as_ref()
     }
 
     fn compute_series(
@@ -450,9 +484,15 @@ impl Plugins {
     /// `times(params)`, returning the ISO 8601 times it holds (a cheap listing); `compute` is
     /// then called once per time over the whole grid, with `window["time"]` set. With a
     /// `version`, each time is cached on its own, so a run reads only the times it has not seen.
+    ///
+    /// `compute` also finds the output's spec in `window["spec"]` (`crs`, `bbox`, `resolution`),
+    /// to georeference the window. `halo` is the pixels of neighborhood it reads on each side;
+    /// `whole=True` calls it once over the whole grid. `about` (`title`, `help`, `file`,
+    /// `sha256`, `code`) marks a user's function (`agrotwin.functions`): `describe` lists it
+    /// under Functions, and it may not take the namespace of a built-in op or another plugin.
     #[pyo3(signature = (
         op, infer, compute=None, inputs=(1, 1), params=Vec::new(), requires=Vec::new(),
-        compute_series=None, version=None, times=None,
+        compute_series=None, version=None, times=None, halo=0, whole=false, about=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn register(
@@ -466,6 +506,9 @@ impl Plugins {
         compute_series: Option<Py<PyAny>>,
         version: Option<String>,
         times: Option<Py<PyAny>>,
+        halo: usize,
+        whole: bool,
+        about: Option<HashMap<String, String>>,
     ) -> PyResult<()> {
         let manifest = Manifest {
             op,
@@ -473,6 +516,13 @@ impl Plugins {
             params,
             requires,
         };
+        let about = about.map(|mut a| About {
+            title: a.remove("title").unwrap_or_default(),
+            help: a.remove("help").unwrap_or_default(),
+            file: a.remove("file").unwrap_or_default(),
+            sha256: a.remove("sha256").unwrap_or_default(),
+            code: a.remove("code").unwrap_or_default(),
+        });
         let operator = PyOperator {
             manifest,
             infer,
@@ -480,6 +530,9 @@ impl Plugins {
             compute_series,
             version,
             times,
+            halo,
+            whole,
+            about,
         };
         self.registry
             .register(Arc::new(operator))

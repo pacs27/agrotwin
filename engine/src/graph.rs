@@ -269,11 +269,18 @@ impl Session {
                     .chain(self.plugins.ids())
                     .chain(self.plugins.flow_ids())
                     .collect();
+                let mut fix = format!("use one of: {}", known.join(", "));
+                if !node.op.starts_with("core/") {
+                    fix = format!(
+                        "if `{}` is someone's function, it is code that runs with your rights: install its .py in ~/.agrotwin/functions only if you trust who wrote it; otherwise {fix}",
+                        node.op
+                    );
+                }
                 return Err(error(
                     Code::UnknownOp,
                     "/op",
                     format!("unknown op `{}`", node.op),
-                    format!("use one of: {}", known.join(", ")),
+                    fix,
                 ));
             }
         };

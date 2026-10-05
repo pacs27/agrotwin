@@ -196,6 +196,7 @@ def test_a_message_that_is_not_a_reading_is_refused_with_a_fix(twin, tmp_path):
 def test_readings_from_an_mqtt_broker_are_kept(twin, tmp_path, monkeypatch):
     monkeypatch.setenv("AGROTWIN_MQTT_USERNAME", "farm")
     monkeypatch.setenv("AGROTWIN_MQTT_PASSWORD", "pw")
+    monkeypatch.setenv("AGROTWIN_MQTT_HOST", "127.0.0.1")
     broker = Broker([("farm/rain", b"2.5"), ("farm/rain", b"wet")])
     broker.start()
     r = Runner(

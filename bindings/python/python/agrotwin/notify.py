@@ -14,8 +14,12 @@ Credentials come from the environment where the twin runs, never from the twin f
     AGROTWIN_SMTP_USERNAME, AGROTWIN_SMTP_PASSWORD
     AGROTWIN_SMTP_FROM          the sender (default: the user name)
     AGROTWIN_MQTT_USERNAME, AGROTWIN_MQTT_PASSWORD
+    AGROTWIN_MQTT_HOST          the one broker the MQTT user and password are sent to
     AGROTWIN_TELEGRAM_TOKEN     the bot's token
-    ${NAME} in a URL            filled in from the variable NAME (a hook whose URL is a secret)
+    AGROTWIN_HOOK_<NAME>        a hook's whole URL with its secret, for `to: ${AGROTWIN_HOOK_<NAME>}`
+
+A twin is shared, so it names no other variable and never puts one inside a URL it chooses (the
+engine refuses both; `send` refuses them again).
 """
 
 from __future__ import annotations
@@ -52,12 +56,18 @@ def send(message: dict, env: Mapping[str, str] | None = None) -> None:
     to = message["to"]
     scheme = to.split(":", 1)[0]
     try:
-        if scheme == "mailto":
+        if to.startswith("${"):
+            _post(_hook(to, env), message["body"])
+        elif "${" in to:
+            raise NotSent(
+                f"`{to}` puts a variable inside a URL", "check the twin with `agrotwin fmt`"
+            )
+        elif scheme == "mailto":
             _email(message, env)
         elif scheme in ("mqtt", "mqtts"):
             _mqtt(message, env)
         elif scheme in ("http", "https"):
-            _post(_fill(to, env), message["body"])
+            _post(to, message["body"])
         elif scheme == "telegram":
             _telegram(message, env)
         else:
@@ -68,19 +78,23 @@ def send(message: dict, env: Mapping[str, str] | None = None) -> None:
         raise NotSent(f"{to}: {e}", "it is tried again at the next tick") from e
 
 
-def _fill(url: str, env: Mapping[str, str]) -> str:
-    """`url` with each `${NAME}` replaced by the variable NAME."""
+HOOK = re.compile(r"\$\{(AGROTWIN_HOOK(?:_[A-Z0-9_]+)?)\}")
 
-    def value(m: re.Match) -> str:
-        name = m.group(1)
-        if not env.get(name):
-            raise NotSent(
-                f"`{url}` names `${{{name}}}`, which is not set",
-                f"set {name} where the twin runs",
-            )
-        return env[name]
 
-    return re.sub(r"\$\{([A-Z_][A-Z0-9_]*)\}", value, url)
+def _hook(to: str, env: Mapping[str, str]) -> str:
+    """The URL a destination `${AGROTWIN_HOOK_<NAME>}` names, from the environment."""
+    m = HOOK.fullmatch(to)
+    if not m:
+        raise NotSent(
+            f"`{to}` names a variable a twin may not read",
+            "name only `${AGROTWIN_HOOK}` or `${AGROTWIN_HOOK_<NAME>}`",
+        )
+    url = (env.get(m[1]) or "").strip()
+    if not url:
+        raise NotSent(f"`{to}` is not set", f"set {m[1]} to the hook's URL where the twin runs")
+    if urlsplit(url).scheme not in ("http", "https"):
+        raise NotSent(f"{m[1]} holds no http(s) URL", f"set {m[1]} to `https://...`")
+    return url
 
 
 def _email(message: dict, env: Mapping[str, str]) -> None:
@@ -122,8 +136,7 @@ def _mqtt(message: dict, env: Mapping[str, str]) -> None:
         broker,
         url.path.removeprefix("/"),
         payload,
-        username=env.get("AGROTWIN_MQTT_USERNAME"),
-        password=env.get("AGROTWIN_MQTT_PASSWORD"),
+        *mqtt.credentials(url.hostname or "", url.port or 1883, env),
         timeout=TIMEOUT,
     )
 

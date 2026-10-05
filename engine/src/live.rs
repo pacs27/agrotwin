@@ -136,7 +136,7 @@ pub fn broker(text: &str) -> Result<String, String> {
     let rest = rest.trim_end_matches('/');
     if rest.contains('@') {
         return Err(format!(
-            "`{text}` has credentials in it; the twin never holds them: set AGROTWIN_MQTT_USERNAME and AGROTWIN_MQTT_PASSWORD where it runs, and write the broker as `mqtt://<host>`"
+            "`{text}` has credentials in it; the twin never holds them: set AGROTWIN_MQTT_USERNAME, AGROTWIN_MQTT_PASSWORD and AGROTWIN_MQTT_HOST (the one broker they are sent to) where it runs, and write the broker as `mqtt://<host>`"
         ));
     }
     let (host, port) = match rest.rsplit_once(':') {
@@ -932,7 +932,7 @@ pub(crate) fn describe() -> Value {
         "ops": OPS,
         "stats": STAT_HELP,
         "keep": KEEP,
-        "credentials": ["AGROTWIN_MQTT_USERNAME", "AGROTWIN_MQTT_PASSWORD"],
+        "credentials": ["AGROTWIN_MQTT_USERNAME", "AGROTWIN_MQTT_PASSWORD", "AGROTWIN_MQTT_HOST"],
         "file": "data/<id>.jsonl",
     })
 }

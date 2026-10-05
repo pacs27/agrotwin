@@ -456,6 +456,32 @@ def _inputs(body) -> dict:
     return {k: (v[0], v[1], _none_to_nan(v[2]), *v[3:]) for k, v in inputs.items()}
 
 
+LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+
+
+def refused_origin(headers, bound: str, method: str = "GET") -> str | None:
+    """Why a request must be refused because of where it comes from, or `None`.
+
+    A twin's server is reached by this computer's browser, where any web page can make requests
+    to 127.0.0.1. So `Host` must name this server (loopback, or the address it was started on):
+    a page whose own name resolves to 127.0.0.1 (DNS rebinding) is refused. And a request a
+    browser sends for another site (`Origin` of another host, `Sec-Fetch-Site: cross-site`) is
+    refused, so no page can drive the server or read its answers. Opening a page of the server
+    from a link (a top-level `GET` navigation) is allowed: the other site cannot read it."""
+    host = headers.get("Host") or ""
+    name = urlsplit(f"http://{host}").hostname or ""
+    allowed = LOOPBACK | ({bound} if bound not in ("", "0.0.0.0", "::") else set())
+    if name not in allowed:
+        return f"`Host: {host}` is not this server"
+    origin = headers.get("Origin")
+    if origin is not None and origin != "null" and urlsplit(origin).netloc != host:
+        return f"a request from `{origin}`, another site"
+    navigation = method == "GET" and headers.get("Sec-Fetch-Mode") == "navigate"
+    if not navigation and (origin == "null" or headers.get("Sec-Fetch-Site") == "cross-site"):
+        return "a request from another site"
+    return None
+
+
 def _error(code: str, where, detail: str, fix) -> dict:
     return {"error": {"code": code, "where": where, "detail": detail, "fix": fix}}
 
@@ -478,6 +504,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _handle(self, method: str):
         path = unquote(urlsplit(self.path).path)
+        why = refused_origin(self.headers, self.server.server_address[0], method)
+        if why:
+            fix = "open the editor at http://127.0.0.1:<port>/ itself; other sites may not use it"
+            return self._json(HTTPStatus.FORBIDDEN, _error("Forbidden", None, why, [fix]))
         try:
             route = _ROUTES.get((method, path))
             if route is not None:

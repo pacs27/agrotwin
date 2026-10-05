@@ -148,6 +148,8 @@ pub struct Options {
     /// The time a relative period (`start: now-P30D`) counts from, in seconds since the epoch;
     /// the clock when `None`. A tick runs at its own time.
     pub now: Option<i64>,
+    /// Where triggers may write files and which devices they may drive ([`crate::reach`]).
+    pub reach: crate::reach::Reach,
 }
 
 /// How many results of one node a run computed, and how many it read from the cache instead.
@@ -202,6 +204,7 @@ impl Default for Options {
             cache: None,
             report: None,
             now: None,
+            reach: crate::reach::Reach::Anywhere,
         }
     }
 }
@@ -309,6 +312,7 @@ struct Run<'a> {
     fallback: Shape,
     force_halo: Option<usize>,
     plugins: &'a Registry,
+    specs: &'a HashMap<String, Spec>,
 }
 
 /// Runs `graph` and returns the rasters of the nodes in `want` (every node nothing else reads
@@ -619,6 +623,7 @@ pub fn execute(
         fallback,
         force_halo: options.force_halo,
         plugins: &options.plugins,
+        specs: &specs,
     };
 
     let tile = options.tile.max(1);
@@ -1978,59 +1983,7 @@ impl Run<'_> {
                     }
                 }
             }
-            other if self.plugins.get(other).is_some() => {
-                let op = self.plugins.get(other).expect("checked");
-                // A plugin that looks at neighbors (a detector reading a tile with context) is
-                // given the region grown by its halo, and only the region itself is kept.
-                let reach = match (self.force_halo, op.halo(&node.params)) {
-                    (_, 0) => 0,
-                    (Some(forced), _) => forced,
-                    (None, h) => h,
-                };
-                let (width, height) = self.shape(i);
-                let wide = region.grow(reach, width, height);
-                let (ww, wh) = (wide.width(), wide.height());
-                let cols = self.inputs_of(node, wide, cache)?;
-                let slices: Vec<&[f64]> = cols.iter().map(|c| c.as_slice()).collect();
-                let out = op
-                    .compute(
-                        &slices,
-                        &node.params,
-                        Window {
-                            x: wide.x0,
-                            y: wide.y0,
-                            width: ww,
-                            height: wh,
-                        },
-                    )
-                    .map_err(|e| {
-                        error(
-                            Code::PluginFailed,
-                            format!("`{}` (node `{}`) failed: {}", other, node.id, e.detail),
-                            e.fix,
-                        )
-                    })?;
-                if out.len() != ww * wh {
-                    return Err(error(
-                        Code::PluginFailed,
-                        format!(
-                            "`{other}` returned {} values for a {ww}x{wh} region",
-                            out.len()
-                        ),
-                        "return exactly width*height values, row by row",
-                    ));
-                }
-                if wide == region {
-                    out
-                } else {
-                    let mut kept = Vec::with_capacity(w * h);
-                    for y in region.y0..region.y1 {
-                        let row = (y - wide.y0) * ww + (region.x0 - wide.x0);
-                        kept.extend_from_slice(&out[row..row + w]);
-                    }
-                    kept
-                }
-            }
+            other if self.plugins.get(other).is_some() => self.plugin_values(i, region, cache)?,
             other => return Err(error(
                 Code::Invalid,
                 format!("the executor does not run `{other}`"),
@@ -2070,10 +2023,70 @@ impl Run<'_> {
     }
 
     /// Whether node `i` needs every value of its inputs at once (kind `global` in its spec).
+    /// The values of plugin node `i` over `region`.
+    fn plugin_values(&self, i: usize, region: Region, cache: &mut Memo) -> Result<Vec<f64>, Error> {
+        let node = &self.graph.nodes[i];
+        let other = node.op.as_str();
+        let op = self.plugins.get(other).expect("a plugin node");
+        let (w, h) = (region.width(), region.height());
+        // A plugin that looks at neighbors (a detector reading a tile with context) is
+        // given the region grown by its halo, and only the region itself is kept.
+        let reach = match (self.force_halo, op.halo(&node.params)) {
+            (_, 0) => 0,
+            (Some(forced), _) => forced,
+            (None, h) => h,
+        };
+        let (width, height) = self.shape(i);
+        let wide = region.grow(reach, width, height);
+        let (ww, wh) = (wide.width(), wide.height());
+        let cols = self.inputs_of(node, wide, cache)?;
+        let slices: Vec<&[f64]> = cols.iter().map(|c| c.as_slice()).collect();
+        let out = op
+            .compute_on(
+                &slices,
+                &node.params,
+                Window {
+                    x: wide.x0,
+                    y: wide.y0,
+                    width: ww,
+                    height: wh,
+                },
+                &self.specs[&node.id],
+            )
+            .map_err(|e| {
+                error(
+                    Code::PluginFailed,
+                    format!("`{}` (node `{}`) failed: {}", other, node.id, e.detail),
+                    e.fix,
+                )
+            })?;
+        if out.len() != ww * wh {
+            return Err(error(
+                Code::PluginFailed,
+                format!(
+                    "`{other}` returned {} values for a {ww}x{wh} region",
+                    out.len()
+                ),
+                "return exactly width*height values, row by row",
+            ));
+        }
+        Ok(if wide == region {
+            out
+        } else {
+            let mut kept = Vec::with_capacity(w * h);
+            for y in region.y0..region.y1 {
+                let row = (y - wide.y0) * ww + (region.x0 - wide.x0);
+                kept.extend_from_slice(&out[row..row + w]);
+            }
+            kept
+        })
+    }
+
     fn is_global(&self, i: usize) -> bool {
         let node = &self.graph.nodes[i];
         match node.op.as_str() {
             "core/clean@1" | "core/management_zones@1" => true,
+            op if self.plugins.get(op).is_some_and(|o| o.whole()) => true,
             "core/on@1" | "core/on@2" => self
                 .ons
                 .get(&i)
@@ -2103,6 +2116,11 @@ impl Run<'_> {
             )
         };
         let values = match node.op.as_str() {
+            op if self.plugins.get(op).is_some_and(|o| o.whole()) => {
+                let (w, h) = self.shape(i);
+                let region = all((w, h));
+                self.plugin_values(i, region, &mut memo)?
+            }
             "core/clean@1" => {
                 let (points, how) = &self.cleans[&i];
                 let input = self.inputs_of(node, all(self.shape(i)), &mut memo)?;

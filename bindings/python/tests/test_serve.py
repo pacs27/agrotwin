@@ -39,10 +39,10 @@ def server(tmp_path):
     s.server_close()
 
 
-def call(server, path, body=None, method=None):
+def call(server, path, body=None, method=None, headers=None):
     """`(status, answer)`: the JSON answer, or the bytes of anything else."""
     data = None if body is None else json.dumps(body).encode()
-    req = urllib.request.Request(server.url + path, data=data, method=method)
+    req = urllib.request.Request(server.url + path, data=data, method=method, headers=headers or {})
     try:
         with urllib.request.urlopen(req) as r:
             status, kind, raw = r.status, r.headers["Content-Type"], r.read()
@@ -380,3 +380,28 @@ def test_a_flow_is_registered_from_python():
     with pytest.raises(agrotwin.AgrotwinError) as e:
         plugins.add_flow(SCALED)
     assert e.value.where == "/flow/op" and e.value.fix
+
+
+def test_only_this_computer_s_pages_may_use_the_server(server):
+    """Any web page can send requests to 127.0.0.1: those of other sites are refused."""
+    port = server.server_address[1]
+    for headers in (
+        {"Host": f"evil.example:{port}"},  # DNS rebinding: a name that resolves to 127.0.0.1
+        {"Origin": "https://evil.example"},
+        {"Origin": "null"},
+        {"Sec-Fetch-Site": "cross-site"},
+    ):
+        status, answer = call(server, "/api/add", {"graph": graph()}, headers=headers)
+        assert status == 403, headers
+        assert answer["error"]["code"] == "Forbidden"
+        status, _ = call(server, "/api/twin", {"text": "x"}, method="PUT", headers=headers)
+        assert status == 403, headers
+    # The editor's own page, and tools without a browser, are served.
+    same = {"Origin": f"http://127.0.0.1:{port}", "Sec-Fetch-Site": "same-origin"}
+    assert call(server, "/api/describe", headers=same)[0] == 200
+    assert call(server, "/api/describe", headers={"Host": f"localhost:{port}"})[0] == 200
+    assert call(server, "/api/describe")[0] == 200
+    # Opening the editor from a link on another site is a navigation the site cannot read.
+    nav = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"}
+    assert call(server, "/", headers=nav)[0] == 200
+    assert call(server, "/api/add", {"graph": graph()}, headers=nav)[0] == 403

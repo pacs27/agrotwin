@@ -696,3 +696,9 @@ code {
   border-radius: 3px;
   flex: none;
 }
+
+.function-code {
+  max-height: 320px;
+  overflow: auto;
+  font-size: 11px;
+}

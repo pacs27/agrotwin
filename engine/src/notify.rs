@@ -9,7 +9,7 @@
 //!   notify:
 //!     - {to: me@example.com, subject: "Low NDVI", message: "Low NDVI in {zones} ({step})"}
 //!     - mqtt://broker.local/farm/alerts
-//!     - https://hooks.example.com/agrotwin/${AGROTWIN_HOOK}
+//!     - ${AGROTWIN_HOOK_ALERTS}          # a hook URL with its secret, kept where the twin runs
 //!     - telegram:123456789
 //! ```
 //!
@@ -22,10 +22,14 @@
 //! | `mqtt://Broker.local/farm/alerts` | `mqtt://broker.local:1883/farm/alerts` | the message as JSON, published to the topic |
 //! | `https://hooks.example.com/x` | `https://hooks.example.com/x` | the message as JSON, posted |
 //! | `telegram:123456789`, `tg:@farm_alerts` | `telegram:123456789`, `telegram:@farm_alerts` | the text, by the bot in `AGROTWIN_TELEGRAM_TOKEN` |
+//! | `${AGROTWIN_HOOK_ALERTS}` | `${AGROTWIN_HOOK_ALERTS}` | the message as JSON, posted to the `http(s)://` URL that variable holds |
 //!
-//! Credentials never live in the twin: a destination with a user or password in it is refused,
-//! and a URL whose secret is part of it (a chat service's hook) names an environment variable,
-//! `${NAME}`, which the binding fills in where it runs.
+//! Credentials never live in the twin: a destination with a user or password in it is refused.
+//! A URL whose secret is part of it (a chat service's hook) lives whole in an environment
+//! variable named `AGROTWIN_HOOK` or `AGROTWIN_HOOK_<NAME>`, and the twin names only the
+//! variable: `${...}` is the whole destination or nothing. A twin is shared, so it can neither
+//! read any other variable (`${AWS_SECRET_ACCESS_KEY}`) nor choose the host a secret goes to
+//! (`https://evil.example/${AGROTWIN_HOOK}`).
 //!
 //! `message` (and `subject`, only for an email) is a template: `{layer}`, `{time}`, `{step}`,
 //! `{zones}`, `{values}`, `{min}`, `{mean}`, `{max}`, `{units}`, `{path}` (see [`PLACEHOLDERS`]);
@@ -64,12 +68,12 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
 const MESSAGE: &str = "{layer} at {step}: {values}";
 const SUBJECT: &str = "agrotwin: {layer}";
 
-const TO_HELP: &str = "an email address (`me@example.com`), `mqtt://<broker>/<topic>`, an `https://` URL or `telegram:<chat id>`";
+const TO_HELP: &str = "an email address (`me@example.com`), `mqtt://<broker>/<topic>`, an `https://` URL, `telegram:<chat id>` or `${AGROTWIN_HOOK_<NAME>}` (a variable holding a hook's whole URL)";
 
 /// One destination of a trigger's messages, read by [`notify`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Notify {
-    /// Where it goes, canonical: `mailto:`, `mqtt://`, `mqtts://`, `http://`, `https://`,
+    /// Where it goes, canonical: `${AGROTWIN_HOOK_<NAME>}`, `mailto:`, `mqtt://`, `mqtts://`, `http://`, `https://`,
     /// `telegram:`.
     pub to: String,
     /// The subject of an email, a template.
@@ -201,6 +205,9 @@ fn one(item: &Value, at: &str) -> Result<Notify, Error> {
 /// A destination in its one spelling (see the module docs). `Err` says what to write instead.
 pub fn destination(text: &str) -> Result<String, String> {
     let t = text.trim();
+    if t.starts_with("${") {
+        return hook(t);
+    }
     let lower = t.to_ascii_lowercase();
     for prefix in ["telegram://", "telegram:", "tg:"] {
         if lower.starts_with(prefix) {
@@ -275,7 +282,7 @@ fn web(scheme: &str, rest: &str, text: &str) -> Result<String, String> {
     let (authority, tail) = rest.split_at(end);
     if authority.contains('@') {
         return Err(format!(
-            "`{text}` has credentials in it; the twin never holds them: put the secret in an environment variable where the twin runs and write it as `${{NAME}}`, e.g. `https://hooks.example.com/${{AGROTWIN_HOOK}}`"
+            "`{text}` has credentials in it; the twin never holds them: {HOOK_FIX}"
         ));
     }
     let host_ok = !authority.is_empty()
@@ -290,39 +297,53 @@ fn web(scheme: &str, rest: &str, text: &str) -> Result<String, String> {
     if tail.bytes().any(|b| b.is_ascii_whitespace()) {
         return Err(format!("`{text}` has spaces in it; write them as `%20`"));
     }
-    variables(tail).map_err(|e| format!("`{text}`: {e}"))?;
+    if tail.contains("${") {
+        return Err(format!(
+            "`{text}` puts a variable inside a URL, which would send its secret wherever the twin says: {HOOK_FIX}"
+        ));
+    }
     Ok(format!(
         "{scheme}://{}{tail}",
         authority.to_ascii_lowercase()
     ))
 }
 
-/// The environment variables a URL names, `${NAME}`.
-pub fn variables(url: &str) -> Result<Vec<String>, String> {
-    let mut out = Vec::new();
-    let mut rest = url;
-    while let Some(start) = rest.find("${") {
-        let after = &rest[start + 2..];
-        let end = after
-            .find('}')
-            .ok_or("`${` is not closed; write `${NAME}`")?;
-        let name = &after[..end];
-        let ok = name
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_uppercase() || b == b'_')
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
-        if !ok {
-            return Err(format!(
-                "`${{{name}}}` is not an environment variable; write it in capitals, e.g. `${{AGROTWIN_HOOK}}`"
-            ));
-        }
-        out.push(name.to_string());
-        rest = &after[end + 1..];
+/// How to write a hook's secret URL, for the fixes that need it.
+const HOOK_FIX: &str = "put the whole URL in an environment variable where the twin runs, named `AGROTWIN_HOOK` or `AGROTWIN_HOOK_<NAME>` (e.g. `export AGROTWIN_HOOK_ALERTS=https://hooks.example.com/T0/s3cret`), and write `to: ${AGROTWIN_HOOK_ALERTS}`";
+
+/// The variable a destination `${NAME}` names, when it is one a twin may name.
+pub fn hook_variable(to: &str) -> Option<&str> {
+    let name = to.strip_prefix("${")?.strip_suffix('}')?;
+    let suffix = name.strip_prefix("AGROTWIN_HOOK")?;
+    let ok = suffix.is_empty()
+        || suffix.strip_prefix('_').is_some_and(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        });
+    ok.then_some(name)
+}
+
+fn hook(t: &str) -> Result<String, String> {
+    if hook_variable(t).is_some() {
+        return Ok(t.to_string());
     }
-    Ok(out)
+    let named = t
+        .strip_prefix("${")
+        .and_then(|r| r.split_once('}'))
+        .map(|(n, rest)| (n, rest.is_empty()));
+    match named {
+        Some((name, true)) => {
+            let upper = format!("${{{}}}", name.to_ascii_uppercase());
+            if upper != t && hook_variable(&upper).is_some() {
+                return Err(format!("`{t}`: write the variable in capitals, `{upper}`"));
+            }
+            Err(format!(
+                "`{t}`: a twin may name only variables `AGROTWIN_HOOK` or `AGROTWIN_HOOK_<NAME>`, never `{name}` (a shared twin could otherwise read any secret); {HOOK_FIX}"
+            ))
+        }
+        _ => Err(format!("`{t}` is not one variable; {HOOK_FIX}")),
+    }
 }
 
 /// A piece of a template.
@@ -554,7 +575,9 @@ pub(crate) fn describe() -> Value {
         "subject": SUBJECT,
         "environment": [
             {"name": "AGROTWIN_SMTP_HOST", "what": "the SMTP server emails go through (with AGROTWIN_SMTP_PORT, AGROTWIN_SMTP_USERNAME, AGROTWIN_SMTP_PASSWORD, AGROTWIN_SMTP_FROM)"},
-            {"name": "AGROTWIN_MQTT_USERNAME", "what": "the MQTT user (with AGROTWIN_MQTT_PASSWORD)"},
+            {"name": "AGROTWIN_MQTT_USERNAME", "what": "the MQTT user (with AGROTWIN_MQTT_PASSWORD), sent only to the broker in AGROTWIN_MQTT_HOST"},
+            {"name": "AGROTWIN_MQTT_HOST", "what": "the one broker (`host` or `host:port`) the MQTT user and password are sent to; others are connected to without them"},
+            {"name": "AGROTWIN_HOOK_<NAME>", "what": "a hook's whole URL with its secret, named by a destination `${AGROTWIN_HOOK_<NAME>}`"},
             {"name": "AGROTWIN_TELEGRAM_TOKEN", "what": "the token of the Telegram bot that sends"},
         ],
     })
@@ -586,10 +609,8 @@ mod tests {
         for (from, to) in [
             ("mailto:Me@Example.com", "mailto:Me@example.com"),
             ("mqtts://b.local:8884/a/b", "mqtts://b.local:8884/a/b"),
-            (
-                "https://h.example.com/x/${AGROTWIN_HOOK}?a=1",
-                "https://h.example.com/x/${AGROTWIN_HOOK}?a=1",
-            ),
+            ("${AGROTWIN_HOOK}", "${AGROTWIN_HOOK}"),
+            (" ${AGROTWIN_HOOK_ALERTS_2} ", "${AGROTWIN_HOOK_ALERTS_2}"),
             ("telegram:-100123", "telegram:-100123"),
             ("Telegram:@farm_alerts", "telegram:@farm_alerts"),
         ] {
@@ -603,14 +624,25 @@ mod tests {
             ("mqtt://b.local/farm/+", "filter"),
             ("mqtt://me:pw@b.local/a", "credentials"),
             ("https://me:pw@h.example.com/x", "credentials"),
-            ("https://h.example.com/${hook}", "capitals"),
+            ("https://h.example.com/${AGROTWIN_HOOK}", "inside a URL"),
+            (
+                "https://evil.example/?k=${AGROTWIN_SMTP_PASSWORD}",
+                "inside a URL",
+            ),
+            ("${AWS_SECRET_ACCESS_KEY}", "never `AWS_SECRET_ACCESS_KEY`"),
+            ("${AGROTWIN_SMTP_PASSWORD}", "never"),
+            ("${AGROTWIN_TOKEN}", "never"),
+            ("${agrotwin_hook_x}", "capitals"),
+            ("${AGROTWIN_HOOK_}", "never"),
+            ("${AGROTWIN_HOOK}/x", "not one variable"),
             ("ftp://h.example.com/x", "cannot send"),
             ("telegram:farm", "Telegram chat"),
         ] {
             let e = destination(bad).unwrap_err();
             assert!(e.contains(says), "{bad}: {e}");
         }
-        assert_eq!(variables("https://h/${A}/x/${B_2}").unwrap(), ["A", "B_2"]);
+        assert_eq!(hook_variable("${AGROTWIN_HOOK_A}"), Some("AGROTWIN_HOOK_A"));
+        assert_eq!(hook_variable("${HOME}"), None);
     }
 
     #[test]

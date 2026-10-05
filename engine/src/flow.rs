@@ -181,6 +181,8 @@ impl Flow {
             flow: None,
             triggers: vec![],
             endpoints: vec![],
+            debug: vec![],
+            inject: vec![],
             scenarios: BTreeMap::new(),
             ..graph.clone()
         })?);
@@ -353,6 +355,7 @@ pub fn describe(flow: &Flow) -> describe::Op {
         qgis: None,
         replaced_by: None,
         help: flow.help.clone(),
+        function: None,
         summary: flow.summary.clone(),
         kinds: vec![flow.kind],
         inputs: describe::Inputs {

@@ -910,10 +910,17 @@ pub fn tick(
     let mut fired = Vec::new();
     for (i, t) in triggers.iter().enumerate().filter(|(i, _)| due[*i]) {
         let spec = &specs[&t.layer];
-        let path = t.path(now);
-        if t.writes() {
-            write(t, spec, &results, path.as_deref(), None)?;
-        }
+        let path = match t.writes() {
+            true => write(
+                t,
+                spec,
+                &results,
+                t.path(now).as_deref(),
+                None,
+                &options.reach,
+            )?,
+            false => None,
+        };
         let path = t
             .writes()
             .then(|| path.map_or_else(|| t.uri.clone(), |p| p.display().to_string()));
@@ -1046,8 +1053,14 @@ pub fn write_now(
     let series = &results[&t.layer];
     let folder = t.format != "modbus" && t.uri.ends_with('/');
     if !folder {
-        let path = t.path(0);
-        write(t, spec, &results, path.as_deref(), None)?;
+        let path = write(
+            t,
+            spec,
+            &results,
+            t.path(0).as_deref(),
+            None,
+            &options.reach,
+        )?;
         return Ok(vec![
             path.map_or_else(|| t.uri.clone(), |p| p.display().to_string())
         ]);
@@ -1072,9 +1085,8 @@ pub fn write_now(
             .collect()
     };
     for (k, name) in names {
-        let path = dir.join(name);
-        write(t, spec, &results, Some(&path), k)?;
-        written.push(path.display().to_string());
+        let path = write(t, spec, &results, Some(&dir.join(name)), k, &options.reach)?;
+        written.push(path.expect("a file format").display().to_string());
     }
     Ok(written)
 }
@@ -1097,8 +1109,27 @@ fn run(
     execute_series(graph, inputs, &want, options.clone())
 }
 
-/// Writes step `step` of `t.layer` (its latest when `None`) to `path`, or to its device.
+/// Writes step `step` of `t.layer` (its latest when `None`) to `path`, or to its device, when
+/// `reach` lets it; returns the file written.
 fn write(
+    t: &Trigger,
+    spec: &Spec,
+    results: &HashMap<String, Series>,
+    path: Option<&std::path::Path>,
+    step: Option<usize>,
+    reach: &crate::reach::Reach,
+) -> Result<Option<PathBuf>, exec::Error> {
+    let Some(path) = path else {
+        let device = crate::modbus::Device::parse(&t.uri).expect("`triggers` checked the uri");
+        reach.device(&device.host, device.port)?;
+        return write_to(t, spec, results, None, step).map(|()| None);
+    };
+    let path = reach.file(path)?;
+    write_to(t, spec, results, Some(&path), step)?;
+    Ok(Some(path))
+}
+
+fn write_to(
     t: &Trigger,
     spec: &Spec,
     results: &HashMap<String, Series>,

@@ -81,6 +81,30 @@ pub trait Operator: Send + Sync {
         window: Window,
     ) -> Result<Vec<f64>, PluginError>;
 
+    /// [`Operator::compute`] given also `spec`, the output's spec (its CRS, bbox and resolution,
+    /// so the op can georeference `window`). Defaults to `compute`.
+    fn compute_on(
+        &self,
+        inputs: &[&[f64]],
+        params: &Params,
+        window: Window,
+        _spec: &Spec,
+    ) -> Result<Vec<f64>, PluginError> {
+        self.compute(inputs, params, window)
+    }
+
+    /// Whether `compute` is called once over the whole grid instead of tile by tile (an op that
+    /// looks at its whole input: a GDAL algorithm, a segmentation). False by default.
+    fn whole(&self) -> bool {
+        false
+    }
+
+    /// For a user's function ([`About`]): what it is and where its code lives, which `describe`
+    /// shows and which keeps it out of the namespaces of built-in ops and other plugins.
+    fn about(&self) -> Option<&About> {
+        None
+    }
+
     /// Pixels of neighborhood on each side that `compute` reads beyond the pixels it returns.
     /// The executor widens the window by this much and keeps only the pixels asked for, so the
     /// result does not depend on where the tiles are cut. Zero for a pointwise op.
@@ -143,6 +167,25 @@ pub trait Operator: Send + Sync {
         ))
     }
 }
+
+/// A function: an op whose code is a file the user installed on this computer (D57). A twin
+/// names it by its op id only; its code never travels with a twin, a flow or the hub.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct About {
+    /// A short name in plain words.
+    pub title: String,
+    /// What it is for, in plain words.
+    pub help: String,
+    /// The file it was read from.
+    pub file: String,
+    /// SHA-256 of the file's text, hex: what identifies the code (its cache fingerprint).
+    pub sha256: String,
+    /// The file's text, for an editor to show (read only).
+    pub code: String,
+}
+
+/// Namespaces a function may never take: the engine's and those of the models it registers.
+const RESERVED: &[&str] = &["core", "agrotwin", "model", "flow", "function"];
 
 /// The plugin ops a session knows besides the built-in ones. A new registry already holds the
 /// connectors built into the engine ([`crate::connectors`]).
@@ -274,6 +317,23 @@ impl Registry {
                 format!("`{id}` has times of its own but reads inputs"),
                 "only a source (`inputs: (0, 0)`) can have `times`; an op over time is `temporal`",
             );
+        }
+        if op.about().is_some() {
+            let ns = id.split('/').next().unwrap_or_default();
+            let taken = RESERVED.contains(&ns)
+                || self
+                    .ops
+                    .iter()
+                    .filter(|(_, o)| o.about().is_none())
+                    .map(|(k, _)| k)
+                    .chain(self.flows.keys())
+                    .any(|k| k.split('/').next() == Some(ns));
+            if taken {
+                return reject(
+                    format!("the function `{id}` takes the namespace `{ns}/`, which is the engine's or another plugin's"),
+                    "name your functions in a namespace of your own, e.g. `mine/vigor@1`",
+                );
+            }
         }
         if self.ops.contains_key(&id) || self.flows.contains_key(&id) {
             return reject(

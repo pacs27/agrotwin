@@ -43,6 +43,7 @@ pub mod points;
 #[cfg(feature = "gdal")]
 pub mod raster_io;
 pub mod rasterops;
+pub mod reach;
 mod reproject;
 pub mod sar;
 pub mod scenario;
