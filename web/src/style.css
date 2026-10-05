@@ -702,3 +702,65 @@ code {
   overflow: auto;
   font-size: 11px;
 }
+
+/* Side nodes, as in Node-RED: inputs (inject, schedule) blue, debug green, outputs (file,
+   notify, Modbus) tan; a node not saved yet is dashed. */
+.node.side .box {
+  stroke-width: 1.5;
+}
+.node.side.inject .box,
+.node.side.schedule .box {
+  fill: color-mix(in srgb, #4c8fd6 14%, var(--node-bg));
+  stroke: #4c8fd6;
+}
+.node.side.debug .box {
+  fill: color-mix(in srgb, #5a9e4b 14%, var(--node-bg));
+  stroke: #5a9e4b;
+}
+.node.side.output .box {
+  fill: color-mix(in srgb, #b5813a 14%, var(--node-bg));
+  stroke: #b5813a;
+}
+.node.side.loose .box {
+  stroke-dasharray: 5 4;
+}
+.node.side.selected .box {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.node.side .id {
+  font-weight: 700;
+}
+.node.side .op-title {
+  font: 11px var(--mantine-font-family-monospace);
+}
+.node .inject-btn {
+  cursor: pointer;
+}
+.node .inject-btn rect {
+  fill: #4c8fd6;
+}
+.node .inject-btn text {
+  fill: #fff;
+  font-size: 11px;
+}
+.node .inject-btn:hover rect {
+  fill: #3a76b8;
+}
+.edge.side path:not(.hit) {
+  stroke-dasharray: none;
+}
+.debug-line {
+  background: var(--node-bg);
+}
+
+/* The right sidebar: Info and Debug tabs, each scrolling on its own. */
+.sidebar-tabs {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.sidebar-panel {
+  flex: 1;
+  min-height: 0;
+}

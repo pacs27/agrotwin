@@ -45,6 +45,8 @@ import { CommitArea, CommitInput } from "./fields";
 import { CardPanel, HttpIn, HttpOut, isLive, MAPPED } from "./Http";
 import { EngineAlert, Prose } from "./Prose";
 import { TwinPanel } from "./TwinPanel";
+import { isSide } from "../sides";
+import { SidePanel } from "./Sides";
 
 function clip(text: string): string {
   return text.length > 40 ? `${text.slice(0, 39)}…` : text;
@@ -647,6 +649,7 @@ function FlowSteps({ n, steps, state }: { n: IrNode; steps: NonNullable<OpDoc["s
 }
 
 export function Inspector({ state }: { state: State }) {
+  if (isSide(state.selected)) return <SidePanel key={state.selected} id={state.selected!} state={state} />;
   if (isCard(state.selected)) return <CardPanel key={state.selected} id={state.selected} state={state} />;
   const n = state.selected ? node(state.graph, state.selected) : undefined;
   return n ? <NodePanel key={n.id} n={n} state={state} /> : <TwinPanel state={state} />;

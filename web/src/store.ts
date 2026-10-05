@@ -6,6 +6,7 @@ import { useSyncExternalStore } from "react";
 import {
   api,
   ApiError,
+  type DebugLine,
   type Describe,
   type EngineError,
   type OpDoc,
@@ -51,6 +52,7 @@ import { addAfter, givesShapeOut, nextOps, starting } from "./next";
 import { decode, paintAll, rangeText, scaleOf, type Raster } from "./raster";
 import { defaultPalette, spanOf, stopsOf } from "./colors";
 import { readGeoJson } from "./shapes";
+import { isSide, isLiveOp, removeSide, respell, sideNodes, unwireSide, wireSide, putOutput, type LooseSide } from "./sides";
 
 export type StatusKind = "" | "ok" | "bad" | "busy";
 
@@ -74,6 +76,10 @@ export const state = {
   selected: undefined as string | undefined,
   /** HTTP cards dropped from the palette and not wired yet (not saved). */
   loose: [] as Loose[],
+  /** Side nodes (debug, inject, outputs, schedules) dropped and not saved yet. */
+  sideLoose: [] as LooseSide[],
+  /** What the debug entries showed the last time they were asked (after a run, an inject, a tick), newest first. */
+  debugLog: [] as (DebugLine & { at: string; id: string })[],
   edge: undefined as string | undefined,
   error: undefined as EngineError | undefined,
   failed: undefined as string | undefined,
@@ -186,6 +192,8 @@ export const editor = new Editor(
     refuse: (reason) => status(reason, "bad"),
     run: (id) => void run(id),
     wire: (from, to) => wire(from, to),
+    side: (from, to, port) => wireSideAt(from, to, port),
+    inject: (id) => void sendInject(id),
   },
   remember,
 );
@@ -318,9 +326,11 @@ export function change(graph: Graph, select?: string | null, record = true): voi
   state.dirty = true;
   if (state.scenario && !graph.scenarios?.[state.scenario]) state.scenario = undefined;
   if (select !== undefined) state.selected = select ?? undefined;
-  const gone = isCard(state.selected)
-    ? !httpCards(graph, state.loose).some((c) => c.id === state.selected)
-    : !graph.nodes.some((n) => n.id === state.selected);
+  const gone = isSide(state.selected)
+    ? !sideNodes(graph, state.sideLoose).some((s) => s.id === state.selected)
+    : isCard(state.selected)
+      ? !httpCards(graph, state.loose).some((c) => c.id === state.selected)
+      : !graph.nodes.some((n) => n.id === state.selected);
   if (state.selected && gone) state.selected = undefined;
   state.edge = undefined;
   editor.place(graph);
@@ -393,6 +403,7 @@ export async function run(id: string): Promise<void> {
     state.busy = false;
     emit();
     await computeSteps(upstream(state.graph, id));
+    await refreshDebug();
   } catch (e) {
     refused(e, id);
   } finally {
@@ -438,6 +449,7 @@ export async function runAll(): Promise<void> {
     if (r?.raster && !ends.includes(show)) await showOnMap(show, r.raster);
     const secs = ((performance.now() - started) / 1000).toFixed(1);
     status(`Computed in ${secs} s. Each step shows its result; click one to see it on the map.`, "ok");
+    await refreshDebug();
   } catch (e) {
     refused(e);
   } finally {
@@ -482,6 +494,7 @@ export async function tick(): Promise<void> {
       .flatMap((f) => [f.path, ...(f.messages ?? []).map((m) => m.to)].filter(Boolean).map((to) => `${f.layer} → ${to}`))
       .join(", ");
     status(t.fired.length ? `Tick: ${what}` : "Tick: nothing was due.", "ok");
+    await refreshDebug();
   } catch (e) {
     refused(e);
   } finally {
@@ -552,6 +565,7 @@ export async function loadField(id: string, param: string, file: File): Promise<
 export async function add(op: string, client?: Point): Promise<void> {
   const place = client ? editor.dropAt(client) : undefined;
   if (op === HTTP_IN || op === HTTP_OUT) return addCard(op === HTTP_IN ? "in" : "out", place);
+  if (op in SIDES) return addSide(op as SideOp, place);
   const doc = state.ops.get(op);
   if (op === "core/shape@1") {
     let [graph, id] = addNode(state.graph, op, {});
@@ -617,6 +631,11 @@ export async function importRaster(file: File, client?: Point): Promise<void> {
 }
 
 export function remove(id: string): void {
+  if (isSide(id)) {
+    const done = removeSide(state.graph, state.sideLoose, id);
+    setSideLoose(done.loose);
+    return change(done.graph, null);
+  }
   if (!isCard(id)) return change(removeNode(state.graph, id), null);
   const i = cardEndpoint(id);
   if (i === undefined) {
@@ -627,6 +646,132 @@ export function remove(id: string): void {
   const [graph, [inCard, outCard]] = unpairAt(i);
   setLoose([...state.loose, id.startsWith("http:in:") ? outCard : inCard]);
   change(graph, null);
+}
+
+// --- side nodes: debug, inject, outputs, schedules -------------------------------------------
+
+/** What the palette's side nodes carry while dragged (not ops of the engine). */
+export const SIDES = {
+  "side:inject": { kind: "inject", title: "Inject", what: "A test message for a live input; ▶ sends it." },
+  "side:schedule": { kind: "schedule", title: "Schedule", what: "When the outputs wired to it fire: daily, monday 07:00, 1h." },
+  "side:debug": { kind: "debug", title: "Debug", what: "Shows what a step holds in the Debug tab and on the console of agrotwin run." },
+  "side:file": { kind: "output", title: "Write file", what: "Writes a layer as GeoJSON, a GeoTIFF or ISOXML when it fires." },
+  "side:notify": { kind: "output", title: "Notify", what: "Sends an email, an MQTT or HTTP message or a Telegram when it fires." },
+  "side:modbus": { kind: "output", title: "Modbus", what: "Writes a value to a register of a device (a PLC, a valve controller) when it fires." },
+} as const;
+export type SideOp = keyof typeof SIDES;
+
+let sideCount = 0;
+
+function setSideLoose(list: LooseSide[]): void {
+  state.sideLoose = list;
+  editor.sideLoose = list;
+}
+
+/** A side node from the palette: wired at once to the selected step when it fits, else loose until wired. */
+function addSide(op: SideOp, place: Point | undefined): void {
+  const kind = SIDES[op].kind;
+  const id = `${kind === "output" ? "out" : kind === "schedule" ? "every" : kind}:new:${++sideCount}`;
+  const l: LooseSide = { id, kind };
+  if (op === "side:schedule") l.every = "daily";
+  if (op === "side:file") l.trigger = { format: "geojson" };
+  if (op === "side:notify") l.trigger = { notify: [{ to: "" }] };
+  if (op === "side:modbus") l.trigger = { format: "modbus" };
+  setSideLoose([...state.sideLoose, l]);
+  const from = state.selected && !isCard(state.selected) && !isSide(state.selected) ? state.selected : undefined;
+  const live = from && isLiveOp(state.graph.nodes.find((n) => n.id === from)?.op);
+  const fits = from && (kind === "debug" || kind === "output" || (kind === "inject" && live));
+  // Dropped, it stays where it was dropped; wired at once, it goes next to its step.
+  if (place || !fits) editor.at.set(id, place ?? editor.centre());
+  if (from && kind === "inject" && live) return wireSideAt(id, from, undefined);
+  if (from && (kind === "debug" || kind === "output")) return wireSideAt(from, id, kind === "output" ? 0 : undefined);
+  select(id);
+  status(
+    kind === "inject"
+      ? "Wire the inject's dot into a live input (HTTP or MQTT readings)."
+      : kind === "schedule"
+        ? "Wire the schedule's dot into the bottom dot of an output."
+        : kind === "debug"
+          ? "Wire a step's dot into the debug."
+          : "Wire the layer to write into the top dot, and what fires it into the bottom one: a condition, a live input or a schedule.",
+  );
+}
+
+/** A wire between a step and a side node, or a schedule and an output. */
+export function wireSideAt(from: string, to: string, port: number | undefined): void {
+  const done = wireSide(state.graph, state.sideLoose, from, to, port);
+  if (typeof done === "string") return status(done, "bad");
+  const before = new Set(sideNodes(state.graph, state.sideLoose).map((s) => s.id));
+  // A loose node saved takes its new id; keep it where it was drawn.
+  for (const id of [from, to]) if (isSide(id) && !done.loose.some((l) => l.id === id) && before.has(id) && id.includes(":new:")) moveAt(id, done.id);
+  setSideLoose(done.loose);
+  change(done.graph, done.id);
+  const saved = !done.id.includes(":new:");
+  if (!saved && done.id.startsWith("out:")) status("Now say where it writes or sends, on the right, and wire what fires it into its bottom dot.");
+}
+
+/** A loose or saved output changed from the inspector (where it writes, what it sends). */
+export function editOutput(id: string, f: (t: Trigger) => Trigger): void {
+  const side = sideNodes(state.graph, state.sideLoose).find((s) => s.id === id);
+  if (!side) return;
+  const done = putOutput(state.graph, state.sideLoose, side, f);
+  if (done.id !== id) moveAt(id, done.id);
+  setSideLoose(done.loose);
+  change(done.graph, done.id);
+}
+
+/** A loose side node changed from the inspector. */
+export function editLoose(l: LooseSide): void {
+  setSideLoose(state.sideLoose.map((x) => (x.id === l.id ? l : x)));
+  emit();
+}
+
+/** Schedule `id` says `text` now: every output it fires fires then. */
+export function respellSchedule(id: string, text: string): void {
+  const side = sideNodes(state.graph, state.sideLoose).find((s) => s.id === id);
+  if (!side || !text.trim()) return;
+  if (side.loose) return editLoose({ ...state.sideLoose.find((l) => l.id === id)!, every: text.trim() });
+  change(respell(state.graph, side.every!, text.trim()), id);
+}
+
+/** Asks the engine what every debug entry shows now, and keeps it on top of the log. */
+export async function refreshDebug(): Promise<void> {
+  if (!(state.graph.debug as unknown[] | undefined)?.length) return;
+  try {
+    const { lines } = await api.debug(toIr(state.graph));
+    const at = new Date().toISOString().slice(11, 19);
+    const tagged = lines.map((l, i) => ({ ...l, at, id: `debug:${i}` }));
+    state.debugLog = [...tagged, ...state.debugLog].slice(0, 200);
+    emit();
+  } catch (e) {
+    refused(e);
+  }
+}
+
+/** Forgets what the debug nodes said. */
+export function clearDebug(): void {
+  state.debugLog = [];
+  emit();
+}
+
+/** The latest line of each debug node, for the canvas. */
+export function debugLines(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const l of [...state.debugLog].reverse()) out[l.id] = l.error ? `⚠ ${l.error.detail}` : (l.text ?? "");
+  return out;
+}
+
+/** Sends inject `id` (its ▶): its message kept as a reading of its live input; the debug nodes say what changed. */
+export async function sendInject(id: string): Promise<void> {
+  const i = Number(id.split(":")[1]);
+  if (!Number.isInteger(i)) return;
+  try {
+    const { node, readings } = await api.inject(toIr(state.graph), i);
+    status(`Sent to ${node}: ${readings.length} reading${readings.length === 1 ? "" : "s"} kept, as if the sensor had sent them.`, "ok");
+    await refreshDebug();
+  } catch (e) {
+    refused(e);
+  }
 }
 
 // --- HTTP cards ----------------------------------------------------------------------------
@@ -829,7 +974,8 @@ function open(graph: Graph, what: string): void {
   undo.length = 0;
   redo.length = 0;
   map?.clear();
-  Object.assign(state, { scenario: undefined, report: undefined, ticked: undefined });
+  Object.assign(state, { scenario: undefined, report: undefined, ticked: undefined, debugLog: [] });
+  setSideLoose([]);
   focusShapes = true;
   change(graph, null, false);
   state.dirty = false;
@@ -870,7 +1016,12 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     paste();
   } else if (e.key === "Delete" || e.key === "Backspace") {
-    if (state.edge) {
+    if (state.edge?.startsWith("side|")) {
+      const [, id, port, from] = state.edge.split("|");
+      const done = unwireSide(state.graph, state.sideLoose, id, Number(port), from);
+      setSideLoose(done.loose);
+      change(done.graph, done.id);
+    } else if (state.edge) {
       const [to, slot] = state.edge.split(":");
       change(disconnect(state.graph, to, Number(slot)));
     } else if (state.selected) remove(state.selected);

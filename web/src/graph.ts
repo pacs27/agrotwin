@@ -1,6 +1,8 @@
 // The graph the editor holds: Twin IR as the engine reads it, edited without side effects.
 // Nothing here knows what an op does; `describe` and `graph.add` answer that.
 
+import { dropNodeSides, renameSides } from "./sides";
+
 export interface IrNode {
   id: string;
   op: string;
@@ -17,6 +19,8 @@ export interface Trigger {
   format?: string;
   uri?: string;
   options?: Record<string, unknown>;
+  /** Where its messages go: one destination, `{to, subject, message}`, or a list of them. */
+  notify?: unknown;
 }
 
 /**
@@ -98,7 +102,7 @@ export function pasteNode(graph: Graph, copied: IrNode): [Graph, string] {
  */
 export function removeNode(graph: Graph, id: string): Graph {
   const out = replace(
-    graph,
+    dropNodeSides(graph, id),
     graph.nodes
       .filter((n) => n.id !== id)
       .map((n) => (n.inputs?.includes(id) ? { ...n, inputs: n.inputs.filter((i) => i !== id) } : n)),
@@ -189,7 +193,7 @@ export function rename(graph: Graph, from: string, to: string): Graph | string {
   const word = new RegExp(`\\b${from}\\b`, "g");
   const id = (x: string | undefined) => (x === from ? to : x);
   const out = replace(
-    graph,
+    renameSides(graph, from, to),
     graph.nodes.map((n) => {
       const inputs = n.inputs?.map((i) => (i === from ? to : i));
       let params = n.params;

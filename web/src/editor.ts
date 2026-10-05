@@ -2,7 +2,8 @@
 // output (right) to an input (left) to connect, drag a connected input away to detach it, drag the
 // background to pan, wheel to zoom. A node is a card: its name and a bar of its sector's colour,
 // and under them what it gave the last time it was computed (a thumbnail, a shape, its range) or
-// how to get it; the cursor over it shows what it does in plain words.
+// how to get it; the cursor over it shows what it does in plain words. What the twin does with its
+// layers (debug, inject, outputs and their schedules, `sides.ts`) are smaller nodes, as in Node-RED.
 
 import type { Geometry, OpDoc, Spec } from "./api";
 import { portColor, SHAPE_COLOR } from "./colors";
@@ -10,6 +11,7 @@ import { nodeTip, sectorColor } from "./explain";
 import { boundsOf, givesShape, isShape, takesShape } from "./shapes";
 import { esc } from "./html";
 import { connect, disconnect, httpCards, isCard, layers, showReplacement, urlPath, type Card, type Graph, type IrNode, type Loose, type Replacement } from "./graph";
+import { entryOf, isSide, outputWord, sideNodes, type Debug, type Inject, type LooseSide, type Side } from "./sides";
 import { Tip } from "./tip";
 
 const W = 184;
@@ -21,6 +23,9 @@ export const GAP_X = 250;
 /** An HTTP card: narrower and lower than a node. */
 const CW = 184;
 const CH = 46;
+/** A side node (debug, inject, an output, a schedule). */
+const SW = 172;
+const SH = 46;
 const GAP_Y = 44;
 
 /** A node's height: its header and body, or more for many input ports. */
@@ -107,6 +112,10 @@ export interface View {
   steps?: Record<string, Step>;
   /** HTTP cards dropped and not wired yet. */
   loose?: Loose[];
+  /** Side nodes dropped and not saved yet. */
+  sideLoose?: LooseSide[];
+  /** What each debug node said last, by its id. */
+  debugLines?: Record<string, string>;
 }
 
 export interface Hooks {
@@ -117,6 +126,10 @@ export interface Hooks {
   run(id: string): void;
   /** A wire dropped from `from` onto `to` where one of them is an HTTP card. */
   wire(from: string, to: string): void;
+  /** A wire dropped from `from` onto `to` where one of them is a side node; `port` the input it was dropped on. */
+  side(from: string, to: string, port: number | undefined): void;
+  /** The ▶ of inject `id` was clicked. */
+  inject(id: string): void;
 }
 
 export type Point = { x: number; y: number };
@@ -163,11 +176,21 @@ export function ranText(ran: { computed: number; cached: number } | undefined): 
   return [ran.computed && `${ran.computed} computed`, ran.cached && `${ran.cached} cached`].filter(Boolean).join(" · ");
 }
 
+/** What each kind of side node is for, under the cursor. */
+const SIDE_TIPS: Record<string, string> = {
+  debug: "<p><b>Debug</b>: shows what the step wired into it holds (a summary, statistics, the value of each zone or at a point) in the Debug tab and, under <code>agrotwin run</code>, on the console. It changes nothing.</p>",
+  inject: "<p><b>Inject</b>: a test message for a live input (HTTP or MQTT readings). Click ▶ to send it, as if the sensor had sent it.</p>",
+  out: "<p><b>Output</b>: what the twin does by itself while it runs: write a file, send a message (email, MQTT, HTTP, Telegram) or a Modbus register. The top dot takes the layer it writes; the bottom one what fires it: a condition (a layer of 0 and 1), a live input, or a schedule.</p>",
+  every: "<p><b>Schedule</b>: when the outputs wired to it fire (<code>daily</code>, <code>monday 07:00</code>, <code>1h</code>).</p>",
+};
+
 export class Editor {
   readonly svg: SVGSVGElement;
   readonly at = new Map<string, Point>();
   /** HTTP cards dropped and not wired yet (the store's). */
   loose: Loose[] = [];
+  /** Side nodes dropped and not saved yet (the store's). */
+  sideLoose: LooseSide[] = [];
   private view: View | undefined;
   private tip = new Tip();
   private pan: Point = { x: 40, y: 40 };
@@ -230,9 +253,41 @@ export class Editor {
       const y = p.y + k * (CH + 16);
       this.at.set(c.id, c.kind === "in" ? { x: p.x - CW - 70, y } : { x: p.x + W + 70, y });
     }
-    for (const id of [...this.at.keys()]) {
-      if (!graph.nodes.some((n) => n.id === id) && !cards.some((c) => c.id === id)) this.at.delete(id);
+    // A side node goes next to what it is wired to: inputs (inject, schedule) on its left, the rest on its right.
+    const sides = sideNodes(graph, this.sideLoose);
+    const taken = new Map<string, number>();
+    for (const s of sides) {
+      const left = s.kind === "inject" || s.kind === "schedule";
+      const anchor = s.kind === "schedule" ? s.fires?.[0] : (s.wired ?? s.when);
+      const p = anchor ? this.at.get(anchor) : undefined;
+      const key = `${left ? "l" : "r"}:${anchor}`;
+      const k = taken.get(key) ?? 0;
+      taken.set(key, k + 1);
+      if (!all && this.at.has(s.id)) continue;
+      if (!p) {
+        this.at.set(s.id, { x: -SW - 80, y: k * (SH + 14) });
+        continue;
+      }
+      const wide = isSide(anchor) ? SW : isCard(anchor) ? CW : W;
+      const x = left ? p.x - SW - 60 : p.x + wide + 60;
+      let y = p.y + k * (SH + 14);
+      // Down past anything already there: a step of the next column, another side node.
+      while (this.covered(x, y, graph)) y += SH + 14;
+      this.at.set(s.id, { x, y });
     }
+    for (const id of [...this.at.keys()]) {
+      if (!graph.nodes.some((n) => n.id === id) && !cards.some((c) => c.id === id) && !sides.some((s) => s.id === id)) this.at.delete(id);
+    }
+  }
+
+  /** Whether a side node at (`x`, `y`) would cover a step, a card or a side node already placed. */
+  private covered(x: number, y: number, graph: Graph): boolean {
+    for (const [id, p] of this.at) {
+      const n = graph.nodes.find((m) => m.id === id);
+      const [w, h] = isSide(id) ? [SW, SH] : isCard(id) ? [CW, CH] : n ? [W, heightOf(slots(n, this.view?.ops.get(n.op)).length)] : [0, 0];
+      if (x < p.x + w + 8 && p.x < x + SW + 8 && y < p.y + h + 8 && p.y < y + SH + 8) return true;
+    }
+    return false;
   }
 
   /** Where wires leave `id` (a node, or an HTTP in card). */
@@ -240,6 +295,7 @@ export class Editor {
     const p = this.at.get(id);
     if (!p || !this.view) return undefined;
     if (isCard(id)) return { x: p.x + CW, y: p.y + CH / 2 };
+    if (isSide(id)) return { x: p.x + SW, y: p.y + SH / 2 };
     const n = this.view.graph.nodes.find((m) => m.id === id);
     return n && { x: p.x + W, y: p.y + heightOf(slots(n, this.view.ops.get(n.op)).length) / 2 };
   }
@@ -290,6 +346,90 @@ export class Editor {
       edge = `<g class="edge http" data-card="${esc(c.id)}"><path class="hit" d="${d}" /><path d="${d}" stroke="${color}" /></g>`;
     }
     return { box, edge };
+  }
+
+  /** Where the left side of node `id` takes a wire: a step's middle, a side node's port `port`. */
+  private inAt(id: string, port = 0, ports = 1): Point | undefined {
+    const p = this.at.get(id);
+    if (!p || !this.view) return undefined;
+    if (isSide(id)) return { x: p.x, y: p.y + (SH * (port + 1)) / (ports + 1) };
+    if (isCard(id)) return { x: p.x, y: p.y + CH / 2 };
+    const n = this.view.graph.nodes.find((m) => m.id === id);
+    return n && { x: p.x, y: p.y + heightOf(slots(n, this.view.ops.get(n.op)).length) / 2 };
+  }
+
+  /** A side node: what the twin does with a layer, drawn small, as in Node-RED. */
+  private side(s: Side, view: View): { box: string; edges: string[] } {
+    const p = this.at.get(s.id) ?? { x: 0, y: 0 };
+    const { graph, specs } = view;
+    const entry = entryOf(graph, s.id);
+    const loose = this.sideLoose.find((l) => l.id === s.id);
+    let title: string;
+    let line: string;
+    let ins = 0;
+    let out = false;
+    switch (s.kind) {
+      case "debug": {
+        const d = entry as Debug | undefined;
+        title = d?.as && d.as !== "summary" ? `debug · ${d.as}` : "debug";
+        line = view.debugLines?.[s.id] ?? (s.wired ? `shows ${s.wired}` : "wire a step into it");
+        ins = 1;
+        break;
+      }
+      case "inject": {
+        const d = entry as Inject | undefined;
+        title = "inject";
+        line = d ? JSON.stringify(d.message) : "wire it into a live input";
+        out = true;
+        break;
+      }
+      case "schedule":
+        title = "schedule";
+        line = s.every ?? "say when, on the right";
+        out = true;
+        break;
+      case "output": {
+        const t = s.index !== undefined ? graph.triggers?.[s.index] : loose?.trigger;
+        title = outputWord(t);
+        const to = Array.isArray(t?.notify) ? (t!.notify as { to?: string }[]).map((n) => (typeof n === "string" ? n : n.to)).filter(Boolean)[0] : undefined;
+        line = !s.wired ? "wire the layer it writes" : !s.when && !s.every ? "wire what fires it below" : (t?.uri ?? to ?? "say where, on the right");
+        if (t?.uri) line = t.uri.replace(/^file:\/\//, "").split("/").filter(Boolean).slice(-2).join("/") + (t.uri.endsWith("/") ? "/" : "");
+        ins = 2;
+        break;
+      }
+    }
+    const cls = ["node", "side", s.kind, s.id === view.selected && "selected", s.loose && "loose"].filter(Boolean).join(" ");
+    const ports: string[] = [];
+    for (let i = 0; i < ins; i++) {
+      const from = i === 0 ? s.wired : (s.when ?? s.every);
+      const color = from && !isSide(from) ? portColor(specs[from]) : from ? "var(--muted)" : "transparent";
+      ports.push(`<g class="port in" data-node="${esc(s.id)}" data-slot="${i}">${dot(0, (SH * (i + 1)) / (ins + 1), 5, color, false)}</g>`);
+    }
+    if (out) ports.push(`<g class="port out" data-node="${esc(s.id)}">${dot(SW, SH / 2, 5.5, "var(--muted)", false)}</g>`);
+    const button =
+      s.kind === "inject" && !s.loose
+        ? `<g class="inject-btn"><rect x="-22" y="${SH / 2 - 11}" width="20" height="22" rx="5" /><text x="-12" y="${SH / 2 + 4}" text-anchor="middle">▶</text></g>`
+        : "";
+    const box = `<g class="${cls}" data-node="${esc(s.id)}" transform="translate(${p.x},${p.y})">
+      ${button}
+      <rect class="box" width="${SW}" height="${SH}" rx="8" />
+      <text class="id" x="12" y="19">${esc(clip(title, 22))}</text>
+      <text class="op-title" x="12" y="34">${esc(clip(line, 27))}</text>
+      ${ports.join("")}
+    </g>`;
+    const edges: string[] = [];
+    const edge = (from: string, port: number, a: Point | undefined, b: Point | undefined, color: string) => {
+      if (!a || !b) return;
+      const d = this.curve(a, b);
+      const key = `side|${s.id}|${port}|${from}`;
+      edges.push(`<g class="edge side${key === view.edge ? " selected" : ""}" data-side="${esc(s.id)}" data-key="${esc(key)}"><path class="hit" d="${d}" /><path d="${d}" stroke="${color}" /></g>`);
+    };
+    const colorOf = (id: string) => (isSide(id) ? "var(--muted)" : portColor(specs[id]));
+    if (s.kind === "inject" && s.wired) edge(s.wired, 0, this.outAt(s.id), this.inAt(s.wired), "var(--muted)");
+    if ((s.kind === "debug" || s.kind === "output") && s.wired) edge(s.wired, 0, this.outAt(s.wired), this.inAt(s.id, 0, ins), colorOf(s.wired));
+    if (s.kind === "output" && s.when) edge(s.when, 1, this.outAt(s.when), this.inAt(s.id, 1, 2), colorOf(s.when));
+    if (s.kind === "output" && s.every) edge(s.every, 1, this.outAt(s.every), this.inAt(s.id, 1, 2), "var(--muted)");
+    return { box, edges };
   }
 
   render(view: View): void {
@@ -358,6 +498,11 @@ export class Editor {
       boxes.push(box);
       if (edge) edges.push(edge);
     }
+    for (const s of sideNodes(graph, this.sideLoose)) {
+      const { box, edges: wires } = this.side(s, view);
+      boxes.push(box);
+      edges.push(...wires);
+    }
     let link = "";
     const start = this.drag?.kind === "link" ? this.outAt(this.drag.from) : undefined;
     if (this.drag?.kind === "link" && start) link = `<path class="link" d="${this.curve(start, this.drag.to)}" />`;
@@ -375,6 +520,10 @@ export class Editor {
     const box = target.closest(".node") as SVGGElement | null;
     if (!box) return this.tip.hide();
     const id = box.dataset.node!;
+    if (isSide(id)) {
+      const kind = id.split(":")[0];
+      return this.tip.show(id, () => SIDE_TIPS[kind] ?? "", e);
+    }
     if (isCard(id)) {
       const c = httpCards(view.graph, this.loose).find((x) => x.id === id);
       return this.tip.show(id, () =>
@@ -424,6 +573,7 @@ export class Editor {
     const edge = target.closest(".edge") as SVGGElement | null;
     const box = target.closest(".node") as SVGGElement | null;
     const runLink = target.closest(".run-link");
+    if (target.closest(".inject-btn") && box) return this.hooks.inject(box.dataset.node!);
     if (runLink && box) {
       this.hooks.select(box.dataset.node!);
       return this.hooks.run(box.dataset.node!);
@@ -431,7 +581,7 @@ export class Editor {
     this.svg.setPointerCapture(e.pointerId);
     if (port?.classList.contains("out")) {
       this.drag = { kind: "link", from: port.dataset.node!, to: this.toGraph(at) };
-    } else if (port?.classList.contains("in") && !isCard(port.dataset.node)) {
+    } else if (port?.classList.contains("in") && !isCard(port.dataset.node) && !isSide(port.dataset.node)) {
       // A connected input is picked up from its source, to drop elsewhere or nowhere.
       const id = port.dataset.node!;
       const slot = Number(port.dataset.slot);
@@ -440,6 +590,8 @@ export class Editor {
         this.drag = { kind: "link", from, to: this.toGraph(at) };
         this.hooks.change(disconnect(this.view.graph, id, slot));
       }
+    } else if (edge?.dataset.side) {
+      this.hooks.select(edge.dataset.side, edge.dataset.key);
     } else if (edge?.dataset.card) {
       this.hooks.select(edge.dataset.card);
     } else if (edge) {
@@ -479,7 +631,9 @@ export class Editor {
       const point = document.elementFromPoint(e.clientX, e.clientY);
       const under = point?.closest(".port.in") as SVGGElement | null;
       const onto = (under ?? point?.closest(".node")) as SVGGElement | null;
-      if (onto && (isCard(d.from) || isCard(onto.dataset.node))) {
+      if (onto && (isSide(d.from) || isSide(onto.dataset.node))) {
+        if (onto.dataset.node !== d.from) return this.hooks.side(d.from, onto.dataset.node!, under ? Number(under.dataset.slot) : undefined);
+      } else if (onto && (isCard(d.from) || isCard(onto.dataset.node))) {
         if (onto.dataset.node !== d.from) return this.hooks.wire(d.from, onto.dataset.node!);
       } else if (onto) {
         const to = onto.dataset.node!;

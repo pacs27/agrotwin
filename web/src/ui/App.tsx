@@ -1,10 +1,13 @@
-// The page: a top bar, the palette on the left, the canvas over the map in the middle, the
-// inspector on the right and a status line at the bottom.
+// The page: a top bar, the palette on the left, the canvas over the map in the middle, a sidebar
+// on the right with the selected node (Info) and what the debug nodes said (Debug), as in
+// Node-RED, and a status line at the bottom.
 
-import { AppShell, ScrollArea } from "@mantine/core";
+import { AppShell, Badge, ScrollArea, Tabs } from "@mantine/core";
+import { useState } from "react";
 import { useDisclosure } from "@mantine/hooks";
 import { useStore } from "../store";
 import { Inspector } from "./Inspector";
+import { DebugTab } from "./Sides";
 import { Palette } from "./Palette";
 import { StatusBar } from "./StatusBar";
 import { TopBar } from "./TopBar";
@@ -14,6 +17,7 @@ export function App() {
   const state = useStore();
   const [palette, togglePalette] = useDisclosure(false);
   const [inspector, toggleInspector] = useDisclosure(false);
+  const [tab, setTab] = useState<string | null>("info");
   return (
     <AppShell
       header={{ height: 56 }}
@@ -32,9 +36,24 @@ export function App() {
         <Workspace state={state} />
       </AppShell.Main>
       <AppShell.Aside>
-        <ScrollArea h="100%" type="hover" scrollbarSize={8}>
-          <Inspector state={state} />
-        </ScrollArea>
+        <Tabs value={tab} onChange={setTab} className="sidebar-tabs" keepMounted={false}>
+          <Tabs.List grow>
+            <Tabs.Tab value="info">Info</Tabs.Tab>
+            <Tabs.Tab value="debug" rightSection={state.debugLog.length ? <Badge size="xs" variant="light" color="green">{state.debugLog.length}</Badge> : undefined}>
+              Debug
+            </Tabs.Tab>
+          </Tabs.List>
+          <Tabs.Panel value="info" className="sidebar-panel">
+            <ScrollArea h="100%" type="hover" scrollbarSize={8}>
+              <Inspector state={state} />
+            </ScrollArea>
+          </Tabs.Panel>
+          <Tabs.Panel value="debug" className="sidebar-panel">
+            <ScrollArea h="100%" type="hover" scrollbarSize={8}>
+              <DebugTab state={state} />
+            </ScrollArea>
+          </Tabs.Panel>
+        </Tabs>
       </AppShell.Aside>
       <AppShell.Footer>
         <StatusBar state={state} />

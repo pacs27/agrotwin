@@ -13,7 +13,7 @@ import {
 } from "@tabler/icons-react";
 import { useEffect, useRef, useState } from "react";
 import { scenarioAt, triggerAt } from "../graph";
-import { add, arrange, editor, history, openFile, steps, type State } from "../store";
+import { add, arrange, debugLines, editor, history, openFile, steps, type State } from "../store";
 import { OP_DRAG } from "./drag";
 import { MapPane } from "./MapPane";
 import { EngineAlert } from "./Prose";
@@ -34,7 +34,7 @@ function Canvas({ state }: { state: State }) {
   useEffect(() => editor.mount(root.current!), []);
   useEffect(() => {
     const replaced = state.scenario ? state.graph.scenarios?.[state.scenario] : undefined;
-    editor.render({ ...state, replaced, steps: steps() });
+    editor.render({ ...state, replaced, steps: steps(), debugLines: debugLines() });
   });
   const inPanel = triggerAt(state.error?.where) || scenarioAt(state.error?.where);
   const banner = state.error && !state.selected && !inPanel ? state.error : undefined;

@@ -3,12 +3,25 @@
 // over one says what it is for.
 
 import { Accordion, Box, CloseButton, Group, ScrollArea, Skeleton, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
-import { IconArrowBarToRight, IconArrowBarRight, IconFileImport, IconGripVertical, IconPlus, IconSearch } from "@tabler/icons-react";
+import {
+  IconArrowBarRight,
+  IconArrowBarToRight,
+  IconBell,
+  IconBug,
+  IconClock,
+  IconFileExport,
+  IconFileImport,
+  IconGripVertical,
+  IconPlayerPlay,
+  IconPlugConnected,
+  IconPlus,
+  IconSearch,
+} from "@tabler/icons-react";
 import { useMemo, useRef, useState } from "react";
 import { opTip, sectorColor } from "../explain";
 import type { OpDoc } from "../api";
 import { sections, type Family } from "../palette";
-import { add, HTTP_IN, HTTP_OUT, importRaster, type State } from "../store";
+import { add, HTTP_IN, HTTP_OUT, importRaster, SIDES, type State } from "../store";
 import { OP_DRAG } from "./drag";
 import { Tip } from "../tip";
 import { opIcon } from "./opIcons";
@@ -96,28 +109,34 @@ function ImportRaster() {
   );
 }
 
-/** HTTP in and HTTP out: where a flow starts from a request and where it answers. Not ops: cards. */
-const HTTP_CARDS = [
-  {
-    id: HTTP_IN,
-    title: "HTTP in",
-    tip: "A request brings the plot (?bbox= or a POSTed GeoJSON). Wire it to a Shape.",
-    Icon: IconArrowBarRight,
-    color: "#f08c00",
-  },
+/**
+ * Where a flow starts and what it does with its layers, as in Node-RED: not ops of the engine but
+ * nodes that stand for the twin's endpoints, triggers, debug and inject entries (`sides.ts`).
+ */
+const INPUTS = [
+  { id: HTTP_IN, title: "HTTP in", tip: "A request brings the plot (?bbox= or a POSTed GeoJSON). Wire it to a Shape.", Icon: IconArrowBarRight, color: "#f08c00" },
+  { id: "side:inject", title: SIDES["side:inject"].title, tip: SIDES["side:inject"].what, Icon: IconPlayerPlay, color: "#4c8fd6" },
+  { id: "side:schedule", title: SIDES["side:schedule"].title, tip: SIDES["side:schedule"].what, Icon: IconClock, color: "#4c8fd6" },
+];
+const OUTPUTS = [
+  { id: "side:debug", title: SIDES["side:debug"].title, tip: SIDES["side:debug"].what, Icon: IconBug, color: "#5a9e4b" },
   {
     id: HTTP_OUT,
     title: "HTTP out",
-    tip: "A URL that answers with a step while the twin runs: an image, a GeoTIFF, GeoJSON or a value. Wire a step into it.",
+    tip: "A URL that answers with a step while the twin runs: an image, a map page, a GeoTIFF, GeoJSON or a value. Wire a step into it.",
     Icon: IconArrowBarToRight,
     color: "#0ca678",
   },
+  { id: "side:file", title: SIDES["side:file"].title, tip: SIDES["side:file"].what, Icon: IconFileExport, color: "#b5813a" },
+  { id: "side:notify", title: SIDES["side:notify"].title, tip: SIDES["side:notify"].what, Icon: IconBell, color: "#b5813a" },
+  { id: "side:modbus", title: SIDES["side:modbus"].title, tip: SIDES["side:modbus"].what, Icon: IconPlugConnected, color: "#b5813a" },
 ];
+type Pseudo = (typeof INPUTS)[number];
 
-function HttpCards() {
+function PseudoOps({ items }: { items: Pseudo[] }) {
   return (
     <Box mb={4}>
-      {HTTP_CARDS.map(({ id, title, tip: help, Icon, color }) => (
+      {items.map(({ id, title, tip: help, Icon, color }) => (
         <UnstyledButton
           key={id}
           className="op"
@@ -145,13 +164,38 @@ function HttpCards() {
   );
 }
 
+/** The pseudo-ops of a section that match `query` (all of them when there is none). */
+function matching(items: Pseudo[], query: string): Pseudo[] {
+  const q = query.trim().toLowerCase();
+  return q ? items.filter((i) => `${i.title} ${i.tip}`.toLowerCase().includes(q)) : items;
+}
+
+function PseudoSection({ value, title, hint, color, items }: { value: string; title: string; hint: string; color: string; items: Pseudo[] }) {
+  if (!items.length) return null;
+  return (
+    <Accordion.Item value={value}>
+      <Accordion.Control title={hint}>
+        <Group gap={8} wrap="nowrap">
+          <Box className="sector-dot" style={{ background: color }} />
+          <Text size="xs" fw={700} tt="uppercase" c="dimmed" style={{ letterSpacing: "0.06em" }}>
+            {title}
+          </Text>
+        </Group>
+      </Accordion.Control>
+      <Accordion.Panel>
+        <PseudoOps items={items} />
+      </Accordion.Panel>
+    </Accordion.Item>
+  );
+}
+
 export function Palette({ state }: { state: State }) {
   const [query, setQuery] = useState("");
   const doc = state.describe;
   const list = useMemo(() => (doc ? sections(doc, query) : []), [doc, query]);
   const [open, setOpen] = useState<string[] | undefined>(undefined);
   // Everything open until the user folds a sector; a search opens what it finds.
-  const value = query ? ["http", ...list.map((s) => s.sector.key)] : (open ?? ["http", ...list.map((s) => s.sector.key)]);
+  const value = query ? ["inputs", "outputs", ...list.map((s) => s.sector.key)] : (open ?? ["inputs", "outputs", ...list.map((s) => s.sector.key)]);
 
   return (
     <Stack gap={0} h="100%">
@@ -176,26 +220,14 @@ export function Palette({ state }: { state: State }) {
             ))}
           </Stack>
         )}
-        {doc && !list.length && (
+        {doc && !list.length && !matching([...INPUTS, ...OUTPUTS], query).length && (
           <Text size="sm" c="dimmed" ta="center" mt="lg">
             Nothing matches “{query}”.
           </Text>
         )}
         <Accordion multiple value={value} onChange={setOpen} variant="default" chevronPosition="right" className="palette">
-          {doc && (!query || "http in out request url answer".includes(query.trim().toLowerCase())) && (
-            <Accordion.Item value="http">
-              <Accordion.Control title="Where a flow starts from a request, and where it answers">
-                <Group gap={8} wrap="nowrap">
-                  <Box className="sector-dot" style={{ background: "#f08c00" }} />
-                  <Text size="xs" fw={700} tt="uppercase" c="dimmed" style={{ letterSpacing: "0.06em" }}>
-                    HTTP
-                  </Text>
-                </Group>
-              </Accordion.Control>
-              <Accordion.Panel>
-                <HttpCards />
-              </Accordion.Panel>
-            </Accordion.Item>
+          {doc && (
+            <PseudoSection value="inputs" title="Inputs" hint="Where a flow starts: a request, a test message, a time of day" color="#4c8fd6" items={matching(INPUTS, query)} />
           )}
           {list.map(({ sector, groups }) => (
             <Accordion.Item key={sector.key} value={sector.key}>
@@ -224,6 +256,9 @@ export function Palette({ state }: { state: State }) {
               </Accordion.Panel>
             </Accordion.Item>
           ))}
+          {doc && (
+            <PseudoSection value="outputs" title="Outputs" hint="What the twin does with a step: show it, answer a URL, write a file, send a message" color="#5a9e4b" items={matching(OUTPUTS, query)} />
+          )}
         </Accordion>
       </ScrollArea>
     </Stack>

@@ -543,58 +543,7 @@ export function HttpOut({ n, state }: { n: IrNode; state: State }) {
 
 // --- the twin's routes ---------------------------------------------------------------------
 
-/** Every route of the twin, in and out, each one selecting its node. */
-export function Routes({ state }: { state: State }) {
-  const g = state.graph;
-  const ins = g.nodes.filter((n) => isWebhook(n.op));
-  const outs = (g.endpoints ?? []).map((e, i) => [e, i] as const);
-  const at = endpointAt(state.error?.where);
-  if (!ins.length && !outs.length) {
-    return (
-      <Text size="xs" c="dimmed">
-        None yet. Drag <b>HTTP out</b> from the palette and wire a step into it to serve that step; <b>HTTP readings</b>
-        (Sources → Live readings) takes readings.
-      </Text>
-    );
-  }
-  const row = (key: string, verb: "GET" | "POST" | "GET·POST", path: string, node: string, what: string, bad = false) => (
-    <UnstyledButton key={key} className="step-row" onClick={() => select(node)}>
-      <Group gap={8} wrap="nowrap">
-        <Method verb={verb} />
-        <Box style={{ flex: 1, minWidth: 0 }}>
-          <Text size="sm" ff="monospace" truncate c={bad ? "red" : undefined}>
-            /{path}
-          </Text>
-          <Text size="xs" c="dimmed" truncate>
-            {what}
-          </Text>
-        </Box>
-      </Group>
-    </UnstyledButton>
-  );
-  return (
-    <Stack gap={4}>
-      {ins.map((n) => row(`in:${n.id}`, "POST", webhookPath(n), n.id, `readings into ${n.id}`))}
-      {outs.map(([e, i]) =>
-        row(
-          `out:${i}`,
-          e.shape ? "GET·POST" : "GET",
-          state.served[i]?.path ?? urlPath(e.path),
-          `http:in:${i}`,
-          `${e.layer} as ${FORMAT_WORDS[state.served[i]?.format ?? e.format] ?? e.format}${e.shape ? `, for the plot the request brings` : ""}`,
-          at?.[0] === i,
-        ),
-      )}
-      <Text size="xs" c="dimmed" mt={4}>
-        Served at <Code>{runUrl("")}</Code> by <Code>agrotwin run field.twin.yaml</Code>.
-      </Text>
-    </Stack>
-  );
-}
-
-// --- an HTTP card selected on the canvas ------------------------------------------------------
-
-function CardHead({ id, title, verb }: { id: string; title: string; verb?: "GET" | "POST" | "GET·POST" }) {
+export function CardHead({ id, title, verb }: { id: string; title: string; verb?: "GET" | "POST" | "GET·POST" }) {
   return (
     <Group justify="space-between" wrap="nowrap" gap={6}>
       <Group gap={8} wrap="nowrap">

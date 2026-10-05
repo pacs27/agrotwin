@@ -150,6 +150,17 @@ export interface Ticked {
   next: (string | null)[];
 }
 
+/** What a debug entry shows (`engine/src/debug.rs`): a line for a console and the values behind it. */
+export interface DebugLine {
+  node: string;
+  as: string;
+  time?: string;
+  units?: string;
+  text?: string;
+  value?: unknown;
+  error?: { detail: string; fix: string | string[] };
+}
+
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   let res: Response;
   try {
@@ -191,6 +202,10 @@ export const api = {
   dump: (graph: Graph) => call<{ text: string }>("POST", "/api/dump", { graph }),
   twin: () => call<Graph>("GET", "/api/twin"),
   saveTwin: (graph: Graph) => call<{ text: string }>("PUT", "/api/twin", { graph }),
+  /** What the graph's debug entries show now, from the data kept next to the twin. */
+  debug: (graph: Graph) => call<{ lines: DebugLine[] }>("POST", "/api/debug", { graph }),
+  /** Sends inject `index` of the graph to its live input, kept with its readings. */
+  inject: (graph: Graph, index: number) => call<{ node: string; readings: unknown[] }>("POST", "/api/inject", { graph, index }),
   /** Keeps a GeoTIFF as the data of input node `id`; answers the params that place it. */
   importRaster: (id: string, filename: string, data: string) =>
     call<{ params: Record<string, unknown>; file: string; nodes?: string[] }>("POST", "/api/import", { id, filename, data }),
