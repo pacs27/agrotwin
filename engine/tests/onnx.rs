@@ -57,6 +57,7 @@ fn graph(nodes: Vec<Node>) -> Graph {
         endpoints: vec![],
         debug: vec![],
         inject: vec![],
+        requires: Default::default(),
         scenarios: Default::default(),
         nodes,
     }

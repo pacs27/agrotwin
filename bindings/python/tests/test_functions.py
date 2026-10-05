@@ -178,3 +178,55 @@ def test_the_examples_load_and_gdal_runs_inside_a_function():
     dem = [100.0, 100.0, 100.0, 100.0, 92.0, 100.0, 100.0, 100.0, 100.0]
     out = agrotwin.run(g, {"dem": (3, 3, dem)}, plugins=plugins, tile=1)
     assert out["tpi"][2][4] == pytest.approx(-8.0)
+
+
+def test_a_saved_twin_records_the_code_of_its_functions(folder):
+    plugins = agrotwin.Plugins()
+    functions.load(plugins, [folder])
+    text = agrotwin.dump(graph(), plugins)
+    sha = hashlib.sha256((folder / "vigor.py").read_text().encode()).hexdigest()
+    assert f'requires:\n  mine/east@1: "sha256:{sha}"\n  mine/vigor@1: "sha256:{sha}"\n' in text
+    # Read back and saved again, the same file.
+    assert agrotwin.dump(agrotwin.loads(text), plugins) == text
+
+
+def test_a_twin_made_with_other_code_is_refused_at_its_node(folder):
+    plugins = agrotwin.Plugins()
+    functions.load(plugins, [folder])
+    shared = agrotwin.canonical(graph(), plugins)
+    # The function installed here is changed (or someone shares a twin made with other code).
+    (folder / "vigor.py").write_text(VIGOR.replace("gain * (ndvi - ndre)", "ndvi"))
+    changed = agrotwin.Plugins()
+    functions.load(changed, [folder])
+    with pytest.raises(agrotwin.AgrotwinError) as e:
+        agrotwin.canonical(shared, changed)
+    assert (e.value.code, e.value.where) == ("InvalidParam", "/nodes/2/op")
+    assert shared["requires"]["mine/vigor@1"] in e.value.detail
+    assert "remove `mine/vigor@1` from `requires:`" in " ".join(e.value.fix)
+    # Accepting it is removing the lines (both functions share the file): the twin then records
+    # the code installed.
+    old = shared.pop("requires")
+    now = agrotwin.canonical(shared, changed)["requires"]
+    assert now.keys() == old.keys() and now["mine/vigor@1"] != old["mine/vigor@1"]
+
+
+def test_a_twin_that_requires_a_function_not_installed_says_it_is_code(folder):
+    plugins = agrotwin.Plugins()
+    functions.load(plugins, [folder])
+    shared = agrotwin.canonical(graph(), plugins)
+    with pytest.raises(agrotwin.AgrotwinError) as e:
+        agrotwin.canonical(shared, agrotwin.Plugins())
+    assert (e.value.code, e.value.where) == ("UnknownOp", "/nodes/2/op")
+    assert "only if you trust it" in " ".join(e.value.fix)
+
+
+@pytest.mark.parametrize(
+    "requires",
+    [{"mine/vigor@1": "md5:abc"}, {"Mine/Vigor": "sha256:" + "0" * 64}, ["mine/vigor@1"]],
+)
+def test_requires_holds_op_ids_and_sha256_hashes(requires):
+    g = {**graph(), "requires": requires}
+    with pytest.raises(agrotwin.AgrotwinError) as e:
+        agrotwin.canonical(g, agrotwin.Plugins())
+    assert e.value.code == "SchemaViolation"
+    assert e.value.where.startswith("/requires")

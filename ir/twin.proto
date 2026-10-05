@@ -20,6 +20,7 @@ message Graph {
   repeated Endpoint endpoints = 10;                    // URLs a running twin answers
   repeated Debug debug = 11;                           // layers a running twin shows as text
   repeated Inject inject = 12;                         // test messages for its live inputs
+  map<string, string> requires = 13;   // the user's functions it runs -> "sha256:<hex>" of their code
 }
 
 // A twin used as one step. The engine checks what it means.

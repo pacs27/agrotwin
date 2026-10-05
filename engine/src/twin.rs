@@ -28,6 +28,7 @@ pub fn canonical(graph: &Graph, plugins: Arc<Registry>) -> Result<Graph, Error> 
         crate::flow::Flow::read(&out, &plugins)?;
     }
     flow_params(&mut out, &plugins);
+    out.requires = requires(&out, &plugins)?;
     let base = Graph {
         flow: None,
         triggers: vec![],
@@ -72,6 +73,59 @@ pub fn canonical(graph: &Graph, plugins: Arc<Registry>) -> Result<Graph, Error> 
         let read = scenario::replacements(&Value::Object(replace.clone())).map_err(moved)?;
         scenario::scenario(&base, &read, plugins.clone()).map_err(moved)?;
         *replace = written(replace, &read);
+    }
+    Ok(out)
+}
+
+/// The `requires:` block of `graph`: each user's function a node runs, with the SHA-256 of the code
+/// installed here. A twin made with other code than what is installed (a hash in `requires:` that
+/// differs), or that names a function not installed here, is refused at the first node that runs
+/// it: a shared twin never runs code its user has not seen.
+fn requires(graph: &Graph, plugins: &Registry) -> Result<BTreeMap<String, String>, Error> {
+    let mut out = BTreeMap::new();
+    for (i, node) in graph.nodes.iter().enumerate() {
+        let given = graph.requires.get(&node.op);
+        let at = format!("/nodes/{i}/op");
+        let about = match plugins.get(&node.op) {
+            Some(op) => op.about(),
+            None => {
+                if let Some(given) = given {
+                    return Err(Error {
+                        code: graph::Code::UnknownOp,
+                        r#where: at,
+                        detail: format!(
+                            "this twin runs the function `{}` ({given}), which is not installed here",
+                            node.op
+                        ),
+                        fix: vec![format!(
+                            "a function is code that runs with your rights: get its .py from who made the twin, read it, and put it in ~/.agrotwin/functions only if you trust it"
+                        )],
+                    });
+                }
+                continue;
+            }
+        };
+        let Some(about) = about else {
+            continue;
+        };
+        let installed = format!("sha256:{}", about.sha256);
+        if given.is_some_and(|g| *g != installed) {
+            return Err(Error {
+                code: graph::Code::InvalidParam,
+                r#where: at,
+                detail: format!(
+                    "this twin was made with other code for `{}` ({}) than the one installed here ({installed}, {})",
+                    node.op,
+                    given.map(String::as_str).unwrap_or_default(),
+                    about.file
+                ),
+                fix: vec![format!(
+                    "compare the two versions of the code; if the one installed is the one you want, remove `{}` from `requires:` and save the twin again to record it",
+                    node.op
+                )],
+            });
+        }
+        out.insert(node.op.clone(), installed);
     }
     Ok(out)
 }

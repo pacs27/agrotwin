@@ -1,0 +1,5 @@
+ir: agrotwin/1
+requires:
+  mine/vigor@1: md5:0f343b0931126a20f133d67c2b018a3b
+nodes:
+  - {id: ndvi, op: core/input@1, params: {units: '1', crs: 'EPSG:4326', resolution: 0.5deg, bbox: [0, 0, 1, 0.5]}}

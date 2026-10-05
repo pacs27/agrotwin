@@ -1,0 +1,4 @@
+# `requires:` names the code a twin's functions were made with as SHA-256; anything else is no
+# hash the engine can check, and is refused at the entry.
+fmt: true
+error: { code: SchemaViolation, where: /requires/mine~1vigor@1 }

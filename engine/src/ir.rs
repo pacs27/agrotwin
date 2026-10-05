@@ -25,6 +25,11 @@ pub struct Graph {
     pub period: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop: Option<String>,
+    /// The user's functions the twin runs, each with the SHA-256 of the code it was made with
+    /// (`mine/vigor@1: sha256:<hex>`); written by [`crate::twin::canonical`], which refuses a
+    /// twin whose function installed here is other code.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub requires: BTreeMap<String, String>,
     /// What makes the twin a flow, a step other twins use ([`crate::flow`]), as written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<Value>,
@@ -205,6 +210,9 @@ fn check_schema(value: &Value) -> Result<(), GraphError> {
         .iter()
         .enumerate()
         .try_for_each(|(i, node)| check_node(i, node))?;
+    if let Some(requires) = root.get("requires") {
+        check_requires(requires)?;
+    }
     if let Some(flow) = root.get("flow") {
         check_flow(flow)?;
     }
@@ -254,12 +262,13 @@ fn check_schema(value: &Value) -> Result<(), GraphError> {
     Ok(())
 }
 
-const TOP_LEVEL: [&str; 12] = [
+const TOP_LEVEL: [&str; 13] = [
     "ir",
     "catalog",
     "area",
     "period",
     "crop",
+    "requires",
     "flow",
     "nodes",
     "triggers",
@@ -268,6 +277,38 @@ const TOP_LEVEL: [&str; 12] = [
     "inject",
     "scenarios",
 ];
+
+/// `requires:`: op ids, each with `sha256:` and 64 hex digits.
+fn check_requires(requires: &Value) -> Result<(), GraphError> {
+    let Some(map) = requires.as_object() else {
+        return Err(schema_error(
+            "/requires",
+            "must be an object of `<op>: sha256:<hex>`",
+        ));
+    };
+    for (op, hash) in map {
+        let at = format!("/requires/{}", op.replace('~', "~0").replace('/', "~1"));
+        if !crate::plugin::valid_op_id(op) {
+            return Err(schema_error(
+                &at,
+                "must be an op id, `namespace/name@version`",
+            ));
+        }
+        let ok = hash
+            .as_str()
+            .and_then(|h| h.strip_prefix("sha256:"))
+            .is_some_and(|h| {
+                h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            });
+        if !ok {
+            return Err(schema_error(
+                &at,
+                "must be `sha256:` and 64 lowercase hex digits",
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// The fields of a `flow:` block, in the order [`dump`] writes them.
 const FLOW_KEYS: [&str; 7] = [
@@ -646,6 +687,12 @@ pub fn dump(graph: &Graph) -> String {
     ] {
         if let Some(v) = value {
             out += &format!("{key}: {}\n", scalar(v));
+        }
+    }
+    if !graph.requires.is_empty() {
+        out += "\nrequires:\n";
+        for (op, hash) in &graph.requires {
+            out += &format!("  {}: {}\n", scalar(op), scalar(hash));
         }
     }
     if let Some(Value::Object(block)) = &graph.flow {

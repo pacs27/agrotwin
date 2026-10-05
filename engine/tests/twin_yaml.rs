@@ -105,6 +105,7 @@ fn strings_yaml_would_read_as_something_else_are_quoted() {
         area: Some("file://farm.geojson".into()),
         period: Some("2026".into()),
         crop: Some("yes".into()),
+        requires: Default::default(),
         flow: None,
         triggers: vec![],
         endpoints: vec![],
