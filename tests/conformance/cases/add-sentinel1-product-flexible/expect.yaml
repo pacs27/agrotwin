@@ -1,0 +1,9 @@
+add: true
+specs:
+  plot: {kind: shape, crs: "EPSG:4326"}
+  soil: {kind: source, variable: gamma0_vv, units: "1", crs: "EPSG:32630", resolution: 10m}
+  crop: {kind: source, variable: vh_vv_ratio, units: "1", crs: "EPSG:32630", resolution: 10m}
+  echo: {kind: source, variable: gamma0_vv, units: "1", crs: "EPSG:32630", resolution: 10m}
+normalized:
+  soil: {product: vv, orbit: descending, start: "2026-09-01T00:00:00Z"}
+  crop: {product: vh_vv}

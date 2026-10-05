@@ -1,0 +1,17 @@
+ir: agrotwin/1
+nodes:
+  # soil probes over MQTT: a bare host is `mqtt://<host>:1883`, a dotted path a JSON Pointer
+  - id: moisture
+    op: mqtt/subscribe@1
+    params:
+      broker: Broker.Local
+      topic: " farm/{sensor}/moisture "
+      units: m3/m3
+      crs: 4326
+      sensors: {north: {x: -3.0, y: 37.95}, south: [-3.0, 37.949]}
+      value: $.soil.v
+      freq: hourly
+      stat: " Max "
+      qos: at least once
+  # a rain gauge posting to the twin: the path written once, the time read from the message
+  - {id: gauge, op: http/webhook@1, params: {path: /Rain/, units: mm, time: at, freq: daily, stat: sum, keep: 90d}}

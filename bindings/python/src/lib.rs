@@ -524,9 +524,27 @@ impl Plugins {
         Ok(id)
     }
 
+    /// Registers a flow: the text of a `.twin.yaml` with a `flow:` block (a whole twin used as
+    /// one step, `agrotwin_engine::flow`), checked against the ops registered so far. Returns
+    /// its op id.
+    fn add_flow(&mut self, py: Python<'_>, text: &str) -> PyResult<String> {
+        self.registry
+            .add_flow(text)
+            .map_err(|e| engine_error(py, &e))
+    }
+
     /// Registered op ids, sorted.
     fn ids(&self) -> Vec<String> {
         self.registry.ids().into_iter().map(String::from).collect()
+    }
+
+    /// Registered flow ids (the built-in ones too), sorted.
+    fn flows(&self) -> Vec<String> {
+        self.registry
+            .flow_ids()
+            .into_iter()
+            .map(String::from)
+            .collect()
     }
 }
 
@@ -813,8 +831,9 @@ fn instant(py: Python<'_>, text: &str) -> PyResult<i64> {
 
 /// Checks the triggers at `now` (ISO 8601) with `inputs` bound as in `run`, and writes the
 /// outputs of those that fire. `state` is what the last tick returned (`[]` before the first).
-/// Returns `(fired, state, report)`: `fired` lists `{trigger, layer, path}`, `report` is what
-/// the tick computed and read from the cache, by node.
+/// Returns `(fired, state, report)`: `fired` lists `{trigger, layer, path?, zones?, messages?}`
+/// (the messages of its `notify`, `{to, subject?, text, body}`, for `agrotwin.notify.send`),
+/// `report` is what the tick computed and read from the cache, by node.
 #[pyfunction]
 #[pyo3(signature = (graph, triggers, state, now, inputs, plugins=None, tile=256, cache=None))]
 #[allow(clippy::too_many_arguments)]
@@ -1020,6 +1039,128 @@ fn view<'py>(
     Ok((out, counts).into_pyobject(py)?.into_any())
 }
 
+/// Answers a request to an endpoint of `graph` (`agrotwin_engine::endpoint`): `path` as asked,
+/// `query` its words (`at`, `point`, `zone`), `now` the time it is (ISO 8601; default the clock).
+/// Returns `(content_type, body, time, report)`, `time` the step answered (`None` for a layer
+/// with no time). A path the twin does not answer raises `AgrotwinError` with code
+/// `UnknownOutput`.
+#[pyfunction]
+#[pyo3(signature = (graph, path, query=None, inputs=None, plugins=None, now=None, tile=256, cache=None))]
+#[allow(clippy::too_many_arguments)]
+fn answer<'py>(
+    py: Python<'py>,
+    graph: &Bound<'py, PyAny>,
+    path: &str,
+    query: Option<std::collections::BTreeMap<String, String>>,
+    inputs: Option<HashMap<String, RasterIn>>,
+    plugins: Option<&Bound<'py, Plugins>>,
+    now: Option<&str>,
+    tile: usize,
+    cache: Option<&Bound<'py, PyCache>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let graph = graph_of(py, graph)?;
+    let mut series = HashMap::new();
+    for (id, input) in inputs.unwrap_or_default() {
+        let s = series_in(py, &id, input)?;
+        series.insert(id, s);
+    }
+    let report = Arc::new(exec::Report::default());
+    let options = exec::Options {
+        tile,
+        plugins: registry_of(plugins),
+        cache: cache.map(|c| c.borrow().inner.clone() as Arc<dyn cache::Cache>),
+        report: Some(report.clone()),
+        now: now.map(|t| instant(py, t)).transpose()?,
+        ..exec::Options::default()
+    };
+    let query = query.unwrap_or_default();
+    let a = py
+        .detach(|| agrotwin_engine::endpoint::answer(&graph, path, &query, &series, options))
+        .map_err(|e| exec_error(py, &e))?;
+    let counts = from_json(
+        py,
+        &serde_json::to_value(report.counts()).unwrap_or(Value::Null),
+    )?;
+    let body = pyo3::types::PyBytes::new(py, &a.body);
+    let time = a.time.map(time::format_time);
+    Ok((a.content_type, body, time, counts)
+        .into_pyobject(py)?
+        .into_any())
+}
+
+/// How a running twin takes the messages of its live nodes (`agrotwin_engine::live`): a dict per
+/// node, `{id, op, path}` for a webhook, `{id, op, broker, topic, filter, qos}` for MQTT.
+#[pyfunction]
+fn live_sources<'py>(py: Python<'py>, graph: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let graph = graph_of(py, graph)?;
+    let graph = graph::normalize_graph(&graph).map_err(|e| engine_error(py, &e))?;
+    from_json(py, &Value::Array(agrotwin_engine::live::sources(&graph)))
+}
+
+/// Reads a message (`payload`, the bytes as they came; `topic`, the MQTT topic) for the live node
+/// `node` of `graph` and keeps its readings in `folder` (`<node>.jsonl`), `now` the time it
+/// arrived (ISO 8601; default the clock). Returns the readings kept, as kept.
+#[pyfunction]
+#[pyo3(signature = (graph, node, payload, folder, topic=None, now=None))]
+fn receive<'py>(
+    py: Python<'py>,
+    graph: &Bound<'py, PyAny>,
+    node: &str,
+    payload: &[u8],
+    folder: &str,
+    topic: Option<&str>,
+    now: Option<&str>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let graph = graph_of(py, graph)?;
+    let now = match now {
+        Some(t) => instant(py, t)?,
+        None => time::now(),
+    };
+    let readings = agrotwin_engine::live::take(
+        &graph,
+        node,
+        payload,
+        topic,
+        std::path::Path::new(folder),
+        now,
+    )
+    .map_err(|e| exec_error(py, &e))?;
+    let list: Vec<Value> = readings.iter().map(|r| r.to_value()).collect();
+    from_json(py, &Value::Array(list))
+}
+
+/// The series of every live node of `graph` from the readings kept in `folder`, at `now`, as
+/// inputs `run` takes: `{id: (width, height, values, times)}`.
+#[pyfunction]
+#[pyo3(signature = (graph, folder, now=None))]
+fn live_inputs<'py>(
+    py: Python<'py>,
+    graph: &Bound<'py, PyAny>,
+    folder: &str,
+    now: Option<&str>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let graph = graph_of(py, graph)?;
+    let now = match now {
+        Some(t) => instant(py, t)?,
+        None => time::now(),
+    };
+    let bound = agrotwin_engine::live::bind(&graph, std::path::Path::new(folder), now)
+        .map_err(|e| exec_error(py, &e))?;
+    let out = PyDict::new(py);
+    for (id, s) in bound {
+        let first = &s.steps[0];
+        let (w, h) = (first.width, first.height);
+        let values: Vec<f64> = s
+            .steps
+            .iter()
+            .flat_map(|r| r.data.iter().copied())
+            .collect();
+        let times: Vec<String> = s.times.iter().map(|t| time::format_time(*t)).collect();
+        out.set_item(id, (w, h, values, times))?;
+    }
+    Ok(out)
+}
+
 /// The connectors built into the engine that this build has (none without GDAL): sources that
 /// read public data with no key, e.g. `sentinel2/ndvi@1`.
 #[pyfunction]
@@ -1190,6 +1331,10 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(connectors, m)?)?;
     m.add_function(wrap_pyfunction!(output, m)?)?;
     m.add_function(wrap_pyfunction!(view, m)?)?;
+    m.add_function(wrap_pyfunction!(answer, m)?)?;
+    m.add_function(wrap_pyfunction!(live_sources, m)?)?;
+    m.add_function(wrap_pyfunction!(receive, m)?)?;
+    m.add_function(wrap_pyfunction!(live_inputs, m)?)?;
     m.add_function(wrap_pyfunction!(explain, m)?)?;
     m.add_class::<Plugins>()?;
     m.add_class::<PyCache>()?;

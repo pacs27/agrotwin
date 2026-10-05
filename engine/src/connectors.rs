@@ -1,16 +1,36 @@
 //! Connectors built into the engine: sources that read public data over the network, with no key
-//! (README section 5). Each is an [`Operator`](crate::plugin::Operator) with times of its own, so
-//! a run reads each scene or day once and the cache keeps it (D23); they are registered in every
+//! (README section 5). Each is an [`Operator`](crate::plugin::Operator), most with times of their
+//! own, so a run reads each scene or day once and the cache keeps it (D23); they are registered in every
 //! [`Registry`] of a build with GDAL, which also does their HTTP and raster reads.
 //!
 //! - `openmeteo/{et0,rain,tmax,tmin}@1`: daily weather from Open-Meteo at the field (see
 //!   [`crate::openmeteo`]).
-//! - `sentinel2/ndvi@1`: NDVI from Sentinel-2 L2A scenes found through STAC (see
-//!   [`crate::sentinel2`]).
+//! - `sentinel2/l2a@1`: a band (`red`, `nir`, …) or an index (`product`: `ndvi` by default,
+//!   `ndre`, …) of Sentinel-2 L2A scenes found through STAC, and `sentinel2/ndvi@1`, the same
+//!   with NDVI fixed (see [`crate::sentinel2`]).
+//! - `landsat/c2l2@1`: a band, the surface temperature or an index of Landsat 8 and 9 Collection 2
+//!   Level-2 scenes found through Microsoft Planetary Computer's STAC (see [`crate::landsat`]).
+//! - `copernicus/dem@1`: the elevation, slope or aspect of the Copernicus DEM GLO-30, with no time
+//!   (see [`crate::dem`]).
+//! - `nasapower/daily@1`: daily weather from NASA POWER at the field, from 1981 (`product`:
+//!   `air_temperature` by default, `tmax`, `rain`, …; see [`crate::nasapower`]).
+//! - `sentinel1/rtc@1`: Sentinel-1 radar backscatter (`product`: `vv` by default, `vh`, `vh_vv`,
+//!   `rvi`; `orbit`), terrain corrected, through Microsoft Planetary Computer's STAC; it sees
+//!   through cloud (see [`crate::sentinel1`]).
+//! - `hls/v2@1`: a band or an index of NASA's Harmonized Landsat Sentinel-2 (both halves, or one:
+//!   `sensor`), found through NASA's CMR-STAC; reading its scenes needs the user's free NASA
+//!   Earthdata login (`EARTHDATA_TOKEN`, or `~/.netrc`), the only connector that does (see
+//!   [`crate::hls`]).
+//! - `pnoa/lidar@1`: Spain's PNOA-LiDAR as rasters from the IGN's WCS: the height of the
+//!   vegetation (by default) or of the buildings above the ground, or the surface, with no time
+//!   (see [`crate::pnoa`]).
+//! - `pnoa/ortho@1`: a colour band (red, green, blue; 0 to 255) of the PNOA orthophoto, Spain's
+//!   latest aerial photograph at 25 cm, from the IGN's WMS, with no time (see [`crate::pnoa`]).
 //!
 //! They share their params: where (`boundary`, a GeoJSON polygon of the field, or `crs` and
-//! `bbox`), at what pixel size (`resolution`, 10 m by default) and when (`start`, `end`). With a
-//! boundary the grid is the field's ([`crate::field`]) and pixels outside it are nodata.
+//! `bbox`), at what pixel size (`resolution`, 10 m by default; 30 m for Landsat and the DEM) and
+//! when (`start`, `end`; not the DEM, which has no time). With a boundary the grid is the field's
+//! ([`crate::field`]) and pixels outside it are nodata.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -30,6 +50,14 @@ pub const OPS: &[&str] = &[
     "openmeteo/tmax@1",
     "openmeteo/tmin@1",
     "sentinel2/ndvi@1",
+    "sentinel2/l2a@1",
+    "landsat/c2l2@1",
+    "copernicus/dem@1",
+    "nasapower/daily@1",
+    "sentinel1/rtc@1",
+    "hls/v2@1",
+    "pnoa/lidar@1",
+    "pnoa/ortho@1",
 ];
 
 pub fn is_connector(op: &str) -> bool {
@@ -99,13 +127,16 @@ impl<T> Memo<T> {
         key: &str,
         make: impl FnOnce() -> Result<T, PluginError>,
     ) -> Result<Arc<T>, PluginError> {
-        let slot = self
-            .slots
-            .lock()
-            .expect("memo")
-            .entry(key.to_string())
-            .or_default()
-            .clone();
+        let slot = {
+            let mut slots = self.slots.lock().expect("memo");
+            // Expired answers are let go (a slot being asked for is locked, and kept).
+            slots.retain(|_, s| {
+                s.try_lock().map_or(true, |held| {
+                    held.as_ref().is_some_and(|(at, _)| at.elapsed() < self.ttl)
+                })
+            });
+            slots.entry(key.to_string()).or_default().clone()
+        };
         let mut held = slot.lock().expect("memo slot");
         if let Some((at, value)) = held.as_ref() {
             if at.elapsed() < self.ttl {
@@ -127,10 +158,58 @@ pub fn register(registry: &mut Registry) {
             registry.register(Arc::new(op)).expect("built-in connector");
         }
         registry
-            .register(Arc::new(crate::sentinel2::Ndvi::new(
+            .register(Arc::new(crate::sentinel2::ndvi(
                 crate::sentinel2::EARTH_SEARCH,
-                fetch,
+                fetch.clone(),
             )))
+            .expect("built-in connector");
+        registry
+            .register(Arc::new(crate::sentinel2::l2a(
+                crate::sentinel2::EARTH_SEARCH,
+                fetch.clone(),
+            )))
+            .expect("built-in connector");
+        registry
+            .register(Arc::new(crate::landsat::c2l2(
+                crate::landsat::PLANETARY_COMPUTER,
+                Some(crate::landsat::PLANETARY_COMPUTER_SAS),
+                fetch.clone(),
+            )))
+            .expect("built-in connector");
+        registry
+            .register(Arc::new(crate::dem::dem(
+                crate::sentinel2::EARTH_SEARCH,
+                fetch.clone(),
+            )))
+            .expect("built-in connector");
+        registry
+            .register(Arc::new(crate::nasapower::daily(
+                crate::nasapower::POWER,
+                fetch.clone(),
+                crate::nasapower::today,
+            )))
+            .expect("built-in connector");
+        registry
+            .register(Arc::new(crate::sentinel1::rtc(
+                crate::landsat::PLANETARY_COMPUTER,
+                Some(crate::landsat::PLANETARY_COMPUTER_SAS),
+                fetch.clone(),
+            )))
+            .expect("built-in connector");
+        registry
+            .register(Arc::new(crate::hls::v2(
+                crate::hls::CMR_STAC,
+                fetch.clone(),
+            )))
+            .expect("built-in connector");
+        registry
+            .register(Arc::new(crate::pnoa::lidar(
+                crate::pnoa::WCS,
+                fetch.clone(),
+            )))
+            .expect("built-in connector");
+        registry
+            .register(Arc::new(crate::pnoa::ortho(crate::pnoa::WMS, fetch)))
             .expect("built-in connector");
     }
     #[cfg(not(feature = "gdal"))]
@@ -160,12 +239,18 @@ pub(crate) struct Area {
 }
 
 impl Area {
-    /// Reads the area from canonical params (`graph.add` has normalized them).
+    /// Reads the area from canonical params (`graph.add` has normalized them), 10 m pixels when
+    /// `resolution` is not given.
     pub fn of(params: &Params) -> Result<Self, Error> {
+        Self::of_at(params, DEFAULT_RESOLUTION)
+    }
+
+    /// [`Area::of`], with pixels of `default` when `resolution` is not given.
+    pub fn of_at(params: &Params, default: &str) -> Result<Self, Error> {
         let resolution = params
             .get("resolution")
             .and_then(Value::as_str)
-            .unwrap_or(DEFAULT_RESOLUTION)
+            .unwrap_or(default)
             .to_string();
         let crs = params.get("crs").and_then(Value::as_str);
         let area = if let Some(value) = params.get("boundary") {
@@ -293,13 +378,17 @@ pub(crate) fn period(params: &Params) -> Result<(i64, i64), Error> {
                 format!("give `{key}` as a date, e.g. `2026-09-01`"),
             )
         })?;
-        crate::time::parse_time(text).ok_or_else(|| {
-            invalid(
-                &format!("/params/{key}"),
-                format!("`{text}` is not a date"),
-                format!("write `{key}` as an ISO 8601 date, e.g. `2026-09-01`"),
-            )
-        })
+        // A run resolves `now` before it gets here (`resolve_relative`); `graph.add` checks the
+        // period against the clock.
+        crate::time::When::parse(text)
+            .map(|w| w.at(crate::time::now()))
+            .map_err(|detail| {
+                invalid(
+                    &format!("/params/{key}"),
+                    detail,
+                    format!("write `{key}` as {}", crate::time::WHEN_HELP),
+                )
+            })
     };
     let (start, end) = (at("start")?, at("end")?);
     if end < start {
@@ -310,6 +399,28 @@ pub(crate) fn period(params: &Params) -> Result<(i64, i64), Error> {
         ));
     }
     Ok((start, end))
+}
+
+/// `graph` with every connector's relative `start` and `end` (`now-P30D`) written as the instant
+/// it is at `now`, so the run's keys, cache and reads see one fixed period.
+pub(crate) fn resolve_relative(graph: &mut crate::ir::Graph, now: i64) {
+    for node in &mut graph.nodes {
+        if !is_connector(&node.op) {
+            continue;
+        }
+        for key in ["start", "end"] {
+            let when = node
+                .params
+                .get(key)
+                .and_then(Value::as_str)
+                .and_then(|t| crate::time::When::parse(t).ok())
+                .filter(|w| w.is_relative());
+            if let Some(w) = when {
+                let at = crate::time::format_time(w.at(now));
+                node.params.insert(key.to_string(), Value::String(at));
+            }
+        }
+    }
 }
 
 /// A plugin error out of a `graph.add` error, for the calls that run after `add` succeeded.

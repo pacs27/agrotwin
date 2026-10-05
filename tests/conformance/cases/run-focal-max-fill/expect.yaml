@@ -1,0 +1,13 @@
+# Neighbourhood max (3x3, clipped at the edges, nodata skipped) and fill nodata (inverse distance
+# squared within 1 pixel: the gap at the centre is the mean of its 4 direct and 4 diagonal
+# neighbours, weighted 1 and 1/2). The same for every tile size: both declare their halo.
+run: true
+inputs:
+  a: { width: 3, height: 3, data: [1, 2, 3, 4, null, 6, 7, 8, 9] }
+tiles: [1, 2, 256]
+tolerance: 1.0e-9
+outputs:
+  most:
+    data: [4, 6, 6, 8, 9, 9, 8, 9, 9]
+  filled:
+    data: [1, 2, 3, 4, 5, 6, 7, 8, 9]

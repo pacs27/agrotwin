@@ -3,6 +3,7 @@
 import base64
 import json
 import math
+import shutil
 import struct
 import subprocess
 import sys
@@ -238,3 +239,140 @@ def test_the_command_starts_a_server():
         proc.terminate()
         proc.wait(timeout=10)
     assert proc.returncode is not None
+
+
+def test_a_geotiff_is_imported_for_an_input_and_read_when_it_runs(server, tmp_path):
+    tif = tmp_path / "drone.tif"
+    georef = {"geo_transform": [500000, 10, 0, 4200020, 0, -10], "projection": "EPSG:32630"}
+    agrotwin.write(str(tif), (3, 2, [0.1, 0.2, 0.3, 0.4, 0.5, math.nan]), georef)
+    body = {
+        "id": "drone",
+        "filename": "Drone NDVI.TIF",
+        "data": base64.b64encode(tif.read_bytes()).decode(),
+    }
+    status, answer = call(server, "/api/import", body)
+    assert status == 200, answer
+    assert answer["params"] == GRID
+    assert (tmp_path / "data" / "drone.tif").is_file()  # next to the twin file
+
+    nodes = [
+        {"id": "drone", "op": "core/input@1", "params": {"units": "1", **answer["params"]}},
+        {"id": "twice", "op": "core/expr@1", "inputs": ["drone"], "params": {"expr": "2 * drone"}},
+    ]
+    status, out = call(server, "/api/run", {"graph": {"ir": "agrotwin/1", "nodes": nodes}})
+    assert status == 200, out
+    assert out["layers"]["twice"]["values"] == pytest.approx([0.2, 0.4, 0.6, 0.8, 1.0, None])
+
+    for bad in ({**body, "filename": "drone.png"}, {**body, "id": "../x"}):
+        status, answer = call(server, "/api/import", bad)
+        assert status == 400 and answer["error"]["fix"], answer
+
+
+@pytest.mark.skipif(shutil.which("gdal_translate") is None, reason="needs GDAL's tools")
+def test_a_multiband_geotiff_is_one_input_per_band(server, tmp_path):
+    georef = {"geo_transform": [500000, 10, 0, 4200020, 0, -10], "projection": "EPSG:32630"}
+    bands = []
+    for k in range(3):
+        bands.append(str(tmp_path / f"b{k}.tif"))
+        agrotwin.write(bands[-1], (3, 2, [k + 0.1 * i for i in range(6)]), georef)
+    vrt, tif = str(tmp_path / "rgb.vrt"), tmp_path / "ortho.tif"
+    subprocess.run(["gdalbuildvrt", "-q", "-separate", vrt, *bands], check=True)
+    subprocess.run(
+        ["gdal_translate", "-q", "-colorinterp", "red,green,blue", vrt, str(tif)], check=True
+    )
+    body = {
+        "id": "ortho",
+        "filename": "ortho.tif",
+        "data": base64.b64encode(tif.read_bytes()).decode(),
+    }
+    status, answer = call(server, "/api/import", body)
+    assert status == 200, answer
+    assert answer["params"] == GRID
+    assert answer["nodes"] == ["ortho_red", "ortho_green", "ortho_blue"]
+    assert not (tmp_path / "data" / "ortho.tif").exists()
+
+    nodes = [
+        {"id": n, "op": "core/input@1", "params": {"units": "1", **answer["params"]}}
+        for n in answer["nodes"]
+    ]
+    exg = {"expr": "2 * ortho_green - ortho_red - ortho_blue"}
+    nodes.append({"id": "exg", "op": "core/expr@1", "inputs": answer["nodes"], "params": exg})
+    want = ["ortho_red", "ortho_blue", "exg"]
+    status, out = call(
+        server, "/api/run", {"graph": {"ir": "agrotwin/1", "nodes": nodes}, "want": want}
+    )
+    assert status == 200, out
+    assert out["layers"]["ortho_red"]["values"] == pytest.approx([0.1 * i for i in range(6)])
+    assert out["layers"]["ortho_blue"]["values"] == pytest.approx([2 + 0.1 * i for i in range(6)])
+    assert out["layers"]["exg"]["values"] == pytest.approx([0.0] * 6)
+
+
+SCALED = """\
+ir: agrotwin/1
+flow:
+  op: acme/scaled@1
+  inputs: [x]
+  params:
+    factor: { set: k.value }
+  output: out
+nodes:
+  - { id: x, op: core/input@1, params: { units: "1" } }
+  - { id: k, op: core/const@1, params: { value: 2 } }
+  - { id: out, op: core/mul@1, inputs: [x, k] }
+"""
+
+# Sorted before the flow it uses: it is registered once that one is.
+TWICE = """\
+ir: agrotwin/1
+flow: { op: acme/twice@1, inputs: [y], output: second }
+nodes:
+  - { id: y, op: core/input@1, params: { units: "1" } }
+  - { id: first, op: acme/scaled@1, inputs: [y] }
+  - { id: second, op: acme/scaled@1, inputs: [first], params: { factor: 5 } }
+"""
+
+
+def test_flows_in_a_folder_are_steps_of_any_twin(tmp_path):
+    flows = tmp_path / "flows"
+    flows.mkdir()
+    (flows / "a_twice.twin.yaml").write_text(TWICE)
+    (flows / "scaled.twin.yaml").write_text(SCALED)
+    (flows / "broken.twin.yaml").write_text(SCALED.replace("k.value", "k.colour"))
+    (flows / "plain.twin.yaml").write_text(
+        "ir: agrotwin/1\nnodes:\n  - {id: a, op: core/const@1}\n"
+    )
+    s = agrotwin.Server(port=0, flows=[flows, tmp_path / "missing"]).start()
+    try:
+        assert [(p.name, "colour" in why) for p, why in s.flow_errors] == [
+            ("broken.twin.yaml", True)
+        ]
+        _, doc = call(s, "/api/describe")
+        ops = {o["op"]: o for o in doc["ops"]}
+        assert ops["acme/twice@1"]["sector"] == "flows"
+        assert ops["acme/scaled@1"]["params"][0]["default"] == 2
+        assert "agrotwin/count_trees@1" in ops  # built in
+        g = {
+            "ir": "agrotwin/1",
+            "nodes": [
+                {"id": "a", "op": "core/input@1", "params": {"units": "1"}},
+                {"id": "t", "op": "acme/twice@1", "inputs": ["a"]},
+            ],
+        }
+        status, answer = call(
+            s, "/api/run", {"graph": g, "want": ["t", "t__first"], "inputs": {"a": [1, 1, [3]]}}
+        )
+        assert status == 200, answer
+        layers = answer["layers"]
+        assert layers["t"]["values"] == [30] and layers["t__first"]["values"] == [6]
+    finally:
+        s.shutdown()
+        s.server_close()
+
+
+def test_a_flow_is_registered_from_python():
+    plugins = agrotwin.Plugins()
+    assert plugins.add_flow(SCALED) == "acme/scaled@1"
+    assert "acme/scaled@1" in plugins.flows() and "agrotwin/count_trees@1" in plugins.flows()
+    with pytest.raises(agrotwin.AgrotwinError) as e:
+        plugins.add_flow(SCALED)
+    assert e.value.where == "/flow/op" and e.value.fix

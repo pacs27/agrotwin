@@ -1,0 +1,8 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]}
+  # LiDAR heights hold no vegetation index; the fix lists vegetation_height, building_height and surface
+  - {id: green, op: pnoa/lidar@1, inputs: [plot], params: {product: ndvi}}

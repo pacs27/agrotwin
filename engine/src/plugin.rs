@@ -149,16 +149,19 @@ pub trait Operator: Send + Sync {
 #[derive(Clone)]
 pub struct Registry {
     ops: BTreeMap<String, Arc<dyn Operator>>,
+    flows: BTreeMap<String, Arc<crate::flow::Flow>>,
 }
 
 impl fmt::Debug for Registry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list().entries(self.ops.keys()).finish()
+        f.debug_list()
+            .entries(self.ops.keys().chain(self.flows.keys()))
+            .finish()
     }
 }
 
 /// `namespace/name@version` with lowercase `[a-z0-9_]` words and a numeric version.
-fn valid_op_id(op: &str) -> bool {
+pub(crate) fn valid_op_id(op: &str) -> bool {
     let word = |s: &str| {
         !s.is_empty()
             && s.bytes()
@@ -183,14 +186,53 @@ impl Registry {
     pub fn new() -> Self {
         let mut registry = Self::empty();
         crate::connectors::register(&mut registry);
+        for flow in crate::flow::builtin() {
+            registry
+                .register_flow(flow.clone())
+                .expect("built-in flows have their own ops");
+        }
         registry
     }
 
-    /// A registry with no ops at all, not even the built-in connectors.
+    /// A registry with no ops at all, not even the built-in connectors and flows.
     pub fn empty() -> Self {
         Self {
             ops: BTreeMap::new(),
+            flows: BTreeMap::new(),
         }
+    }
+
+    /// Reads a flow file ([`crate::flow`]) against the ops registered so far and registers it.
+    /// Returns its op id.
+    pub fn add_flow(&mut self, text: &str) -> Result<String, Error> {
+        let flow = crate::flow::Flow::parse(text, &Arc::new(self.clone()))?;
+        let id = flow.op.clone();
+        self.register_flow(flow)?;
+        Ok(id)
+    }
+
+    /// Registers a flow already read. Its op must not be taken by an op or another flow.
+    pub fn register_flow(&mut self, flow: crate::flow::Flow) -> Result<(), Error> {
+        if self.ops.contains_key(&flow.op) || self.flows.contains_key(&flow.op) {
+            return Err(Error {
+                code: crate::graph::Code::InvalidParam,
+                r#where: "/flow/op".to_string(),
+                detail: format!("`{}` is already registered", flow.op),
+                fix: vec!["name each flow once, or bump its version (`@2`)".to_string()],
+            });
+        }
+        self.flows.insert(flow.op.clone(), Arc::new(flow));
+        Ok(())
+    }
+
+    /// The flow registered as `op`.
+    pub fn flow(&self, op: &str) -> Option<&Arc<crate::flow::Flow>> {
+        self.flows.get(op)
+    }
+
+    /// Registered flow ids, sorted.
+    pub fn flow_ids(&self) -> Vec<&str> {
+        self.flows.keys().map(String::as_str).collect()
     }
 
     /// Registers an operator. The op id must be `namespace/name@version`, outside `core/` (which
@@ -233,7 +275,7 @@ impl Registry {
                 "only a source (`inputs: (0, 0)`) can have `times`; an op over time is `temporal`",
             );
         }
-        if self.ops.contains_key(&id) {
+        if self.ops.contains_key(&id) || self.flows.contains_key(&id) {
             return reject(
                 format!("`{id}` is already registered"),
                 "register each op once, or bump its version (`@2`)",

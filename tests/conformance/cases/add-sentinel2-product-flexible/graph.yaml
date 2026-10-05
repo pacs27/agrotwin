@@ -1,0 +1,12 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.951], [-3.001, 37.949]]]}
+  # an index in any case, with spaces: read as `ndre`, the variable the layer holds
+  - {id: vigour, op: sentinel2/l2a@1, inputs: [plot], params: {product: " NDRE ", start: "2026-09-01", end: "2026-09-30"}}
+  # a band by its Sentinel-2 code: read as `nir`, a reflectance
+  - {id: nir, op: sentinel2/l2a@1, inputs: [plot], params: {product: B08, start: "2026-09-01", end: "2026-09-30"}}
+  # no product: NDVI
+  - {id: green, op: sentinel2/l2a@1, inputs: [plot], params: {start: "2026-09-01", end: "2026-09-30"}}

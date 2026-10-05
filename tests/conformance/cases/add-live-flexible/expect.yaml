@@ -1,0 +1,7 @@
+add: true
+specs:
+  moisture: {kind: source, units: m3/m3, freq: PT1H, crs: "EPSG:4326"}
+  gauge: {kind: source, units: mm, freq: P1D}
+normalized:
+  moisture: {broker: "mqtt://broker.local:1883", topic: "farm/{sensor}/moisture", crs: "EPSG:4326", value: /soil/v, freq: PT1H, stat: max, qos: "1"}
+  gauge: {path: rain, time: /at, freq: P1D, keep: P90D}

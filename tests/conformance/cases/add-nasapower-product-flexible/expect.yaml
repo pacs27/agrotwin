@@ -1,0 +1,11 @@
+add: true
+specs:
+  plot: {kind: shape, crs: "EPSG:4326"}
+  air: {kind: source, variable: air_temperature, units: Cel, freq: P1D, crs: "EPSG:32630", resolution: 10m}
+  rain: {kind: source, variable: rain, units: mm, freq: P1D, crs: "EPSG:32630", resolution: 10m}
+  hot: {kind: source, variable: tmax, units: Cel, freq: P1D, crs: "EPSG:32630", resolution: 10m}
+  sun: {kind: source, variable: solar_radiation, units: MJ/m2/d, freq: P1D, crs: "EPSG:32630", resolution: 10m}
+normalized:
+  rain: {product: rain}
+  hot: {product: tmax}
+  sun: {product: solar_radiation}

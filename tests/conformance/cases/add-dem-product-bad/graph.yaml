@@ -1,0 +1,8 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.951], [-3.001, 37.949]]]}
+  # an elevation model gives no vegetation index; the fix lists elevation, slope and aspect
+  - {id: green, op: copernicus/dem@1, inputs: [plot], params: {product: ndvi}}

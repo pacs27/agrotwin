@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: ndvi, op: core/input@1, params: { units: "1", variable: ndvi } }
+  # 0.4 to 0.5 would be in two rows
+  - { id: classes, op: core/reclassify@1, inputs: [ndvi], params: { table: [[0, 0.5, 1], [0.4, 1, 2]] } }

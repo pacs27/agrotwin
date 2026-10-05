@@ -99,7 +99,9 @@ fn graph() -> Graph {
         area: None,
         period: None,
         crop: None,
+        flow: None,
         triggers: vec![],
+        endpoints: vec![],
         scenarios: Default::default(),
         nodes: vec![
             node("rain", "core/input@1", &[], json!({"units": "mm"})),
@@ -318,7 +320,9 @@ fn a_source_is_told_which_window_to_fill() {
         area: None,
         period: None,
         crop: None,
+        flow: None,
         triggers: vec![],
+        endpoints: vec![],
         scenarios: Default::default(),
         nodes: vec![
             node("grid", "core/input@1", &[], json!({"units": "mm"})),
@@ -396,7 +400,9 @@ fn a_temporal_plugin_sees_the_whole_series_and_feeds_other_ops() {
         area: None,
         period: None,
         crop: None,
+        flow: None,
         triggers: vec![],
+        endpoints: vec![],
         scenarios: Default::default(),
         nodes: vec![
             node(

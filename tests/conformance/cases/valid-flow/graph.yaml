@@ -1,0 +1,15 @@
+# A twin that is also a flow: other twins use it as the op acme/scaled@1, with what they connect
+# in place of `x`, and `factor` setting the value of `k`.
+ir: agrotwin/1
+flow:
+  op: acme/scaled@1
+  title: Scaled
+  summary: A layer times a factor.
+  inputs: [x]
+  params:
+    factor: { set: k.value, summary: What to multiply by. }
+  output: out
+nodes:
+  - { id: x, op: core/input@1, params: { units: "1" } }
+  - { id: k, op: core/const@1, params: { value: 2 } }
+  - { id: out, op: core/mul@1, inputs: [x, k] }

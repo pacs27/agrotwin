@@ -627,6 +627,40 @@ impl Drop for RasterHttp {
     }
 }
 
+/// Runs `f` with GDAL config options set for this thread only (`GDAL_HTTP_AUTH`,
+/// `GDAL_HTTP_BEARER`, cookie files…), as the reads `f` makes on this thread need them: an
+/// archive that asks for a login gets it, and other threads and other reads never see it. The
+/// options this thread had before are put back afterwards. They override a value the user set
+/// for the whole process, for these reads only.
+pub fn with_http<T>(options: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
+    struct Restore(Vec<(CString, Option<CString>)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            for (key, before) in self.0.iter().rev() {
+                let value = before.as_ref().map_or(ptr::null(), |v| v.as_ptr());
+                // SAFETY: both strings live in `self` for the call; GDAL copies the value.
+                unsafe { sys::CPLSetThreadLocalConfigOption(key.as_ptr(), value) };
+            }
+        }
+    }
+    init();
+    let mut restore = Restore(Vec::new());
+    for (key, value) in options {
+        let (Ok(key), Ok(value)) = (CString::new(*key), CString::new(*value)) else {
+            continue;
+        };
+        // SAFETY: `key` and `value` are valid NUL-terminated strings for the calls; the value
+        // read back is copied at once, before anything can change it.
+        unsafe {
+            let before = sys::CPLGetThreadLocalConfigOption(key.as_ptr(), ptr::null());
+            let before = (!before.is_null()).then(|| CStr::from_ptr(before).to_owned());
+            sys::CPLSetThreadLocalConfigOption(key.as_ptr(), value.as_ptr());
+            restore.0.push((key, before));
+        }
+    }
+    f()
+}
+
 /// GDAL's name for a remote raster: `https://...` is read in ranges through `/vsicurl/`;
 /// anything else is used as given.
 fn remote(location: &str) -> String {
@@ -724,22 +758,89 @@ pub fn fetch(location: &str) -> Result<Vec<u8>, Error> {
     }
 }
 
+/// A raster held in memory under `name` (a `/vsimem/` path) while it is alive, for bytes that
+/// came over the network and are not a file GDAL can read in ranges (a WCS answer).
+pub struct InMemory {
+    name: CString,
+    _bytes: Vec<u8>,
+}
+
+impl InMemory {
+    pub fn new(name: &str, bytes: Vec<u8>) -> Result<Self, Error> {
+        init();
+        let c = c_path(Path::new(name))?;
+        let mut bytes = bytes;
+        // SAFETY: `c` is a valid path; GDAL reads `bytes` in place (not taking ownership, the last
+        // argument is FALSE), and `bytes` lives as long as this value, which unlinks the file
+        // before dropping them.
+        let handle = unsafe {
+            sys::VSIFileFromMemBuffer(
+                c.as_ptr(),
+                bytes.as_mut_ptr(),
+                bytes.len() as sys::vsi_l_offset,
+                0,
+            )
+        };
+        if handle.is_null() {
+            return Err(Error {
+                detail: format!("cannot hold {name} in memory"),
+                fix: "use a /vsimem/ path".to_string(),
+            });
+        }
+        // SAFETY: the handle was just opened and is closed once; the file stays until unlinked.
+        unsafe { sys::VSIFCloseL(handle) };
+        Ok(Self {
+            name: c,
+            _bytes: bytes,
+        })
+    }
+
+    pub fn path(&self) -> &str {
+        self.name.to_str().unwrap_or_default()
+    }
+}
+
+impl Drop for InMemory {
+    fn drop(&mut self) {
+        // SAFETY: the name is a valid NUL-terminated path created in `new`.
+        unsafe { sys::VSIUnlink(self.name.as_ptr()) };
+    }
+}
+
 /// Reprojects band 1 of the raster at `location` (a path or an `http(s)://` URL, read in ranges
 /// so only the blocks under `dst` travel) onto the grid of `dst` with GDAL's `gdalwarp`. The
 /// file's nodata value becomes `NaN`, and so does a pixel with nothing under it. Values are the
 /// file's, as stored (no scale or offset applied). For a coarser grid GDAL reads the overview
 /// closest to it.
 pub fn warp_from(location: &str, dst: &mut Image, method: Resample) -> Result<(), Error> {
+    warp_mosaic(&[location], dst, method)
+}
+
+/// [`warp_from`] over several files that tile one surface (the tiles of an elevation model, in
+/// one CRS): they are joined first into one virtual mosaic (`gdalbuildvrt`), so a pixel near the
+/// edge of a tile is resampled from the pixels of both, not from one side only. Where tiles
+/// overlap, the last one with a value wins.
+pub fn warp_mosaic(locations: &[&str], dst: &mut Image, method: Resample) -> Result<(), Error> {
     if dst.width == 0 || dst.height == 0 {
         return Err(Error {
             detail: "cannot warp onto an empty grid".to_string(),
             fix: "give the grid at least one pixel".to_string(),
         });
     }
+    let Some(&location) = locations.first() else {
+        return Err(Error {
+            detail: "nothing to warp from".to_string(),
+            fix: "give at least one file".to_string(),
+        });
+    };
     init();
-    let name = remote(location);
-    let _http = (name != location).then(RasterHttp::set);
-    let c = c_path(Path::new(&name))?;
+    let names: Vec<String> = locations.iter().map(|l| remote(l)).collect();
+    let any_remote = names.iter().zip(locations).any(|(n, l)| n != l);
+    let _http = any_remote.then(RasterHttp::set);
+    let paths = names
+        .iter()
+        .map(|n| c_path(Path::new(n)))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut out = vec![f64::NAN; dst.width * dst.height];
     let target = mem_dataset(dst, &mut out)?;
     let alg = match method {
@@ -750,12 +851,27 @@ pub fn warp_from(location: &str, dst: &mut Image, method: Resample) -> Result<()
         Resample::Min => c"min",
         Resample::Max => c"max",
     };
-    // SAFETY: strings are valid for the calls; the source dataset is closed by its guard, the
-    // option list and the warp options are built and destroyed here, and `out` holds
+    // SAFETY: strings (and the array of pointers to them given to GDALBuildVRT) are valid for
+    // the calls; the source dataset (a file, or the virtual mosaic of several) is closed by its
+    // guard, the option list and the warp options are built and destroyed here, and `out` holds
     // width*height f64.
     unsafe {
         sys::CPLErrorReset();
-        let handle = sys::GDALOpen(c.as_ptr(), sys::GDALAccess::GA_ReadOnly);
+        let handle = if let [c] = paths.as_slice() {
+            sys::GDALOpen(c.as_ptr(), sys::GDALAccess::GA_ReadOnly)
+        } else {
+            let pointers: Vec<*const std::os::raw::c_char> =
+                paths.iter().map(|c| c.as_ptr()).collect();
+            let mut usage: c_int = 0;
+            sys::GDALBuildVRT(
+                c"".as_ptr(),
+                pointers.len() as c_int,
+                ptr::null_mut(),
+                pointers.as_ptr(),
+                ptr::null(),
+                &mut usage,
+            )
+        };
         if handle.is_null() {
             return Err(fail("cannot read", Path::new(location)));
         }
@@ -791,9 +907,11 @@ pub fn warp_from(location: &str, dst: &mut Image, method: Resample) -> Result<()
         sys::GDALWarpAppOptionsFree(options);
         if result.is_null() {
             let e = fail("cannot warp", Path::new(location));
-            if name != location {
-                // A block cut short by the network must not be served again from GDAL's cache.
-                sys::VSICurlPartialClearCache(c.as_ptr());
+            for ((name, location), c) in names.iter().zip(locations).zip(&paths) {
+                if name != location {
+                    // A block cut short by the network must not be served again from GDAL's cache.
+                    sys::VSICurlPartialClearCache(c.as_ptr());
+                }
             }
             return Err(e);
         }
@@ -847,6 +965,136 @@ mod tests {
         assert!(dst.data[3].is_nan());
         let e = warp_from("/vsimem/nope.tif", &mut dst, Resample::Nearest).unwrap_err();
         assert!(e.detail.contains("nope") && !e.fix.is_empty());
+    }
+
+    #[test]
+    fn tiles_are_joined_before_they_are_resampled() {
+        // A ramp rising 1 every 10 m to the east, cut into two tiles that meet at x = 500 040.
+        let tile = |x0: f64, first: f64| Image {
+            width: 4,
+            height: 2,
+            data: (0..8).map(|i| first + (i % 4) as f64).collect(),
+            geo_transform: [x0, 10.0, 0.0, 4_600_000.0, 0.0, -10.0],
+            projection_wkt: "EPSG:32630".to_string(),
+        };
+        write_geotiff("/vsimem/mosaic-w.tif", &tile(500_000.0, 0.0)).unwrap();
+        write_geotiff("/vsimem/mosaic-e.tif", &tile(500_040.0, 4.0)).unwrap();
+        // 5 m pixels across the seam: bilinear between pixel centres of both tiles.
+        let mut dst = Image {
+            width: 4,
+            height: 1,
+            data: vec![],
+            geo_transform: [500_030.0, 5.0, 0.0, 4_599_995.0, 0.0, -5.0],
+            projection_wkt: "EPSG:32630".to_string(),
+        };
+        warp_mosaic(
+            &["/vsimem/mosaic-w.tif", "/vsimem/mosaic-e.tif"],
+            &mut dst,
+            Resample::Bilinear,
+        )
+        .unwrap();
+        // Centres at 500 032.5, 037.5, 042.5, 047.5 m: 2.75, 3.25, 3.75, 4.25 on the ramp.
+        for (v, want) in dst.data.iter().zip([2.75, 3.25, 3.75, 4.25]) {
+            assert!((v - want).abs() < 1e-9, "{:?}", dst.data);
+        }
+        assert!(warp_mosaic(&[], &mut dst, Resample::Nearest).is_err());
+    }
+
+    /// Serves `body` over HTTP on 127.0.0.1 (byte ranges included), recording the
+    /// `Authorization` header of each request; stops after `requests` of them.
+    fn serve(body: Vec<u8>, requests: usize) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/a.tif", listener.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(requests) {
+                let Ok(mut stream) = stream else { break };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut auth, mut range) = (String::new(), None);
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    let lower = line.to_ascii_lowercase();
+                    if lower.starts_with("authorization:") {
+                        auth = line["authorization:".len()..].trim().to_string();
+                    }
+                    if let Some(r) = lower.strip_prefix("range: bytes=") {
+                        let (a, b) = r.trim().split_once('-').unwrap();
+                        let a: usize = a.parse().unwrap();
+                        let b = b
+                            .parse::<usize>()
+                            .map_or(body.len() - 1, |b| b.min(body.len() - 1));
+                        range = Some((a, b));
+                    }
+                }
+                let _ = tx.send(auth);
+                let (status, part) = match range {
+                    Some((a, b)) => (
+                        format!(
+                            "206 Partial Content\r\nContent-Range: bytes {a}-{b}/{}",
+                            body.len()
+                        ),
+                        &body[a..=b],
+                    ),
+                    None => ("200 OK".to_string(), &body[..]),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                    part.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(part);
+            }
+        });
+        (url, rx)
+    }
+
+    #[test]
+    fn a_login_reaches_the_reads_on_its_thread_only() {
+        let path = std::env::temp_dir().join(format!("agrotwin-auth-{}.tif", std::process::id()));
+        write_geotiff(&path, &image()).unwrap();
+        let body = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let grid = || Image {
+            width: 3,
+            height: 2,
+            data: vec![],
+            geo_transform: [500_000.0, 10.0, 0.0, 4_600_000.0, 0.0, -10.0],
+            projection_wkt: "EPSG:32630".to_string(),
+        };
+        // With a bearer token: every request carries it.
+        let (url, asked) = serve(body.clone(), 64);
+        let mut dst = grid();
+        with_http(
+            &[
+                ("GDAL_HTTP_AUTH", "BEARER"),
+                ("GDAL_HTTP_BEARER", "test-token"),
+            ],
+            || warp_from(&url, &mut dst, Resample::Nearest),
+        )
+        .unwrap();
+        assert_eq!(dst.data[5], 6.5);
+        let headers: Vec<String> = asked.try_iter().collect();
+        assert!(!headers.is_empty());
+        assert!(
+            headers.iter().all(|h| h == "Bearer test-token"),
+            "{headers:?}"
+        );
+        // Afterwards, and without it, no request does.
+        let key = c"GDAL_HTTP_BEARER";
+        // SAFETY: a static literal; the returned pointer is only tested for NULL.
+        assert!(unsafe { sys::CPLGetConfigOption(key.as_ptr(), ptr::null()) }.is_null());
+        let (url, asked) = serve(body, 64);
+        let mut dst = grid();
+        warp_from(&url, &mut dst, Resample::Nearest).unwrap();
+        let headers: Vec<String> = asked.try_iter().collect();
+        assert!(
+            !headers.is_empty() && headers.iter().all(String::is_empty),
+            "{headers:?}"
+        );
     }
 
     #[test]

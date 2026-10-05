@@ -1,0 +1,4 @@
+ir: agrotwin/1
+nodes:
+  # credentials never live in the twin: the fix names the environment variables to set
+  - {id: moisture, op: mqtt/subscribe@1, params: {broker: "mqtt://farm:secret@broker.local", topic: farm/moisture}}

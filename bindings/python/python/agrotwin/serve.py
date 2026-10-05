@@ -22,14 +22,23 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
     PUT  /api/twin     {graph}    writes that file, canonically
     POST /api/tick     {now?}     ticks the triggers saved in that file once, at `now` (default:
                                   the time it is), and says what fired and when each fires next
+    POST /api/import   {id, filename, data}
+                                  keeps a GeoTIFF (`data` in base64) as the data of the
+                                  `core/input` node `id`, and says the params that place it
+                                  (`crs`, `resolution`, `bbox`) and the `nodes` it fills: `[id]`,
+                                  or one per band of a multi-band file (`id_red`, `id_green`,
+                                  `id_nir`, or `id_b4` where GDAL does not name the band), each
+                                  kept as its own one-band file
     GET  /files/<path>            a file written by /api/output
     GET  /<path>                  the web editor (`web`), when there is one
 
 `inputs` binds `core/input` layers as `agrotwin.run` does: `{id: [width, height, values]}`, or
-with the times of a series as a fourth item. Errors answer `{"error": {code, where, detail, fix}}`:
+with the times of a series as a fourth item. A `core/input` node the request does not bind reads
+the file `/api/import` kept for it, `<id>.tif` in the folder of data: `data/` next to the twin
+file, or under the outputs when there is none. Errors answer `{"error": {code, where, detail, fix}}`:
 422 for what the engine refused, 400 for a body that is not what the route reads, 404 for a path
 it does not serve. The server listens on 127.0.0.1 by default and writes only under its folder of
-outputs and to its twin file, and where the triggers saved in that file write: `/api/tick` takes
+outputs, its folder of data and its twin file, and where the triggers saved in that file write: `/api/tick` takes
 no graph, so a request cannot choose a path or a device.
 """
 
@@ -40,6 +49,9 @@ import hashlib
 import json
 import math
 import mimetypes
+import re
+import shutil
+import subprocess
 import tempfile
 import threading
 from datetime import UTC, datetime
@@ -52,6 +64,20 @@ from . import _native
 
 # What `/api/output` writes, and the extension of its files (trigger outputs say the same).
 _FILES = {"cog": "tif", "geojson": "geojson", "isoxml": "zip"}
+# What `/api/import` keeps, and the ids it keeps it for (a file name, and a node id).
+_RASTERS = (".tif", ".tiff")
+_ID = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+# GDAL's colour interpretation of a band, as the word that ends the id of its node.
+_COLOURS = {
+    "red": "red",
+    "green": "green",
+    "blue": "blue",
+    "nir": "nir",
+    "rededge": "rededge",
+    "swir": "swir",
+    "gray": "gray",
+}
 _INDEX = """<!doctype html>
 <meta charset="utf-8">
 <title>agrotwin</title>
@@ -90,8 +116,10 @@ class Server(ThreadingHTTPServer):
 
     `twin` is a `.twin.yaml` file the editor opens and saves, `cache` a folder (or an
     `agrotwin.Cache`) shared by every run, `outputs` the folder `/api/output` writes to (a new
-    temporary one by default), `web` a folder of static files served at `/`, and `plugins` the
-    ops registered from Python that graphs may call.
+    temporary one by default), `web` a folder of static files served at `/`, `plugins` the
+    ops registered from Python that graphs may call, and `flows` folders of flows (`.twin.yaml`
+    files with a `flow:` block) registered as steps too; `flow_errors` lists the files that are
+    not flows the engine accepts, each with why.
     """
 
     daemon_threads = True
@@ -105,6 +133,7 @@ class Server(ThreadingHTTPServer):
         outputs: str | Path | None = None,
         web: str | Path | None = None,
         plugins: _native.Plugins | None = None,
+        flows: list[str | Path] | None = None,
     ):
         super().__init__((host, port), _Handler)
         self.twin = Path(twin) if twin is not None else None
@@ -118,6 +147,7 @@ class Server(ThreadingHTTPServer):
         self.outputs.mkdir(parents=True, exist_ok=True)
         self.web = Path(web).resolve() if web is not None else None
         self.plugins = plugins if plugins is not None else _native.Plugins()
+        self.flow_errors = load_flows(self.plugins, flows or [])
         # The triggers last ticked and what they remember between ticks; new triggers start over.
         self._ticks: tuple[list, list] = ([], [])
         self._tick_lock = threading.Lock()
@@ -158,7 +188,7 @@ class Server(ThreadingHTTPServer):
     def run(self, body) -> dict:
         out, report = _native.run(
             _field(body, "graph"),
-            _inputs(body),
+            self._inputs(body, _field(body, "graph")),
             body.get("want"),
             self.plugins,
             cache=self.cache,
@@ -184,7 +214,8 @@ class Server(ThreadingHTTPServer):
         item = {"layer": layer, "format": format, "uri": uri}
         if body.get("options"):
             item["options"] = body["options"]
-        written, report = _native.output(graph, item, _inputs(body), self.plugins, cache=self.cache)
+        inputs = self._inputs(body, graph)
+        written, report = _native.output(graph, item, inputs, self.plugins, cache=self.cache)
         files = [
             f"/files/{Path(p).resolve().relative_to(self.outputs).as_posix()}" for p in written
         ]
@@ -194,7 +225,8 @@ class Server(ThreadingHTTPServer):
         graph, layer = _field(body, "graph"), _field(body, "layer")
         if body.get("scenario") is not None:
             graph = self._scenario(graph, body["scenario"])
-        out, report = _native.view(graph, layer, _inputs(body), self.plugins, cache=self.cache)
+        inputs = self._inputs(body, graph)
+        out, report = _native.view(graph, layer, inputs, self.plugins, cache=self.cache)
         out["values"] = [base64.b64encode(v).decode("ascii") for v in out["values"]]
         return {**out, "report": report}
 
@@ -247,6 +279,47 @@ class Server(ThreadingHTTPServer):
         after = [_native.next_time(t["every"], now) if "every" in t else None for t in canonical]
         return {"now": now, "fired": fired, "report": report, "next": after}
 
+    @property
+    def data(self) -> Path:
+        """Where `/api/import` keeps the files of `core/input` nodes."""
+        return (self.twin.parent if self.twin is not None else self.outputs) / "data"
+
+    def import_(self, body) -> dict:
+        node, name, data = _field(body, "id"), _field(body, "filename"), _field(body, "data")
+        if not isinstance(node, str) or not _ID.match(node):
+            raise BadRequest(f"`{node}` is not a node id", "send the id of a `core/input` node")
+        if Path(str(name)).suffix.lower() not in _RASTERS:
+            raise BadRequest(
+                f"`{name}` is not a GeoTIFF", "import a raster as a `.tif` or `.tiff` file"
+            )
+        self.data.mkdir(parents=True, exist_ok=True)
+        target = self.data / f"{node}.tif"
+        target.write_bytes(base64.b64decode(data))
+        spec = _native.read_file(str(target), "1")["spec"]
+        params = {k: spec[k] for k in ("crs", "resolution", "bbox") if spec.get(k) is not None}
+        if len(params) < 3:
+            target.unlink()
+            raise BadRequest(
+                f"`{name}` has no grid the engine can place: it is rotated, its pixels are not "
+                "square, or its CRS has no known unit",
+                "warp it first to a north-up grid in metres or degrees (QGIS: Warp, or "
+                "`gdalwarp -t_srs EPSG:25830 -tr 10 10 in.tif out.tif`)",
+            )
+        bands = _band_names(target)
+        if len(bands) < 2:
+            return {"params": params, "file": target.name, "nodes": [node]}
+        nodes = []
+        for i, word in bands:
+            band = f"{node}_{word}"
+            _gdal("gdal_translate", "-q", "-b", str(i), str(target), str(self.data / f"{band}.tif"))
+            nodes.append(band)
+        target.unlink()
+        return {"params": params, "file": target.name, "nodes": nodes}
+
+    def _inputs(self, body, graph) -> dict:
+        """The request's `inputs`, and the files kept for the `core/input` nodes it leaves out."""
+        return kept_inputs(graph, self.data, _inputs(body))
+
     def _twin_file(self) -> Path:
         if self.twin is None:
             raise BadRequest(
@@ -269,7 +342,83 @@ _ROUTES = {
     ("GET", "/api/twin"): Server.get_twin,
     ("PUT", "/api/twin"): Server.put_twin,
     ("POST", "/api/tick"): Server.tick,
+    ("POST", "/api/import"): Server.import_,
 }
+
+
+def kept_inputs(graph, folder: Path, inputs: dict | None = None, now: str | None = None) -> dict:
+    """`inputs`, and for each `core/input` node of `graph` they leave out, the file kept for it
+    in `folder` (`<id>.tif`, as `/api/import` keeps it), when there is one; for each live node
+    (`http/webhook@1`, `mqtt/subscribe@1`), the readings kept for it (`<id>.jsonl`) as they are
+    at `now` (default the clock)."""
+    inputs = dict(inputs or {})
+    if isinstance(graph, dict):
+        for id, series in _native.live_inputs(graph, str(folder), now).items():
+            inputs.setdefault(id, series)
+    for node in graph.get("nodes", []) if isinstance(graph, dict) else []:
+        path = folder / f"{node.get('id')}.tif"
+        is_input = node.get("op", "").startswith("core/input@")
+        if is_input and node["id"] not in inputs and path.is_file():
+            units = (node.get("params") or {}).get("units", "1")
+            read = _native.read_file(str(path), units)
+            inputs[node["id"]] = (read["width"], read["height"], read["data"])
+    return inputs
+
+
+def load_flows(plugins: _native.Plugins, folders: list[str | Path]) -> list[tuple[Path, str]]:
+    """Registers the flows (`.twin.yaml` files with a `flow:` block) found in `folders`, a flow
+    after the flows it uses. Returns the files that are not flows the engine accepts, each with
+    why; a folder that does not exist holds none."""
+    files = sorted(
+        f for d in folders if Path(d).is_dir() for f in Path(d).expanduser().glob("*.twin.yaml")
+    )
+    pending: dict[Path, str] = {}
+    for f in files:
+        text = f.read_text()
+        if any(line.startswith("flow:") for line in text.splitlines()):
+            pending[f] = text
+    errors: dict[Path, str] = {}
+    while pending:
+        progress = False
+        for f, text in list(pending.items()):
+            try:
+                plugins.add_flow(text)
+            except _native.AgrotwinError as e:
+                errors[f] = f"{getattr(e, 'detail', e)} (fix: {'; '.join(getattr(e, 'fix', []))})"
+                continue
+            del pending[f]
+            errors.pop(f, None)
+            progress = True
+        if not progress:
+            break
+    return sorted(errors.items())
+
+
+def _gdal(*args: str) -> str:
+    """Runs a GDAL command line tool and returns what it printed."""
+    try:
+        return subprocess.run(args, capture_output=True, text=True, check=True).stdout
+    except subprocess.CalledProcessError as e:
+        raise BadRequest(
+            f"`{args[0]}` could not read the file: {e.stderr.strip()}",
+            "check that it is a valid GeoTIFF",
+        ) from e
+
+
+def _band_names(path: Path) -> list[tuple[int, str]]:
+    """The bands of a GeoTIFF to import, `(number, word)`: alpha bands left out, the word its
+    colour (`red`, `nir`) or `b<number>`. One band when GDAL's tools are not installed."""
+    if shutil.which("gdalinfo") is None:
+        return [(1, "b1")]
+    info = json.loads(_gdal("gdalinfo", "-json", str(path)))
+    bands = []
+    for b in info.get("bands", []):
+        colour = str(b.get("colorInterpretation", "")).lower()
+        if colour == "alpha":
+            continue
+        bands.append((b["band"], _COLOURS.get(colour, f"b{b['band']}")))
+    words = [w for _, w in bands]
+    return [(i, w if words.count(w) == 1 else f"b{i}") for i, w in bands]
 
 
 def _field(body, name: str):

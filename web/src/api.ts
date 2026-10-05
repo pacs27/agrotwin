@@ -38,13 +38,21 @@ export interface OpDoc {
   summary: string;
   kinds: string[];
   /** `shapes`: the ports that take a shape (a field), not a layer with values. */
-  inputs: { min: number; max: number | null; names: string[]; shapes?: string[] };
+  /** `either`: the ports that take a shape or a layer alike (the zones of Summarise). */
+  inputs: { min: number; max: number | null; names: string[]; shapes?: string[]; either?: string[] };
   params: Param[];
   /** The group of its sector it is listed under (`satellite`), its provider (`Sentinel-2`), and
    * the other sectors it is listed in too. */
   group?: string;
   family?: string;
   also?: string[];
+  /** The QGIS Processing algorithm it does the same as (`Buffer`, `Reclassify by table`). */
+  qgis?: string;
+  /** The op that does this one's job now; the palette leaves this one out (twins using it still run). */
+  replaced_by?: string;
+  /** A flow's steps inside, in the order they run: each is drawn as `<node>__<id>`, the result
+   * (`result: true`) as the node itself. */
+  steps?: { id: string; op: string; title: string; result?: boolean }[];
 }
 
 export interface Variable {
@@ -54,7 +62,7 @@ export interface Variable {
 }
 
 export interface TriggerDoc {
-  when: { key: "on" | "every" | "on_new"; summary: string }[];
+  when: { key: "on" | "every" | "on_new" | "every + on"; summary: string }[];
   schedule: { summary: string; spellings: { from: string; to: string }[] };
   formats: { format: string; options: { name: string; what: string }[] }[];
   uri: string;
@@ -117,7 +125,14 @@ export interface Added {
 /** A tick of the saved twin: what fired (`trigger` is its index), and when each fires next. */
 export interface Ticked {
   now: string;
-  fired: { trigger: number; layer: string; path: string }[];
+  fired: {
+    trigger: number;
+    layer: string;
+    /** What it wrote; none for a trigger that only sends messages. */
+    path?: string;
+    /** The messages of its `notify`, as the engine wrote them. */
+    messages?: { to: string; subject?: string; text: string }[];
+  }[];
   report: Report;
   next: (string | null)[];
 }
@@ -163,4 +178,7 @@ export const api = {
   dump: (graph: Graph) => call<{ text: string }>("POST", "/api/dump", { graph }),
   twin: () => call<Graph>("GET", "/api/twin"),
   saveTwin: (graph: Graph) => call<{ text: string }>("PUT", "/api/twin", { graph }),
+  /** Keeps a GeoTIFF as the data of input node `id`; answers the params that place it. */
+  importRaster: (id: string, filename: string, data: string) =>
+    call<{ params: Record<string, unknown>; file: string; nodes?: string[] }>("POST", "/api/import", { id, filename, data }),
 };

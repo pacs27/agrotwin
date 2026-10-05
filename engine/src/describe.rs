@@ -8,11 +8,15 @@
 //!   a client should write), a default when it has one, and `spellings`: other ways the engine
 //!   reads it and what it writes for each (`{"from": "12min", "to": "PT12M"}`). The tests run
 //!   every spelling through `normalize_node`, so this document cannot drift from the engine.
-//! - `sectors`: what the ops are for, in the order a palette lists them; each op names its
-//!   `sector`, and has a `title` and a `help` in plain words for someone who is not a GIS
-//!   specialist (`summary` stays the exact, technical sentence).
+//! - `sectors`: what the ops work on, in the order a palette lists them (sources, vector,
+//!   raster, as in QGIS); each op names its `sector`, and has a `title` and a `help` in
+//!   plain words for someone who is not a GIS specialist (`summary` stays the exact, technical
+//!   sentence). `groups` split a sector (sources: satellite, weather, my data; vector and raster:
+//!   the groups of the QGIS Processing toolbox); an op in one names its `group`, a source its
+//!   `family` (the constellation or service, `Sentinel-2`), and a built-in op the QGIS algorithm
+//!   it does the same as (`qgis`). `also` lists other sectors a palette shows the op in.
 //! - `variables`: the catalog, `units`: the UCUM atoms and prefixes the engine knows, `triggers`:
-//!   what a twin can write by itself and where.
+//!   what a twin can write by itself and where, `endpoints`: what a running twin answers.
 //!
 //! The table of built-in ops here is also what `graph.add` checks a node's input count and
 //! param names against, so an op cannot take a param this document does not list.
@@ -45,6 +49,9 @@ pub struct Inputs {
     /// The ports that take a shape ([`crate::shape`]), not a layer with values.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub shapes: Vec<String>,
+    /// The ports that take a shape or a layer alike ([`crate::shape::takes_either`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub either: Vec<String>,
 }
 
 /// A way to write a param other than its canonical form, and what the engine writes for it.
@@ -77,6 +84,22 @@ pub struct Op {
     pub title: String,
     /// One of [`SECTORS`].
     pub sector: &'static str,
+    /// One of [`GROUPS`] of the sector, when the sector has groups.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<&'static str>,
+    /// The satellite constellation or service the data come from (`Sentinel-2`, `Open-Meteo`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub family: Option<&'static str>,
+    /// Other sectors a palette lists the op in too.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub also: &'static [&'static str],
+    /// The QGIS Processing algorithm the op does the same as (`Buffer`, `Reclassify by table`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qgis: Option<&'static str>,
+    /// The op that does the same and more, when this one is kept only so that twins written with
+    /// it still run; a palette leaves it out (`sentinel2/ndvi@1` → `sentinel2/l2a@1`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaced_by: Option<&'static str>,
     /// What the op is for, in plain words, with an example.
     pub help: String,
     pub summary: String,
@@ -84,6 +107,21 @@ pub struct Op {
     pub kinds: Vec<Kind>,
     pub inputs: Inputs,
     pub params: Vec<Param>,
+    /// The steps inside a flow ([`crate::flow`]), in the order they run; each can be drawn as
+    /// `<node>__<id>` (the result as `<node>`). Empty for an op that is not a flow.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
+}
+
+/// A step inside a flow: its id in the flow, its op and the op's title. The step that is the
+/// flow's result (`result: true`) is drawn as the node itself.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Step {
+    pub id: String,
+    pub op: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub result: bool,
 }
 
 impl Op {
@@ -93,103 +131,276 @@ impl Op {
     }
 }
 
-/// What ops are for, in the order a palette lists them: key, title and what the sector holds.
+/// What ops work on, in the order a palette lists them: key, title and what the sector holds.
+/// A sector first says where data come from, then the two kinds of data a GIS works with, as in
+/// QGIS: vector (shapes and points) and raster (maps of pixels).
 pub const SECTORS: &[(&str, &str, &str)] = &[
     (
-        "data",
-        "My data",
-        "Your own maps and readings, and fixed numbers.",
+        "sources",
+        "Sources",
+        "Where the data come from: satellites, weather services and your own maps, readings and numbers.",
     ),
     (
-        "shapes",
-        "Shapes",
-        "Your fields and parts of them, drawn on the map or loaded from a file: join them, overlap them, cut one out of another.",
+        "vector",
+        "Vector",
+        "Shapes and points: your fields and parts of them, and readings at points. The tools of QGIS's vector menus.",
     ),
     (
-        "weather",
-        "Weather",
-        "Daily weather at the field, downloaded for you.",
+        "raster",
+        "Raster",
+        "Maps made of small squares (pixels), a value in each. The tools of QGIS's raster menus, plus time.",
     ),
     (
-        "satellite",
-        "Satellite",
-        "Crop maps from free satellite images, downloaded for you.",
-    ),
-    (
-        "calculate",
-        "Calculate",
-        "Formulas over layers, spot by spot: add, multiply, limit, choose.",
-    ),
-    (
-        "map",
-        "Map",
-        "Where and how finely values are mapped: points to maps, pixel size, smoothing.",
-    ),
-    (
-        "time",
-        "Time",
-        "How often there is a value: fill in or summarise over time.",
-    ),
-    (
-        "zones",
-        "Zones and summaries",
-        "Parts of the field that behave alike, and one number per part.",
+        "flows",
+        "Flows",
+        "Whole flows that work as one step, like counting the trees of a field: connect your field and set a few numbers.",
     ),
     ("plugins", "Plugins", "Ops added by a plugin."),
 ];
 
-/// The sector, title and help of each built-in op.
+/// The groups within a sector, in the order a palette lists them: key, sector, title and what
+/// the group holds. The groups of `vector` and `raster` are those of the QGIS Processing toolbox.
+/// An op in a group may also name its `family`: the satellite constellation or the service its
+/// data come from.
+pub const GROUPS: &[(&str, &str, &str, &str)] = &[
+    (
+        "satellite",
+        "sources",
+        "Satellite",
+        "Crop maps from free satellite images, downloaded for you; one family per constellation.",
+    ),
+    (
+        "weather",
+        "sources",
+        "Weather",
+        "Daily weather at the field, downloaded for you; one family per service.",
+    ),
+    (
+        "aerial",
+        "sources",
+        "Aerial photos",
+        "Photographs taken from planes, sharp enough to see each tree, downloaded for you.",
+    ),
+    (
+        "terrain",
+        "sources",
+        "Terrain",
+        "The shape of the ground: its height, how steep it is and which way it faces, downloaded for you.",
+    ),
+    (
+        "mine",
+        "sources",
+        "My data",
+        "Your own maps and readings, and fixed numbers.",
+    ),
+    (
+        "live",
+        "sources",
+        "Live readings",
+        "Readings your sensors send while the twin runs, posted to it or through MQTT.",
+    ),
+    (
+        "vector_creation",
+        "vector",
+        "Vector creation",
+        "Draw or load a shape.",
+    ),
+    (
+        "vector_geometry",
+        "vector",
+        "Vector geometry",
+        "A new shape from one shape: buffer, convex hull, simplify, bounding box, delete holes.",
+    ),
+    (
+        "vector_overlay",
+        "vector",
+        "Vector overlay",
+        "A new shape from two or more: union, intersection, difference, symmetrical difference.",
+    ),
+    (
+        "vector_analysis",
+        "vector",
+        "Vector analysis",
+        "Readings at points: sample a raster at them, clean a yield monitor's data.",
+    ),
+    (
+        "raster_calculator",
+        "raster",
+        "Raster calculator",
+        "Values pixel by pixel: formulas, if / then, limits, reclassify, units.",
+    ),
+    (
+        "raster_analysis",
+        "raster",
+        "Raster analysis",
+        "Each pixel from its neighbours, zonal statistics, fill nodata, management zones.",
+    ),
+    (
+        "raster_terrain",
+        "raster",
+        "Raster terrain analysis",
+        "Slope, aspect, hillshade and ruggedness of any elevation raster.",
+    ),
+    (
+        "raster_projections",
+        "raster",
+        "Raster projections and extraction",
+        "Pixel size, projection, and clip a raster by a shape.",
+    ),
+    (
+        "interpolation",
+        "raster",
+        "Interpolation",
+        "A continuous raster from readings at points (IDW, nearest, kriging).",
+    ),
+    (
+        "time",
+        "raster",
+        "Time",
+        "How often there is a value, and what happens over time: fill in, summarise, held for a while, an alarm that switches on and off, a change.",
+    ),
+];
+
+/// The sector and group of a place in [`ABOUT`]: a group key, or a sector with no group.
+fn placed(key: &'static str) -> (&'static str, Option<&'static str>) {
+    GROUPS
+        .iter()
+        .find(|g| g.0 == key)
+        .map_or((key, None), |g| (g.1, Some(g.0)))
+}
+
+/// Ops a palette lists in a second sector too.
+const ALSO: &[(&str, &[&str])] = &[];
+
+/// The QGIS Processing algorithm each built-in op does the same as, so someone who knows QGIS
+/// finds it by that name (the palette searches it).
+const QGIS: &[(&str, &str)] = &[
+    ("core/const@1", "Create constant raster layer"),
+    ("core/input@1", "Add raster or vector layer"),
+    ("core/shape@1", "Create layer from extent / draw polygon"),
+    ("core/buffer@1", "Buffer"),
+    ("core/convex_hull@1", "Convex hull"),
+    ("core/simplify@1", "Simplify"),
+    ("core/envelope@1", "Bounding boxes"),
+    ("core/fill_holes@1", "Delete holes"),
+    ("core/union@1", "Union / Dissolve"),
+    ("core/intersection@1", "Intersection / Clip"),
+    ("core/difference@1", "Difference"),
+    ("core/sym_difference@1", "Symmetrical difference"),
+    ("core/sample@1", "Sample raster values"),
+    ("core/clean@1", "Extract by expression"),
+    ("core/expr@1", "Raster calculator"),
+    ("core/add@1", "Raster calculator (a + b)"),
+    ("core/mul@1", "Raster calculator (a * b)"),
+    ("core/where@1", "Raster calculator (if / then)"),
+    ("core/clip@1", "Raster calculator (min / max)"),
+    ("core/convert@1", "Raster calculator (units)"),
+    ("core/reclassify@1", "Reclassify by table"),
+    ("core/focal_mean@1", "r.neighbors (average)"),
+    ("core/focal@1", "r.neighbors"),
+    ("core/fill_nodata@1", "Fill nodata"),
+    ("core/peaks@1", "Local minima and maxima"),
+    ("core/aggregate@1", "Zonal statistics"),
+    ("core/management_zones@1", "K-means clustering"),
+    ("core/slope@1", "Slope"),
+    ("core/aspect@1", "Aspect"),
+    ("core/hillshade@1", "Hillshade"),
+    ("core/ruggedness@1", "Ruggedness index"),
+    ("core/regrid@1", "Align rasters / Resample"),
+    ("core/reproject@1", "Warp (reproject)"),
+    ("core/mask@1", "Clip raster by mask layer"),
+    ("core/on@1", "IDW interpolation"),
+    ("core/on@2", "IDW interpolation"),
+];
+
+/// The place (a group, or a sector with no group), title and help of each built-in op.
 const ABOUT: &[(&str, &str, &str, &str)] = &[
-    ("core/const@1", "data", "Number",
+    ("core/const@1", "mine", "Number",
      "A fixed value for the whole field and every day: a price, a crop coefficient, a threshold."),
-    ("core/input@1", "data", "My data",
+    ("core/input@1", "mine", "My data",
      "Your own data, given when the twin runs: a map (a drone flight, a soil map) or readings at points (sensors, samples)."),
-    ("core/focal_mean@1", "map", "Smooth",
+    ("http/webhook@1", "live", "Webhook",
+     "Readings posted to the running twin, from a datalogger, a LoRaWAN network server or a script: `POST /probes` with `{\"device\": \"north\", \"moisture\": 0.31}`."),
+    ("mqtt/subscribe@1", "live", "MQTT",
+     "Readings from an MQTT broker: soil probes, weather stations or a PLC publishing to `farm/north/moisture`."),
+    ("core/focal_mean@1", "raster_analysis", "Smooth",
      "Each spot becomes the average of its neighbours, which removes noise and lone spikes."),
-    ("core/add@1", "calculate", "Add",
+    ("core/add@1", "raster_calculator", "Add",
      "Adds two layers spot by spot, for example rain plus irrigation. Both must measure the same thing."),
-    ("core/mul@1", "calculate", "Multiply",
+    ("core/mul@1", "raster_calculator", "Multiply",
      "Multiplies two layers spot by spot, for example a crop coefficient times ET0."),
-    ("core/convert@1", "calculate", "Change units",
+    ("core/convert@1", "raster_calculator", "Change units",
      "The same values in other units, for example mm into m3/ha."),
-    ("core/expr@1", "calculate", "Formula",
+    ("core/expr@1", "raster_calculator", "Formula",
      "Your own formula over the connected layers, by name: `1.44 * ndvi - 0.1`. Units are checked for you."),
-    ("core/where@1", "calculate", "If / then",
+    ("core/where@1", "raster_calculator", "If / then",
      "Chooses between two layers spot by spot: where the condition holds the first, elsewhere the second."),
-    ("core/clip@1", "calculate", "Limit",
+    ("core/clip@1", "raster_calculator", "Limit",
      "Keeps values between a lowest and a highest one, for example a dose between 0 and 200 kg/ha."),
-    ("core/aggregate@1", "zones", "Summarise",
-     "One number per zone (the mean yield of each zone) or per period (weekly rain from daily rain)."),
+    ("core/aggregate@1", "raster_analysis", "Summarise",
+     "One number per zone (the mean yield of each zone, the trees in a plot) or per period (weekly rain from daily rain). The zones are a map of labels, or a shape as one zone."),
     ("core/resample@1", "time", "Fill in time",
      "More frequent values from less frequent ones, for example daily values from weekly readings."),
     ("core/resample@2", "time", "Fill in time",
      "More frequent values from less frequent ones, for example daily values from weekly readings."),
-    ("core/regrid@1", "map", "Change pixel size",
+    ("core/persist@1", "time", "Held for a while",
+     "1 where a condition has held for at least a given time, for example soil dry for two hours or NDVI low for a week."),
+    ("core/latch@1", "time", "On / off alarm",
+     "Switches on at one value and off only at another, so a reading that wavers around a threshold does not switch it on and off again: on at 0.15 m3/m3 of soil moisture, off at 0.20."),
+    ("core/changed@1", "time", "Changed",
+     "1 where the value is not the one before, or moved by at least a given amount, for example a valve opened or a sensor that jumped."),
+    ("core/regrid@1", "raster_projections", "Change pixel size",
      "The same map with larger or smaller squares, or matched to another map so that both line up."),
-    ("core/on@1", "map", "Points to map",
+    ("core/on@1", "interpolation", "Points to map",
      "A continuous map from readings at points (sensors, samples, a yield monitor), filling the gaps between them."),
-    ("core/on@2", "map", "Points to map",
+    ("core/on@2", "interpolation", "Points to map",
      "A continuous map from readings at points (sensors, samples, a yield monitor), filling the gaps between them; also a per-zone result back on the map."),
-    ("core/reproject@1", "map", "Change projection",
+    ("core/reproject@1", "raster_projections", "Change projection",
      "The same map in another coordinate system, so that it lines up with maps made in that system."),
-    ("core/sample@1", "map", "Read map at points",
+    ("core/sample@1", "vector_analysis", "Read map at points",
      "The value of a map at each point, for example the NDVI at each sensor."),
-    ("core/shape@1", "shapes", "Shape",
+    ("core/shape@1", "vector_creation", "Shape",
      "A field or a part of it, drawn on the map or loaded from a file (SIGPAC, QGIS). Connect it to a satellite or weather node to read data only there."),
-    ("core/union@1", "shapes", "Join",
+    ("core/union@1", "vector_overlay", "Union",
      "One shape out of several, for example two plots farmed together."),
-    ("core/intersection@1", "shapes", "Overlap",
+    ("core/intersection@1", "vector_overlay", "Intersection",
      "Only the part two shapes share, for example the part of a plot inside an irrigation sector."),
-    ("core/difference@1", "shapes", "Cut out",
+    ("core/difference@1", "vector_overlay", "Difference",
      "The first shape without the second, for example the plot without its pond (join several to cut them all out)."),
-    ("core/buffer@1", "shapes", "Grow / shrink",
+    ("core/buffer@1", "vector_geometry", "Buffer",
      "The shape a few metres larger, or smaller with a negative distance, for example the plot without 10 m of headland."),
-    ("core/mask@1", "map", "Cut to shape",
+    ("core/mask@1", "raster_projections", "Clip by shape",
      "Keeps a map only inside a shape; outside it, the map is empty."),
-    ("core/clean@1", "zones", "Clean yield data",
+    ("core/clean@1", "vector_analysis", "Clean yield data",
      "Drops the yield monitor readings that cannot be trusted: those near the edge of the field and the extreme ones."),
-    ("core/management_zones@1", "zones", "Management zones",
+    ("core/management_zones@1", "raster_analysis", "Management zones",
      "Splits the field into a few zones that behave alike, from one or more maps; zone 1 is where values are lowest."),
+    ("core/sym_difference@1", "vector_overlay", "Symmetrical difference",
+     "The parts of two shapes that only one of them covers, for example where last year's and this year's plots differ."),
+    ("core/convex_hull@1", "vector_geometry", "Convex hull",
+     "The smallest shape with no dents that holds the whole shape, as a rubber band around it."),
+    ("core/simplify@1", "vector_geometry", "Simplify",
+     "The shape with fewer corners: corners closer than the tolerance to a straight line go."),
+    ("core/envelope@1", "vector_geometry", "Bounding box",
+     "The rectangle, north up, that holds the shape."),
+    ("core/fill_holes@1", "vector_geometry", "Delete holes",
+     "The shape with its holes filled in, for example the plot with its pond and its trees included."),
+    ("core/reclassify@1", "raster_calculator", "Reclassify",
+     "Ranges of values become classes by a table: NDVI below 0.3 is 1, from 0.3 to 0.6 is 2, above is 3."),
+    ("core/focal@1", "raster_analysis", "Neighbourhood statistics",
+     "Each pixel becomes the lowest, highest, mean, median, sum, spread or range of the pixels around it."),
+    ("core/fill_nodata@1", "raster_analysis", "Fill nodata",
+     "Fills the empty pixels (clouds, gaps) from the pixels around them, nearer ones counting more."),
+    ("core/peaks@1", "raster_analysis", "Tree tops",
+     "Marks with 1 each spot that is the highest around it, for example the top of each tree in a map of vegetation height; Summarise with `sum` over a plot counts them."),
+    ("core/slope@1", "raster_terrain", "Slope",
+     "How steep the ground is, in degrees, from a raster of elevations (0 is flat)."),
+    ("core/aspect@1", "raster_terrain", "Aspect",
+     "Which way the slope faces, in degrees clockwise from north (180 faces south), from a raster of elevations."),
+    ("core/hillshade@1", "raster_terrain", "Hillshade",
+     "The ground as lit by a low sun, from a raster of elevations: a relief that is easy to read."),
+    ("core/ruggedness@1", "raster_terrain", "Ruggedness index",
+     "How much each pixel's height differs from its neighbours' (Riley's terrain ruggedness index), in the units of the elevations."),
 ];
 
 fn param(name: &str, summary: &str, schema: Value) -> Param {
@@ -316,6 +527,7 @@ fn inputs(min: usize, max: Option<usize>, names: &[&str]) -> Inputs {
         max,
         names: names.iter().map(|n| n.to_string()).collect(),
         shapes: Vec::new(),
+        either: Vec::new(),
     }
 }
 
@@ -324,20 +536,31 @@ fn op(name: &str, summary: &str, kinds: &[Kind], mut inputs: Inputs, params: Vec
         .filter(|(j, _)| crate::shape::takes_shape(name, *j))
         .map(|(_, n)| n.clone())
         .collect();
-    let (sector, title, help) = ABOUT
+    inputs.either = (inputs.names.iter().enumerate())
+        .filter(|(j, _)| crate::shape::takes_either(name, *j))
+        .map(|(_, n)| n.clone())
+        .collect();
+    let (place, title, help) = ABOUT
         .iter()
         .find(|a| a.0 == name)
         .map_or(("plugins", name, ""), |a| (a.1, a.2, a.3));
+    let (sector, group) = placed(place);
     Op {
         op: name.to_string(),
         origin: "builtin",
         title: title.to_string(),
         sector,
+        group,
+        family: None,
+        also: ALSO.iter().find(|a| a.0 == name).map_or(&[], |a| a.1),
+        qgis: QGIS.iter().find(|q| q.0 == name).map(|q| q.1),
+        replaced_by: None,
         help: help.to_string(),
         summary: summary.to_string(),
         kinds: kinds.to_vec(),
         inputs,
         params,
+        steps: Vec::new(),
     }
 }
 
@@ -410,7 +633,7 @@ fn build() -> Vec<Op> {
             .reads(&[(json!(" Linear "), json!("linear"))]),
         ]
     };
-    vec![
+    let mut ops = vec![
         op(
             "core/const@1",
             "A number, the same everywhere and at every time.",
@@ -494,7 +717,7 @@ fn build() -> Vec<Op> {
         ),
         op(
             "core/aggregate@1",
-            "A statistic per zone (`dim: space`, inputs `[values, zones]`) or per period (`dim: time`, input `[values]`).",
+            "A statistic per zone (`dim: space`, inputs `[values, zones]`: zones a label layer, or a shape as one zone) or per period (`dim: time`, input `[values]`).",
             &[Reduce, Temporal],
             inputs(1, Some(2), &["values", "zones"]),
             vec![
@@ -520,6 +743,11 @@ fn build() -> Vec<Op> {
                     (json!("P75"), json!("p75")),
                     (json!("p075"), json!("p75")),
                 ]),
+                param(
+                    "boundary",
+                    "The one zone as GeoJSON in WGS 84, when no zones are connected (`dim: space`).",
+                    json!({"type": "object"}),
+                ),
             ],
         ),
         op(
@@ -535,6 +763,57 @@ fn build() -> Vec<Op> {
             &[Temporal],
             inputs(1, Some(1), &["layer"]),
             resample_params(),
+        ),
+        op(
+            "core/persist@1",
+            "1 where the input has held (neither 0 nor nodata) at every step for at least `for`, 0 where it holds or held for less, nodata where it is. A step of a layer with a frequency stands for its whole period; nodata starts the count again.",
+            &[Temporal],
+            inputs(1, Some(1), &["condition"]),
+            vec![param(
+                "for",
+                "How long the input must hold: an ISO 8601 duration with a single unit.",
+                json!({"type": "string", "examples": ["PT30M", "PT2H", "P2D", "P1W"]}),
+            )
+            .required()
+            .reads(&[
+                (json!("2h"), json!("PT2H")),
+                (json!("2 hours"), json!("PT2H")),
+                (json!("48h"), json!("P2D")),
+            ])],
+        ),
+        op(
+            "core/latch@1",
+            "1 from the step the value reaches `set` until the step it reaches `reset`, 0 until then and after (it starts at 0): `set` above `reset` switches on high values, below it on low ones. Nodata where the input is, keeping the state.",
+            &[Temporal],
+            inputs(1, Some(1), &["layer"]),
+            vec![
+                param(
+                    "set",
+                    "The value that switches it on, in the layer's units (it is on at this value or beyond it).",
+                    json!({"type": "number"}),
+                )
+                .required()
+                .reads(&[(json!("0.15"), json!(0.15))]),
+                param(
+                    "reset",
+                    "The value that switches it off, in the layer's units; between `set` and `reset` it keeps what it was.",
+                    json!({"type": "number"}),
+                )
+                .required()
+                .reads(&[(json!("0.2"), json!(0.2))]),
+            ],
+        ),
+        op(
+            "core/changed@1",
+            "1 where the value differs by at least `by` (any change when not given) from the value it last counted (the first one, or the last that counted as a change), 0 elsewhere and at the first step, nodata where the input is.",
+            &[Temporal],
+            inputs(1, Some(1), &["layer"]),
+            vec![param(
+                "by",
+                "The least change that counts, in the layer's units.",
+                json!({"type": "number", "minimum": 0}),
+            )
+            .reads(&[(json!("0.05"), json!(0.05))])],
         ),
         op(
             "core/regrid@1",
@@ -680,6 +959,265 @@ fn build() -> Vec<Op> {
             .default(json!(3))
             .reads(&[(json!("3"), json!(3)), (json!(3.0), json!(3))])],
         ),
+        op(
+            "core/sym_difference@1",
+            "The parts of two shapes that only one of them covers (GEOS).",
+            &[Shape],
+            inputs(2, Some(2), &["a", "b"]),
+            vec![],
+        ),
+        op(
+            "core/convex_hull@1",
+            "The convex hull of a shape (GEOS).",
+            &[Shape],
+            inputs(1, Some(1), &["shape"]),
+            vec![],
+        ),
+        op(
+            "core/simplify@1",
+            "The shape simplified by Douglas-Peucker without breaking its topology, `tolerance` in metres in its UTM zone (GEOS).",
+            &[Shape],
+            inputs(1, Some(1), &["shape"]),
+            vec![param(
+                "tolerance",
+                "Corners closer than this to the line between their neighbours go, in metres.",
+                json!({"type": "string", "pattern": "^[0-9.]+m$", "examples": ["2m"]}),
+            )
+            .required()
+            .reads(&[(json!("2 metres"), json!("2m")), (json!(2), json!("2m"))])],
+        ),
+        op(
+            "core/envelope@1",
+            "The bounding box of a shape, north up in its UTM zone (GEOS).",
+            &[Shape],
+            inputs(1, Some(1), &["shape"]),
+            vec![],
+        ),
+        op(
+            "core/fill_holes@1",
+            "The shape without its interior rings.",
+            &[Shape],
+            inputs(1, Some(1), &["shape"]),
+            vec![],
+        ),
+        op(
+            "core/reclassify@1",
+            "Each value replaced by the `value` of the row whose `[min, max)` holds it; nodata where no row does.",
+            &[Pointwise],
+            inputs(1, Some(1), &["layer"]),
+            vec![param(
+                "table",
+                "Rows `[min, max, value]`: values from `min` (included) to `max` (not included) become `value`; `null` for no lowest or highest. Rows must not overlap.",
+                json!({"type": "array", "minItems": 1, "items": {"type": "array", "minItems": 3, "maxItems": 3}}),
+            )
+            .required()
+            .reads(&[(
+                json!([{"min": null, "max": 0.3, "value": 1}, {"min": 0.3, "value": 2}]),
+                json!([[null, 0.3, 1.0], [0.3, null, 2.0]]),
+            )])],
+        ),
+        op(
+            "core/focal@1",
+            "A statistic of the square window around each pixel, over the pixels that are not nodata.",
+            &[Focal],
+            inputs(1, Some(1), &["layer"]),
+            vec![
+                param(
+                    "stat",
+                    "The statistic of the window.",
+                    words(crate::rasterops::FOCAL_STATS),
+                )
+                .default(json!("mean"))
+                .reads(&[
+                    (json!("Maximum"), json!("max")),
+                    (json!("average"), json!("mean")),
+                    (json!("stddev"), json!("std")),
+                ]),
+                param(
+                    "radius",
+                    "Pixels on each side: 1 is a 3x3 window, 2 is 5x5.",
+                    json!({"type": "integer", "minimum": 1, "maximum": 64}),
+                )
+                .default(json!(1)),
+            ],
+        ),
+        op(
+            "core/peaks@1",
+            "1 at each pixel that is the highest within `radius` (a disc; 1 is the 8 neighbours) and not below `min`, 0 elsewhere, nodata where the input is; a flat top (equal pixels joined through each other) is one peak, at its first pixel in reading order, when it fits within `radius`.",
+            &[Focal],
+            inputs(1, Some(1), &["layer"]),
+            vec![
+                param(
+                    "radius",
+                    "Pixels around a peak that it must be the highest of: about half the distance between two trees.",
+                    json!({"type": "integer", "minimum": 1, "maximum": 64}),
+                )
+                .default(json!(1)),
+                param(
+                    "min",
+                    "The lowest value a peak may have, in the layer's units (2 for trees above 2 m).",
+                    json!({"type": "number"}),
+                )
+                .reads(&[(json!("2"), json!(2.0))]),
+            ],
+        ),
+        op(
+            "core/fill_nodata@1",
+            "Nodata pixels filled by inverse distance weighting (power 2) of the valid pixels within `radius`; the others unchanged.",
+            &[Focal],
+            inputs(1, Some(1), &["layer"]),
+            vec![param(
+                "radius",
+                "How far to look for valid pixels, in pixels on each side.",
+                json!({"type": "integer", "minimum": 1, "maximum": 64}),
+            )
+            .default(json!(10))],
+        ),
+        op(
+            "core/slope@1",
+            "The slope of an elevation raster in degrees, by Horn's method (gdaldem); nodata at the edges.",
+            &[Focal],
+            inputs(1, Some(1), &["elevation"]),
+            vec![],
+        ),
+        op(
+            "core/aspect@1",
+            "The aspect of an elevation raster in degrees clockwise from north, by Horn's method (gdaldem); nodata where flat and at the edges.",
+            &[Focal],
+            inputs(1, Some(1), &["elevation"]),
+            vec![],
+        ),
+        op(
+            "core/hillshade@1",
+            "The hillshade of an elevation raster, 0 (dark) to 255 (lit), as gdaldem computes it.",
+            &[Focal],
+            inputs(1, Some(1), &["elevation"]),
+            vec![
+                param(
+                    "azimuth",
+                    "Where the light comes from, in degrees clockwise from north.",
+                    json!({"type": "number", "minimum": 0, "maximum": 360}),
+                )
+                .default(json!(315)),
+                param(
+                    "altitude",
+                    "How high the light is over the horizon, in degrees.",
+                    json!({"type": "number", "exclusiveMinimum": 0, "maximum": 90}),
+                )
+                .default(json!(45)),
+            ],
+        ),
+        op(
+            "core/ruggedness@1",
+            "Riley's terrain ruggedness index: the root of the summed squared differences to the 8 neighbours, in the input's units.",
+            &[Focal],
+            inputs(1, Some(1), &["elevation"]),
+            vec![],
+        ),
+    ];
+    ops.extend(live_ops());
+    ops
+}
+
+/// `http/webhook@1` and `mqtt/subscribe@1` ([`crate::live`]): what a message is read as, then
+/// where it comes from.
+fn live_ops() -> Vec<Op> {
+    let pointer = |name: &str, summary: &str, example: &str| {
+        param(
+            name,
+            summary,
+            json!({"type": "string", "examples": [example]}),
+        )
+        .reads(&[(
+            json!(example.trim_start_matches('/').replace('/', ".")),
+            json!(example),
+        )])
+    };
+    let common = || {
+        vec![
+            variable(),
+            units(),
+            crs(),
+            param(
+                "sensors",
+                "Where each sensor is, `{name: [x, y]}` in the units of `crs`; without it the layer is one value with no place.",
+                json!({"type": "object", "additionalProperties": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}}),
+            )
+            .reads(&[(json!({"north": {"x": 1, "y": 2}}), json!({"north": [1.0, 2.0]}))]),
+            pointer("value", "Where the number is in a message, a JSON Pointer; without it the message is the number.", "/soil/moisture"),
+            pointer("sensor", "Where a message names its sensor, a JSON Pointer; needed with more than one sensor (or `{sensor}` in an MQTT topic).", "/device"),
+            pointer("time", "Where a message says its time (ISO 8601, or seconds since 1970), a JSON Pointer; without it the time it arrives.", "/time"),
+            param(
+                "freq",
+                "Steps at this frequency, each the `stat` of its readings; without it a step at each reading's time.",
+                json!({"type": "string", "examples": ["PT15M", "PT1H", "P1D"]}),
+            )
+            .reads(&[(json!("hourly"), json!("PT1H")), (json!("daily"), json!("P1D"))]),
+            param(
+                "stat",
+                &format!("How the readings of a step are summed up: {}; by default the catalog's for the variable over time, else mean.", crate::live::STAT_HELP),
+                json!({"type": "string", "examples": ["mean", "sum", "max", "last"]}),
+            )
+            .reads(&[(json!(" Max "), json!("max")), (json!("LAST"), json!("last"))]),
+            param(
+                "keep",
+                "How far back readings are kept.",
+                json!({"type": "string", "examples": ["P7D", "P30D", "P1Y"]}),
+            )
+            .default(json!(crate::live::KEEP))
+            .reads(&[(json!("90d"), json!("P90D"))]),
+        ]
+    };
+    let mut webhook = common();
+    webhook.push(
+        param(
+            "path",
+            "Where the running twin takes the messages, `POST /<path>`; by default the node's id.",
+            json!({"type": "string", "examples": ["probes", "rain"]}),
+        )
+        .reads(&[(json!("/Probes/"), json!("probes"))]),
+    );
+    let mut mqtt = common();
+    mqtt.extend([
+        param(
+            "broker",
+            "The MQTT broker, `mqtt://<host>:<port>` or `mqtts://` for TLS; the user and password come from AGROTWIN_MQTT_USERNAME and AGROTWIN_MQTT_PASSWORD.",
+            json!({"type": "string", "examples": ["mqtt://broker.local:1883"]}),
+        )
+        .required()
+        .reads(&[
+            (json!("broker.local"), json!("mqtt://broker.local:1883")),
+            (json!("ssl://broker.local"), json!("mqtts://broker.local:8883")),
+        ]),
+        param(
+            "topic",
+            "The topic to subscribe to; `+` and `#` as in MQTT, and `{sensor}` a level that names the sensor.",
+            json!({"type": "string", "examples": ["farm/{sensor}/moisture"]}),
+        )
+        .required(),
+        param(
+            "qos",
+            "0 (at most once) or 1 (at least once).",
+            json!({"type": "integer", "enum": [0, 1]}),
+        )
+        .default(json!(0))
+        .reads(&[(json!("at least once"), json!(1))]),
+    ]);
+    vec![
+        op(
+            "http/webhook@1",
+            "Readings posted to the running twin (`agrotwin run`): a points layer, one point per sensor, a step per time.",
+            &[Kind::Source],
+            inputs(0, Some(0), &[]),
+            webhook,
+        ),
+        op(
+            "mqtt/subscribe@1",
+            "Readings from an MQTT broker, taken while the twin runs (`agrotwin run`): a points layer, one point per sensor, a step per time.",
+            &[Kind::Source],
+            inputs(0, Some(0), &[]),
+            mqtt,
+        ),
     ]
 }
 
@@ -712,19 +1250,24 @@ fn square(close: bool) -> Value {
 fn area_params() -> Vec<Param> {
     let mut crs = crs();
     crs.summary = "Coordinate reference system of the grid, as an EPSG code; with a `boundary`, the field's UTM zone by default.".to_string();
-    let when =
-        |name: &str, summary: &str| {
-            param(
+    let when = |name: &str, summary: &str| {
+        param(
             name,
             summary,
-            json!({"type": "string", "format": "date-time", "examples": ["2026-09-01T00:00:00Z"]}),
+            json!({"type": "string", "examples": ["2026-09-01T00:00:00Z", "now", "now-P30D"]}),
         )
         .required()
         .reads(&[
             (json!("2026-09-01"), json!("2026-09-01T00:00:00Z")),
-            (json!("2026-09-01T08:00+02:00"), json!("2026-09-01T06:00:00Z")),
+            (
+                json!("2026-09-01T08:00+02:00"),
+                json!("2026-09-01T06:00:00Z"),
+            ),
+            (json!(" NOW "), json!("now")),
+            (json!("-30d"), json!("now-P30D")),
+            (json!("30 days ago"), json!("now-P30D")),
         ])
-        };
+    };
     vec![
         param(
             "boundary",
@@ -748,15 +1291,15 @@ fn area_params() -> Vec<Param> {
         crs,
         resolution().default(json!(crate::connectors::DEFAULT_RESOLUTION)),
         bbox(),
-        when("start", "First instant of the period read (UTC)."),
-        when("end", "Last instant of the period read (UTC), included."),
+        when("start", "First instant of the period read (UTC), or a time before the run (`now-P30D`)."),
+        when("end", "Last instant of the period read (UTC), included; `now` for up to the run."),
     ]
 }
 
 fn connector(
     name: &str,
     (summary, title, help): (&str, &str, &str),
-    sector: &'static str,
+    (group, family): (&'static str, &'static str),
     extra: Vec<Param>,
 ) -> Op {
     let mut params = area_params();
@@ -764,7 +1307,9 @@ fn connector(
     Op {
         origin: "connector",
         title: title.to_string(),
-        sector,
+        sector: placed(group).0,
+        group: Some(group),
+        family: Some(family),
         help: help.to_string(),
         ..op(
             name,
@@ -781,25 +1326,264 @@ fn build_connectors() -> Vec<Op> {
         .iter()
         .filter_map(|id| {
             let about = crate::openmeteo::about(id)?;
-            Some(connector(id, about, "weather", vec![]))
+            Some(connector(id, about, ("weather", "Open-Meteo"), vec![]))
         })
         .collect();
-    ops.push(connector(
-        "sentinel2/ndvi@1",
-        (
-            "NDVI from Sentinel-2 L2A scenes found through STAC (Earth Search), one time per day of acquisition; clouds, their shadows and cirrus are nodata.",
-            "NDVI (Sentinel-2)",
-            "How green and dense the crop is, from free satellite images every few days; spots under cloud are left empty.",
-        ),
-        "satellite",
-        vec![param(
+    let cloud_max = || {
+        param(
             "cloud_max",
             "Scenes with more cloud than this over their whole tile, in %, are left out; pixels under cloud are nodata in any case.",
             json!({"type": "number", "minimum": 0, "maximum": 100}),
         )
         .default(json!(100))
-        .reads(&[(json!("20"), json!(20.0)), (json!("20%"), json!(20.0))])],
+        .reads(&[(json!("20"), json!(20.0)), (json!("20%"), json!(20.0))])
+    };
+    ops.push(Op {
+        replaced_by: Some("sentinel2/l2a@1"),
+        ..connector(
+            "sentinel2/ndvi@1",
+            (
+                "NDVI from Sentinel-2 L2A scenes found through STAC (Earth Search), one time per day of acquisition; clouds, their shadows and cirrus are nodata. `sentinel2/l2a@1` with `product: ndvi` gives the same.",
+                "NDVI",
+                "How green and dense the crop is, from free satellite images every few days; spots under cloud are left empty.",
+            ),
+            ("satellite", "Sentinel-2"),
+            vec![cloud_max()],
+        )
+    });
+    use crate::spectral::Mission;
+    let product = |mission: Mission, reads: &[(Value, Value)]| {
+        let products = mission.products();
+        let words_of: Vec<&str> = products.iter().map(|p| p.name()).collect();
+        let list = |bands: bool| {
+            products
+                .iter()
+                .filter(|p| p.is_band() == bands)
+                .map(|p| format!("`{}` {}", p.name(), mission.about(*p)))
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        param(
+            "product",
+            &format!(
+                "A band (red, nir…) to combine yourself in a Formula, or a ready index (ndvi…). Bands: {}. Indices: {}.",
+                list(true),
+                list(false)
+            ),
+            words(&words_of),
+        )
+        .default(json!("ndvi"))
+        .reads(reads)
+    };
+    ops.push(connector(
+        "sentinel2/l2a@1",
+        (
+            "A band (surface reflectance) or a spectral index of Sentinel-2 L2A scenes found through STAC (Earth Search), one time per day of acquisition; clouds, their shadows and cirrus are nodata.",
+            "Sentinel-2",
+            "Free satellite images of the field every few days: a band to combine yourself in a Formula, or a ready index (NDVI by default); spots under cloud are left empty.",
+        ),
+        ("satellite", "Sentinel-2"),
+        vec![
+            product(
+                Mission::Sentinel2,
+                &[(json!(" NDRE "), json!("ndre")), (json!("B08"), json!("nir"))],
+            ),
+            cloud_max(),
+        ],
     ));
+    let mut landsat = connector(
+        "landsat/c2l2@1",
+        (
+            "A band (surface reflectance), the surface temperature (kelvin) or a spectral index of Landsat 8 and 9 Collection 2 Level-2 scenes found through STAC (Microsoft Planetary Computer, signed URLs with a free anonymous token), one time per day of acquisition; fill, clouds, their shadows and cirrus (`qa_pixel`) are nodata.",
+            "Landsat 8/9",
+            "Free NASA/USGS satellite images of the field every 8 days or so at 30 m, with a thermal band for the temperature of the ground and the crop: a band to combine yourself in a Formula, the surface temperature, or a ready index (NDVI by default); spots under cloud are left empty.",
+        ),
+        ("satellite", "Landsat"),
+        vec![
+            product(
+                Mission::Landsat,
+                &[
+                    (json!(" NDVI "), json!("ndvi")),
+                    (json!("SR_B5"), json!("nir08")),
+                    (json!("nir"), json!("nir08")),
+                    (json!("ST_B10"), json!("surface_temperature")),
+                ],
+            ),
+            cloud_max(),
+        ],
+    );
+    if let Some(r) = landsat.params.iter_mut().find(|p| p.name == "resolution") {
+        r.default = Some(json!(Mission::Landsat.resolution()));
+    }
+    ops.push(landsat);
+    use crate::terrain::{Terrain, ALL as TERRAIN};
+    let mut dem = connector(
+        "copernicus/dem@1",
+        (
+            "The elevation (m above the EGM2008 geoid), slope or aspect (degrees) of the Copernicus DEM GLO-30, a 30 m surface model of the whole Earth, from its 1° tiles found through STAC (Earth Search) on AWS open data; one layer with no time, that applies at every time.",
+            "Elevation",
+            "How high the ground is, how steep and which way it faces, at 30 m, from a free model of the whole Earth. It does not change over time, so it combines with any date.",
+        ),
+        ("terrain", "Copernicus DEM"),
+        vec![param(
+            "product",
+            &format!(
+                "What to give: {}.",
+                TERRAIN
+                    .iter()
+                    .map(|t| format!("`{}` {}", t.name(), t.about()))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+            words(&TERRAIN.map(Terrain::name)),
+        )
+        .default(json!("elevation"))
+        .reads(&[(json!(" Height "), json!("elevation")), (json!("ASPECT"), json!("aspect"))])],
+    );
+    // No time: where and at what pixel size only.
+    dem.params.retain(|p| p.name != "start" && p.name != "end");
+    if let Some(r) = dem.params.iter_mut().find(|p| p.name == "resolution") {
+        r.default = Some(json!(crate::terrain::RESOLUTION));
+    }
+    ops.push(dem);
+    use crate::pnoa::{Lidar, ALL as LIDAR};
+    let mut pnoa = connector(
+        "pnoa/lidar@1",
+        (
+            "Rasters the IGN derives from Spain's PNOA-LiDAR point clouds, from its WCS (no key): the height of the vegetation or of the buildings above the ground (normalized surface models, 2.5 m) or the surface above sea level (5 m), whole metres; mainland Spain and the Balearic Islands. One layer with no time, that applies at every time.",
+            "PNOA LiDAR",
+            "How tall the trees and buildings are, measured by the plane flights of Spain's national LiDAR, at 2.5 m: count the trees of a plot with Tree tops, or see where the canopy is. Free, for Spain only; it does not change over time.",
+        ),
+        ("terrain", "PNOA LiDAR"),
+        vec![param(
+            "product",
+            &format!(
+                "What to give: {}.",
+                LIDAR
+                    .iter()
+                    .map(|t| format!("`{}` {}", t.name(), t.about()))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+            words(&LIDAR.map(Lidar::name)),
+        )
+        .default(json!("vegetation_height"))
+        .reads(&[(json!("CHM"), json!("vegetation_height")), (json!("DSM"), json!("surface"))])],
+    );
+    pnoa.params.retain(|p| p.name != "start" && p.name != "end");
+    if let Some(r) = pnoa.params.iter_mut().find(|p| p.name == "resolution") {
+        r.default = Some(json!(crate::pnoa::RESOLUTION));
+    }
+    ops.push(pnoa);
+    use crate::pnoa::{Band, BANDS};
+    let mut ortho = connector(
+        "pnoa/ortho@1",
+        (
+            "A colour band of the PNOA orthophoto, the IGN's latest aerial photograph of Spain (25 cm, 15 cm in places), from its INSPIRE WMS (no key): the photograph's levels from 0 to 255, not reflectances; mainland Spain and the islands (white elsewhere). One layer with no time, that applies at every time.",
+            "PNOA orthophoto",
+            "Spain's aerial photograph at 25 cm, where each tree is a dark spot: take its red, green and blue, mark the crowns in a Formula and count them with Tree tops. Free, for Spain only.",
+        ),
+        ("aerial", "PNOA"),
+        vec![param(
+            "product",
+            "The colour: `red`, `green` or `blue`, each from 0 (dark) to 255 (bright).",
+            words(&BANDS.map(Band::name)),
+        )
+        .default(json!("red"))
+        .reads(&[(json!(" G "), json!("green"))])],
+    );
+    ortho
+        .params
+        .retain(|p| p.name != "start" && p.name != "end");
+    if let Some(r) = ortho.params.iter_mut().find(|p| p.name == "resolution") {
+        r.default = Some(json!(crate::pnoa::ORTHO_RESOLUTION));
+    }
+    ops.push(ortho);
+    use crate::nasapower::{Weather, ALL as WEATHER};
+    ops.push(connector(
+        "nasapower/daily@1",
+        (
+            "Daily agro-meteorology from NASA POWER's daily point API (community AG, no key) at the centre of the field, from 1981-01-01 to a few days ago, on a coarse grid (MERRA-2 / GEOS-IT about 0.5° x 0.625°, the sun from CERES / FLASHFlux at 1°); days not published yet are left out, fill values are nodata.",
+            "Daily weather",
+            "Free daily weather from NASA, worldwide since 1981, on a coarse grid (~50 km): good for long histories and places without a station.",
+        ),
+        ("weather", "NASA POWER"),
+        vec![param(
+            "product",
+            &format!(
+                "What to give: {}.",
+                WEATHER
+                    .iter()
+                    .map(|w| format!("`{}` {}", w.name(), w.about()))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+            words(&WEATHER.map(Weather::name)),
+        )
+        .default(json!("air_temperature"))
+        .reads(&[(json!(" Precipitation "), json!("rain")), (json!("T2M_MAX"), json!("tmax"))])],
+    ));
+    use crate::sar::{Backscatter, Orbit, ALL as RADAR, ORBITS};
+    ops.push(connector(
+        "sentinel1/rtc@1",
+        (
+            "Sentinel-1 radar backscatter, radiometrically terrain corrected (gamma naught, linear power, 10 m), from STAC (Microsoft Planetary Computer `sentinel-1-rtc`, signed URLs with a free anonymous token), one time per pass over the field (the slices of a pass are mosaicked; dawn and dusk passes are two times). No cloud mask: radar sees through cloud; nodata is outside the swath and in radar shadow. Decibels are `4.3429 * ln(vv)` in a Formula.",
+            "Sentinel-1 (radar)",
+            "Radar images every few days that see through clouds: moisture and structure of the crop and soil, useful when optical images are cloudy.",
+        ),
+        ("satellite", "Sentinel-1"),
+        vec![
+            param(
+                "product",
+                &format!(
+                    "What to give: {}.",
+                    RADAR
+                        .iter()
+                        .map(|b| format!("`{}` {}", b.name(), b.about()))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+                words(&RADAR.map(Backscatter::name)),
+            )
+            .default(json!("vv"))
+            .reads(&[(json!("gamma0_VV"), json!("vv")), (json!("VH/VV"), json!("vh_vv"))]),
+            param(
+                "orbit",
+                "Which passes: `any`, `ascending` (dusk) or `descending` (dawn). The two see the field from opposite sides, so for comparing dates keep one.",
+                words(&ORBITS.map(Orbit::name)),
+            )
+            .default(json!("any"))
+            .reads(&[(json!(" DESC "), json!("descending"))]),
+        ],
+    ));
+    use crate::spectral::Sensor;
+    let mut hls = connector(
+        "hls/v2@1",
+        (
+            "A band (surface reflectance) or a spectral index of NASA's Harmonized Landsat Sentinel-2 v2.0 (`HLSL30` and `HLSS30`, 30 m, one grid and one set of bands for Landsat 8/9 and Sentinel-2), found through NASA's CMR-STAC (`LPCLOUD`); one time per day of each half; clouds, next to clouds and their shadows (`Fmask` bits 0-3) are nodata. Reading the scenes needs a free NASA Earthdata login: `EARTHDATA_TOKEN` in the engine's environment (a bearer token, sent to the archive only), or a `~/.netrc` entry for `urs.earthdata.nasa.gov`.",
+            "HLS (Landsat + Sentinel-2)",
+            "NASA's harmonized Landsat and Sentinel-2: one image every 2–3 days at 30 m, comparable between satellites; needs a free NASA Earthdata account.",
+        ),
+        ("satellite", "HLS"),
+        vec![
+            product(
+                Mission::Hls,
+                &[(json!(" NDVI "), json!("ndvi")), (json!("B8A"), json!("nir"))],
+            ),
+            cloud_max(),
+            param(
+                "sensor",
+                "Which scenes: `both` (the default: Landsat 8/9 and Sentinel-2, a scene every 2–3 days), `landsat` (HLSL30) or `sentinel2` (HLSS30).",
+                words(&Sensor::ALL.map(Sensor::name)),
+            )
+            .default(json!("both"))
+            .reads(&[(json!("S30"), json!("sentinel2"))]),
+        ],
+    );
+    if let Some(r) = hls.params.iter_mut().find(|p| p.name == "resolution") {
+        r.default = Some(json!(Mission::Hls.resolution()));
+    }
+    ops.push(hls);
     ops
 }
 
@@ -820,6 +1604,11 @@ fn plugin_op(registry: &Registry, id: &str) -> Option<Op> {
         origin: "plugin",
         title: id.to_string(),
         sector: "plugins",
+        group: None,
+        family: None,
+        also: &[],
+        qgis: None,
+        replaced_by: None,
         help: String::new(),
         summary: String::new(),
         kinds: Vec::new(),
@@ -828,12 +1617,14 @@ fn plugin_op(registry: &Registry, id: &str) -> Option<Op> {
             max: Some(hi),
             names: Vec::new(),
             shapes: Vec::new(),
+            either: Vec::new(),
         },
         params: manifest
             .params
             .iter()
             .map(|p| param(p, "", json!({})))
             .collect(),
+        steps: Vec::new(),
     })
 }
 
@@ -841,6 +1632,13 @@ fn plugin_op(registry: &Registry, id: &str) -> Option<Op> {
 pub fn describe(catalog: &Catalog, plugins: &Arc<Registry>) -> Value {
     let mut ops: Vec<Op> = builtin_ops().to_vec();
     ops.extend(plugins.ids().iter().filter_map(|id| plugin_op(plugins, id)));
+    ops.extend(
+        plugins
+            .flow_ids()
+            .iter()
+            .filter_map(|id| plugins.flow(id))
+            .map(|f| crate::flow::describe(f)),
+    );
     let variables: Vec<Value> = catalog
         .iter()
         .map(|v| {
@@ -865,10 +1663,18 @@ pub fn describe(catalog: &Catalog, plugins: &Arc<Registry>) -> Value {
             .iter()
             .map(|(key, title, summary)| json!({"key": key, "title": title, "summary": summary}))
             .collect::<Vec<_>>(),
+        "groups": GROUPS
+            .iter()
+            .map(|(key, sector, title, summary)| {
+                json!({"key": key, "sector": sector, "title": title, "summary": summary})
+            })
+            .collect::<Vec<_>>(),
         "ops": ops,
         "variables": variables,
         "units": {"atoms": atoms, "prefixes": prefixes},
         "triggers": trigger::describe(),
+        "endpoints": crate::endpoint::describe(),
+        "live": crate::live::describe(),
     })
 }
 
@@ -906,6 +1712,28 @@ mod tests {
             assert!(!op.title.is_empty() && !op.help.is_empty(), "{}", op.op);
             assert!(
                 op.sector != "plugins" && SECTORS.iter().any(|s| s.0 == op.sector),
+                "{}",
+                op.op
+            );
+            let grouped = GROUPS.iter().any(|g| g.1 == op.sector);
+            assert_eq!(
+                grouped,
+                op.group.is_some(),
+                "{}: a sector with groups puts every op in one",
+                op.op
+            );
+            if let Some(g) = op.group {
+                assert!(
+                    GROUPS.iter().any(|x| x.0 == g && x.1 == op.sector),
+                    "{}",
+                    op.op
+                );
+            }
+            assert_eq!(op.origin == "connector", op.family.is_some(), "{}", op.op);
+            assert!(
+                op.also
+                    .iter()
+                    .all(|s| *s != op.sector && SECTORS.iter().any(|x| x.0 == *s)),
                 "{}",
                 op.op
             );

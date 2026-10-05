@@ -129,7 +129,7 @@ fn a_prescription_and_the_registers_of_a_device() {
         fired.iter().map(|f| f.trigger).collect::<Vec<_>>(),
         [0, 1, 2]
     );
-    assert_eq!(fired[2].path, format!("modbus://localhost:{port}"));
+    assert_eq!(fired[2].path, Some(format!("modbus://localhost:{port}")));
 
     // The sectors' doses, ×10; 1 where it is dry, and the other register untouched.
     let regs = registers.lock().unwrap().clone();

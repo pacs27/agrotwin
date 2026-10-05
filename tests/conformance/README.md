@@ -53,7 +53,7 @@ cases/fmt-canonical/
                  #   ...
 ```
 
-A twin file also holds its `triggers` and named `scenarios`; the engine checks them against the graph and writes them canonically after the nodes (`fmt-twin-file`). An `fmt` case may expect `error: {code, where}` instead of `text` (a trigger at `/triggers/<i>/<field>`, a scenario at `/scenarios/<name>/<id>`), with a fix.
+A twin file also holds its `triggers`, `endpoints` and named `scenarios`; the engine checks them against the graph and writes them canonically after the nodes (`fmt-twin-file`, `fmt-endpoints-flexible`). An `fmt` case may expect `error: {code, where}` instead of `text` (a trigger at `/triggers/<i>/<field>`, an endpoint at `/endpoints/<i>/<field>`, a scenario at `/scenarios/<name>/<id>`), with a fix.
 
 ### Scenarios
 
@@ -89,6 +89,10 @@ finer frequency and each source step becomes the steps of `to` inside its own pe
 period, so irregular steps leave no gaps, and skips nodata per pixel. Inputs that cover different
 spans meet on the span they share; inside it they must have the same steps.
 Times in expectations use the one canonical form, `2026-03-02T06:00:00Z`; times in inputs may be any ISO 8601 spelling. An `add` expectation may also list `normalized: {node: {param: canonical}}`, the params the engine rewrote (a frequency written `12min` reads back as `PT12M`).
+
+### Flows
+
+A twin with a `flow:` block is a flow: other twins use it as one node (`engine/src/flow.rs`). Its block is checked like the rest of the graph (`valid-flow`, `invalid-flow-set`, every implementation). `add` cases use the built-in flow `agrotwin/count_trees@1` (`flows/`): its node takes the flow's ports and params, and an error inside it points at the param or port of the node it comes from (`add-flow-param-bad`).
 
 ### What the engine can build (`describe`)
 

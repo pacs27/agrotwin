@@ -1,0 +1,3 @@
+# An endpoint says the format it answers in.
+valid: false
+error: { code: SchemaViolation, where: /endpoints/0 }

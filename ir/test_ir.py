@@ -175,7 +175,7 @@ def test_proto_compiles_and_matches_schema_graph(proto):
     assert fields(proto["Graph"]) == props(validate.SCHEMA)
 
 
-@pytest.mark.parametrize("name", ["Node", "Trigger", "LayerSpec", "Error", "Added"])
+@pytest.mark.parametrize("name", ["Node", "Trigger", "Endpoint", "LayerSpec", "Error", "Added"])
 def test_proto_message_matches_schema_def(proto, name):
     assert fields(proto[name]) == props(validate.SCHEMA["$defs"][name])
 

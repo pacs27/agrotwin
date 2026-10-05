@@ -1,0 +1,14 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.951], [-3.001, 37.949]]]}
+  # an index in any case, with spaces: read as `ndvi`; Landsat's pixels are 30 m unless asked
+  - {id: green, op: landsat/c2l2@1, inputs: [plot], params: {product: " NDVI ", start: "2026-09-01", end: "2026-09-30"}}
+  # a band by its Collection 2 code: SR_B5 is Landsat's near infrared, `nir08`
+  - {id: nir, op: landsat/c2l2@1, inputs: [plot], params: {product: SR_B5, start: "2026-09-01", end: "2026-09-30"}}
+  # `nir` is Landsat's `nir08` too
+  - {id: nir_too, op: landsat/c2l2@1, inputs: [plot], params: {product: nir, start: "2026-09-01", end: "2026-09-30"}}
+  # the thermal band by its code: the surface temperature, in kelvin
+  - {id: heat, op: landsat/c2l2@1, inputs: [plot], params: {product: ST_B10, start: "2026-09-01", end: "2026-09-30"}}

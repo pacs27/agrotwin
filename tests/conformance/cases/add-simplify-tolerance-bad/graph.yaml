@@ -1,0 +1,8 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.949]]]}
+  # a tolerance is a positive distance in metres
+  - {id: simpler, op: core/simplify@1, inputs: [plot], params: {tolerance: -2m}}

@@ -1,0 +1,12 @@
+# A flow param sets `<node>.<param>`; a bare node id names no param.
+ir: agrotwin/1
+flow:
+  op: acme/scaled@1
+  inputs: [x]
+  params:
+    factor: { set: k }
+  output: out
+nodes:
+  - { id: x, op: core/input@1, params: { units: "1" } }
+  - { id: k, op: core/const@1, params: { value: 2 } }
+  - { id: out, op: core/mul@1, inputs: [x, k] }

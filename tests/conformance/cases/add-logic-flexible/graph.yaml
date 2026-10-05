@@ -1,0 +1,8 @@
+ir: agrotwin/1
+nodes:
+  - { id: moisture, op: core/input@1, params: { units: m3/m3, freq: PT1H } }
+  - { id: dry, op: core/expr@1, inputs: [moisture], params: { expr: "where(moisture < 0.15, 1, 0)" } }
+  # a duration in words is written as ISO 8601; numbers written as text are the numbers they are
+  - { id: dry_2h, op: core/persist@1, inputs: [dry], params: { for: "2 hours" } }
+  - { id: alarm, op: core/latch@1, inputs: [moisture], params: { set: "0.15", reset: 0.2 } }
+  - { id: jump, op: core/changed@1, inputs: [moisture], params: { by: " 0.1 " } }

@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: height, op: core/input@1, params: { units: m, variable: canopy_height } }
+  # `min` written as text is read as the number it is, in the layer's units
+  - { id: tops, op: core/peaks@1, inputs: [height], params: { radius: 2, min: " 2 " } }

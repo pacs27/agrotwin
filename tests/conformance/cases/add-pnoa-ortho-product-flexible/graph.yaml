@@ -1,0 +1,12 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]}
+  # no product: the red of the photograph, 0 to 255, on 25 cm pixels; no time
+  - {id: red, op: pnoa/ortho@1, inputs: [plot]}
+  # a band by its letter, in upper case and with spaces
+  - {id: green, op: pnoa/ortho@1, inputs: [plot], params: {product: " G "}}
+  # the canonical word, capitalised
+  - {id: blue, op: pnoa/ortho@1, inputs: [plot], params: {product: Blue}}

@@ -145,6 +145,9 @@ pub struct Options {
     pub cache: Option<Arc<dyn Cache>>,
     /// Filled with what the run computed and what it read from the cache, by node.
     pub report: Option<Arc<Report>>,
+    /// The time a relative period (`start: now-P30D`) counts from, in seconds since the epoch;
+    /// the clock when `None`. A tick runs at its own time.
+    pub now: Option<i64>,
 }
 
 /// How many results of one node a run computed, and how many it read from the cache instead.
@@ -185,6 +188,7 @@ impl fmt::Debug for Options {
             .field("plugins", &self.plugins)
             .field("cache", &self.cache.is_some())
             .field("report", &self.report.is_some())
+            .field("now", &self.now)
             .finish()
     }
 }
@@ -197,6 +201,7 @@ impl Default for Options {
             plugins: Arc::new(Registry::new()),
             cache: None,
             report: None,
+            now: None,
         }
     }
 }
@@ -288,8 +293,13 @@ struct Run<'a> {
     cleans: HashMap<usize, (Vec<Point>, Cleaning)>,
     /// The statistic of each `core/aggregate@1` node over space, by node index.
     stats: HashMap<usize, String>,
-    /// The shape each `core/mask@1` node keeps, in the CRS of its grid, and that grid.
+    /// The shape each `core/mask@1` node keeps (and each per-zone aggregate over one shape sums
+    /// over), in the CRS of its grid, and that grid.
     masks: HashMap<usize, (crate::field::Boundary, grid::Bbox, f64)>,
+    /// The table of each `core/reclassify@1` node, by node index.
+    tables: HashMap<usize, crate::rasterops::Table>,
+    /// What each terrain op computes and on what ground, by node index.
+    reliefs: HashMap<usize, Ground>,
     /// Whole results of the global nodes (kind `global`), computed once by the first tile that
     /// reads them.
     whole: std::cell::RefCell<HashMap<usize, std::rc::Rc<Vec<f64>>>>,
@@ -366,7 +376,19 @@ pub fn execute(
     let mut cleans = HashMap::new();
     let mut stats = HashMap::new();
     let mut masks = HashMap::new();
+    let mut tables = HashMap::new();
+    let mut reliefs = HashMap::new();
     for (i, node) in graph.nodes.iter().enumerate() {
+        if node.op == "core/reclassify@1" {
+            let table = crate::rasterops::Table::read(&node.params["table"])
+                .map_err(|e| error(Code::Invalid, e.detail, e.fix.join("; ")))?;
+            tables.insert(i, table);
+            continue;
+        }
+        if let Some(what) = crate::rasterops::Relief::of(&node.op, &node.params) {
+            reliefs.insert(i, ground_of(what, &specs[&node.inputs[0]])?);
+            continue;
+        }
         if node.op == "core/mask@1" {
             masks.insert(i, mask_of(node, &specs[&node.id])?);
             continue;
@@ -379,6 +401,12 @@ pub fn execute(
         }
         if node.op == "core/aggregate@1" && node.inputs.len() == 2 {
             stats.insert(i, space_stat(node, &specs).to_string());
+            continue;
+        }
+        // One shape as the only zone: the pixels inside it are zone 1.
+        if node.op == "core/aggregate@1" && node.params.contains_key("boundary") {
+            stats.insert(i, space_stat(node, &specs).to_string());
+            masks.insert(i, mask_of(node, &specs[&node.id])?);
             continue;
         }
         if !matches!(
@@ -584,6 +612,8 @@ pub fn execute(
         cleans,
         stats,
         masks,
+        tables,
+        reliefs,
         whole: Default::default(),
         shapes,
         fallback,
@@ -630,10 +660,14 @@ pub fn execute(
                 }
                 for &i in &reduced {
                     let cols = run.inputs_of(&graph.nodes[i], region, &mut cache)?;
+                    let zones = match cols.get(1) {
+                        Some(zones) => zones.to_vec(),
+                        None => run.inside(i, region),
+                    };
                     zonal
                         .get_mut(&i)
                         .expect("allocated above")
-                        .add(&cols[0], &cols[1]);
+                        .add(&cols[0], &zones);
                 }
             }
         }
@@ -688,6 +722,10 @@ fn lowered(graph: &Graph, want: &[&str], options: &Options) -> Result<Graph, Err
             "draw it from its spec (`spec.shape`), or ask for a node that reads it",
         ));
     }
+    let mut graph = crate::flow::expand(&graph, &options.plugins);
+    crate::live::lower(&mut graph);
+    let now = options.now.unwrap_or_else(crate::time::now);
+    crate::connectors::resolve_relative(&mut graph, now);
     Ok(crate::shape::lower(&graph, &specs))
 }
 
@@ -843,6 +881,7 @@ fn is_timed(node: &Node, plugins: &Registry) -> bool {
 /// axis and write another (or carry state along it).
 fn is_temporal(node: &Node, specs: &HashMap<String, Spec>, plugins: &Registry) -> bool {
     node.op.starts_with("core/resample@")
+        || crate::logic::is_logic(&node.op)
         || node.op == "core/aggregate@1"
             && node.params.get("dim").and_then(|v| v.as_str()) == Some("time")
         || plugins.get(&node.op).is_some()
@@ -984,7 +1023,9 @@ pub fn execute_series(
         let alias = specs.get(&source).and_then(|s| s.variable.as_deref());
         let catalog = crate::catalog::Catalog::builtin();
         let param = |name: &str| node.params.get(name).and_then(|v| v.as_str());
-        let reduced = if node.op.starts_with("core/resample@") {
+        let reduced = if crate::logic::is_logic(&node.op) {
+            crate::logic::run(&node, &times, &rasters, specs[&source].freq.as_deref())?
+        } else if node.op.starts_with("core/resample@") {
             let method = param("method")
                 .or_else(|| {
                     let v = catalog.get(alias?)?;
@@ -1161,6 +1202,22 @@ const SOURCE_READS: usize = 8;
 
 /// Reads a timed source over its whole grid at each of its times. Each time is cached on its own
 /// (by op, params, fingerprint and time), so a new scene is the only one read.
+/// Data older than this before the run is taken as final: archives catch up with forecasts and
+/// late scenes within days.
+const SETTLED: i64 = 7 * 86_400;
+
+/// The params a time of a timed source is keyed by. A settled time is read the same whatever
+/// period it falls in, so its key leaves `start` and `end` out: a window that slides by a day
+/// reads only the new day. A recent time keeps them, and is read again when the period moves.
+fn time_params(params: &crate::plugin::Params, t: i64, now: i64) -> crate::plugin::Params {
+    let mut params = params.clone();
+    if t < now - SETTLED {
+        params.remove("start");
+        params.remove("end");
+    }
+    params
+}
+
 fn timed_source(node: &Node, spec: &Spec, options: &Options) -> Result<Series, Error> {
     let op = options.plugins.get(&node.op).expect("checked by is_timed");
     let failed = |e: crate::plugin::PluginError| {
@@ -1204,6 +1261,7 @@ fn timed_source(node: &Node, spec: &Spec, options: &Options) -> Result<Series, E
         ));
     }
     let fingerprint = op.fingerprint();
+    let now = options.now.unwrap_or_else(crate::time::now);
     let window = Window {
         x: 0,
         y: 0,
@@ -1215,7 +1273,7 @@ fn timed_source(node: &Node, spec: &Spec, options: &Options) -> Result<Series, E
         .map(|&t| {
             options.cache().and(fingerprint.as_ref()).map(|fp| {
                 let fp = format!("{fp}\n{t}");
-                key::of_op(&node.op, &node.params, &fp, &[])
+                key::of_op(&node.op, &time_params(&node.params, t, now), &fp, &[])
             })
         })
         .collect();
@@ -1692,6 +1750,20 @@ impl Run<'_> {
         }
     }
 
+    /// 1 inside the shape of mask or one-zone aggregate `i`, nodata outside, over `region`.
+    fn inside(&self, i: usize, region: Region) -> Vec<f64> {
+        let mut values = vec![1.0; region.width() * region.height()];
+        let (shape, bbox, res) = &self.masks[&i];
+        let at = crate::plugin::Window {
+            x: region.x0,
+            y: region.y0,
+            width: region.width(),
+            height: region.height(),
+        };
+        crate::field::mask(&mut values, shape, bbox, *res, at);
+        values
+    }
+
     fn inputs_of(
         &self,
         node: &Node,
@@ -1813,6 +1885,37 @@ impl Run<'_> {
                 let wide = region.grow(reach, width, height);
                 let a = self.eval(self.index[node.inputs[0].as_str()], wide, cache)?;
                 focal_mean(&a, wide, region, r, width, height)
+            }
+            "core/reclassify@1" => {
+                let a = self.eval(self.index[node.inputs[0].as_str()], region, cache)?;
+                let table = &self.tables[&i];
+                a.iter().map(|&x| table.apply(x)).collect()
+            }
+            "core/peaks@1" => {
+                // Grown by twice the radius: whether an equal pixel within it is a peak too.
+                let r = graph::halo(node) / 2;
+                let p = self.padded(i, region, 2 * r, cache)?;
+                let min = node.params.get("min").and_then(serde_json::Value::as_f64);
+                crate::rasterops::peaks(&p, w, h, r, min)
+            }
+            "core/focal@1" | "core/fill_nodata@1" => {
+                let r = graph::halo(node);
+                let p = self.padded(i, region, r, cache)?;
+                if node.op == "core/fill_nodata@1" {
+                    crate::rasterops::fill_nodata(&p, w, h, r)
+                } else {
+                    let stat = node.params.get("stat").and_then(serde_json::Value::as_str);
+                    crate::rasterops::focal(&p, w, h, r, stat.unwrap_or("mean"))
+                }
+            }
+            _ if self.reliefs.contains_key(&i) => {
+                let g = &self.reliefs[&i];
+                let p = self.padded(i, region, 1, cache)?;
+                let pixel = |row: usize| {
+                    let lat = g.top - (region.y0 + row) as f64 * g.size - g.size / 2.0;
+                    crate::terrain::pixel_metres(g.size, g.degrees, lat)
+                };
+                crate::rasterops::relief(&p, w, h, g.what, g.metres, pixel)
             }
             "core/regrid@1" => {
                 let (src, dst, method) = &self.regrids[&i];
@@ -1941,6 +2044,31 @@ impl Run<'_> {
 }
 
 impl Run<'_> {
+    /// The values of node `i`'s first input over `region` grown by `r` on every side,
+    /// `(width + 2r) * (height + 2r)` row by row, nodata where that is outside the grid.
+    fn padded(
+        &self,
+        i: usize,
+        region: Region,
+        r: usize,
+        cache: &mut Memo,
+    ) -> Result<Vec<f64>, Error> {
+        let (width, height) = self.shape(i);
+        let wide = region.grow(r, width, height);
+        let input = self.graph.nodes[i].inputs[0].as_str();
+        let values = self.eval(self.index[input], wide, cache)?;
+        let stride = region.width() + 2 * r;
+        let mut out = vec![f64::NAN; stride * (region.height() + 2 * r)];
+        // `wide` starts `r` before `region`, or less at the grid's edge.
+        let (dx, dy) = (r - (region.x0 - wide.x0), r - (region.y0 - wide.y0));
+        for y in 0..wide.height() {
+            let from = &values[y * wide.width()..(y + 1) * wide.width()];
+            let at = (y + dy) * stride + dx;
+            out[at..at + wide.width()].copy_from_slice(from);
+        }
+        Ok(out)
+    }
+
     /// Whether node `i` needs every value of its inputs at once (kind `global` in its spec).
     fn is_global(&self, i: usize) -> bool {
         let node = &self.graph.nodes[i];
@@ -2038,6 +2166,37 @@ impl Run<'_> {
         self.whole.borrow_mut().insert(i, values.clone());
         Ok(values)
     }
+}
+
+/// What a terrain op computes, and the ground under its grid: the pixel size in the grid's units,
+/// whether they are degrees, the top edge of the grid, and the elevations' units in metres.
+struct Ground {
+    what: crate::rasterops::Relief,
+    size: f64,
+    degrees: bool,
+    top: f64,
+    metres: f64,
+}
+
+fn ground_of(what: crate::rasterops::Relief, input: &Spec) -> Result<Ground, Error> {
+    let parts = input.resolution.as_deref().and_then(grid::resolution_parts);
+    let (Some((size, unit)), Some(bbox)) = (parts, input.bbox) else {
+        return Err(error(
+            Code::Invalid,
+            "terrain analysis needs the elevation's grid".to_string(),
+            "give the elevation `crs`, `resolution` and `bbox`",
+        ));
+    };
+    let metres = Unit::parse(&input.units)
+        .and_then(|u| u.convert(1.0, &Unit::parse("m").expect("a unit")))
+        .unwrap_or(1.0);
+    Ok(Ground {
+        what,
+        size,
+        degrees: unit == "deg",
+        top: bbox[3],
+        metres,
+    })
 }
 
 /// Mean of the `(2r+1)^2` window around each pixel of `region`, over the pixels inside the

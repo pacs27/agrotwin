@@ -1,0 +1,6 @@
+ir: agrotwin/1
+nodes:
+  - { id: dem, op: core/input@1, params: { units: m, variable: elevation, crs: 25830, resolution: 10m, bbox: [500000, 4600000, 500030, 4600030] } }
+  - { id: steep, op: core/slope@1, inputs: [dem] }
+  - { id: facing, op: core/aspect@1, inputs: [dem] }
+  - { id: rough, op: core/ruggedness@1, inputs: [dem] }

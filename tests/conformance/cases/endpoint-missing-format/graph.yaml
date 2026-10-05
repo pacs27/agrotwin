@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - {id: ndvi, op: core/input@1, params: {units: '1'}}
+endpoints:
+  - {path: ndvi, layer: ndvi}

@@ -1,0 +1,68 @@
+# Count trees, as one step: connect a field and get how many trees it has, read on Spain's
+# latest aerial photograph (the PNOA orthophoto, 25 cm pixels). Each olive is a dark green spot on
+# paler soil: the crowns are the pixels that are dark and not reddish (dark soil is reddish);
+# smoothed over about a crown, each crown becomes one hill, and each hill is a tree: its top,
+# counted inside the field.
+#
+# This file is a flow (see the `flow:` block): other twins use it as the op
+# `agrotwin/count_trees@1`, with their own field in place of `field`. It also runs alone, on the
+# made-up field below, over an olive grove near Baena, Córdoba:
+#
+#   just editor flows/count_trees.twin.yaml
+ir: agrotwin/1
+
+flow:
+  op: agrotwin/count_trees@1
+  title: Count trees
+  summary: How many trees a field has, counted on the PNOA aerial photograph (Spain).
+  help: >-
+    Connect your field. Each tree is a dark green crown on paler soil, so it works best on
+    olive groves and orchards with bare soil between the trees; young trees under a metre
+    across and hedgerows whose crowns touch are where it misses. Open the steps to see each
+    crown and each tree top on the map.
+  inputs: [field]
+  params:
+    darkest:
+      set: darkest.value
+      summary: How bright (0 to 255) a crown can be at most; raise it when pale crowns are missed, lower it when dark soil is counted.
+    smoothing:
+      set: cover.radius
+      summary: About a third of a crown across, in 25 cm pixels (1.5 m is 6).
+    spacing:
+      set: tree_tops.radius
+      summary: About half the distance between two trees, in 25 cm pixels (2 m is 8).
+    min_cover:
+      set: tree_tops.min
+      summary: The share of crown around a top, 0 to 1, for it to count as a tree (0.4 leaves out shrubs a metre across).
+  output: trees
+
+nodes:
+  - id: field
+    op: core/shape@1
+    params:
+      geometry:
+        type: Polygon
+        coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
+  - { id: red, op: pnoa/ortho@1, inputs: [field], params: { product: red } }
+  - { id: green, op: pnoa/ortho@1, inputs: [field], params: { product: green } }
+  - { id: blue, op: pnoa/ortho@1, inputs: [field], params: { product: blue } }
+  - { id: darkest, op: core/const@1, params: { value: 145 } }
+  # 1 on a crown, 0 on the soil.
+  - id: crown
+    op: core/expr@1
+    inputs: [red, green, blue, darkest]
+    params: { expr: "where((red + green + blue) / 3 < darkest, where(green - red > -10, 1, 0), 0)" }
+  # The share of crown around each pixel: highest at the middle of each crown.
+  - id: cover
+    op: core/focal@1
+    inputs: [crown]
+    params: { stat: mean, radius: 6 }
+  # 1 at the middle of each crown, 0 elsewhere.
+  - id: tree_tops
+    op: core/peaks@1
+    inputs: [cover]
+    params: { radius: 8, min: 0.4 }
+  - id: trees
+    op: core/aggregate@1
+    inputs: [tree_tops, field]
+    params: { dim: space, to: zones, stat: sum }

@@ -2,14 +2,33 @@
 // triggers (the outputs it writes by itself), with a tick of the saved twin. The engine reads and
 // checks both on every change; what it wrote back canonical is shown next to what was typed.
 
-import { ActionIcon, Badge, Box, Button, Code, Group, Paper, Select, SimpleGrid, Stack, Text, TextInput, Tooltip } from "@mantine/core";
+import {
+  Accordion,
+  ActionIcon,
+  Badge,
+  Box,
+  Button,
+  Code,
+  Group,
+  Loader,
+  Paper,
+  Select,
+  SimpleGrid,
+  Stack,
+  Text,
+  TextInput,
+  ThemeIcon,
+  Tooltip,
+  UnstyledButton,
+} from "@mantine/core";
 import { IconBolt, IconClockPlay, IconEye, IconEyeOff, IconPlus, IconTrash } from "@tabler/icons-react";
 import { useState } from "react";
 import type { Ticked } from "../api";
 import { ranText } from "../editor";
-import { addScenario, removeScenario, scenarioAt, setTrigger, showReplacement, triggerAt, type Trigger } from "../graph";
+import { addScenario, removeScenario, scenarioAt, setTrigger, showReplacement, toIr, triggerAt, type Trigger } from "../graph";
+import { sectorColor } from "../explain";
 import { read, show } from "../params";
-import { change, showScenario, status, tick, type State } from "../store";
+import { change, fresh, select, showScenario, status, steps, tick, type State } from "../store";
 import { CommitInput } from "./fields";
 import { EngineAlert, Prose } from "./Prose";
 
@@ -245,11 +264,20 @@ function TriggerCard({ t, i, state }: { t: Trigger; i: number; state: State }) {
                 Next: <Code>{utc(next)}</Code>
               </Text>
             )}
-            {fired.map((f) => (
-              <Text key={f.path} size="xs" c="teal">
-                Wrote <Code>{f.path}</Code>
-              </Text>
-            ))}
+            {fired.map((f) =>
+              f.path ? (
+                <Text key={f.path} size="xs" c="teal">
+                  Wrote <Code>{f.path}</Code>
+                </Text>
+              ) : null,
+            )}
+            {fired.flatMap((f) =>
+              (f.messages ?? []).map((m) => (
+                <Text key={m.to} size="xs" c="teal" title={m.text}>
+                  Message for <Code>{m.to}</Code> (sent by <Code>agrotwin run</Code>)
+                </Text>
+              )),
+            )}
           </Stack>
         )}
       </Stack>
@@ -310,45 +338,107 @@ function Triggers({ state }: { state: State }) {
   );
 }
 
+/** Every step of the twin, inputs first, with what it gave: a click shows it on the map. */
+function Steps({ state }: { state: State }) {
+  const all = steps();
+  const ids = toIr(state.graph).nodes.map((n) => n.id);
+  if (!ids.length) return null;
+  return (
+    <Stack gap={6}>
+      <Heading title="Steps" hint="From the data to the result. Click one to see it on the map." />
+      {ids.map((id, i) => {
+        const n = state.graph.nodes.find((m) => m.id === id)!;
+        const op = state.ops.get(n.op);
+        const step = all[id];
+        const r = fresh(id);
+        return (
+          <UnstyledButton key={id} className="step-row" onClick={() => select(id)}>
+            <Group gap="sm" wrap="nowrap">
+              <Text size="xs" c="dimmed" w={14} ta="right">
+                {i + 1}
+              </Text>
+              <Box className="step-thumb">
+                {step?.kind === "image" && <img src={step.href} alt="" className={step.stale ? "stale" : undefined} />}
+                {step?.kind === "computing" && <Loader size={12} />}
+                {step?.kind === "shape" && <Box className="sector-dot" style={{ background: sectorColor(op?.sector) }} />}
+              </Box>
+              <Box style={{ flex: 1, minWidth: 0 }}>
+                <Text size="sm" fw={600} truncate>
+                  {id}
+                </Text>
+                <Text size="xs" c="dimmed" truncate>
+                  {op?.title ?? n.op}
+                  {r?.range ? ` · ${r.range}` : ""}
+                  {step?.kind === "error" ? ` · ${step.text}` : ""}
+                </Text>
+              </Box>
+            </Group>
+          </UnstyledButton>
+        );
+      })}
+    </Stack>
+  );
+}
+
 export function TwinPanel({ state }: { state: State }) {
   const shown = state.error && (scenarioAt(state.error.where) || triggerAt(state.error.where));
   const loose = state.error && !state.failed && !shown ? state.error : undefined;
-  const count = state.graph.nodes.length;
-  const shapes = Object.values(state.specs).filter((s) => s.kind === "shape").length;
-  const stat = (label: string, value: number) => (
-    <Paper withBorder p="xs" ta="center">
-      <Text fw={700} size="lg" lh={1.1}>
-        {value}
-      </Text>
-      <Text size="xs" c="dimmed">
-        {label}
-      </Text>
-    </Paper>
-  );
+  const advanced = Object.keys(state.graph.scenarios ?? {}).length + (state.graph.triggers?.length ?? 0);
   return (
     <Stack gap="lg" p="md">
       <Box>
         <Text fw={700} size="lg">
-          Twin
+          How it works
         </Text>
-        <Text size="sm" c="dimmed" mt={2}>
-          Rest the cursor on a node to see what it does, click it to edit it, and drag the dot on its right onto another
-          node to connect them.
-        </Text>
+        <Stack gap={6} mt={8}>
+          {HOW.map(([b, rest], i) => (
+            <Group key={i} gap={8} wrap="nowrap" align="flex-start">
+              <ThemeIcon size={20} radius="xl" variant="light">
+                <Text size="xs" fw={700}>
+                  {i + 1}
+                </Text>
+              </ThemeIcon>
+              <Text size="sm" c="dimmed">
+                <Text span fw={600} c="var(--mantine-color-text)">
+                  {b}
+                </Text>{" "}
+                {rest}
+              </Text>
+            </Group>
+          ))}
+        </Stack>
       </Box>
-      <SimpleGrid cols={3} spacing={6}>
-        {stat(count === 1 ? "node" : "nodes", count)}
-        {stat(shapes === 1 ? "shape" : "shapes", shapes)}
-        {stat("scenarios", Object.keys(state.graph.scenarios ?? {}).length)}
-      </SimpleGrid>
       {loose && <EngineAlert error={loose} />}
       {state.error && state.failed && (
         <Text size="sm" c="red">
-          The engine refused <b>{state.failed}</b>: select it to see how to fix it.
+          The engine refused <b>{state.failed}</b>: click it to see how to fix it.
         </Text>
       )}
-      <Scenarios state={state} />
-      <Triggers state={state} />
+      <Steps state={state} />
+      <Accordion variant="contained" radius="md" defaultValue={advanced || shown ? "advanced" : null}>
+        <Accordion.Item value="advanced">
+          <Accordion.Control>
+            <Text size="sm" fw={600}>
+              Scenarios and automatic outputs
+            </Text>
+            <Text size="xs" c="dimmed">
+              What if…, and files the twin writes by itself
+            </Text>
+          </Accordion.Control>
+          <Accordion.Panel>
+            <Stack gap="xl">
+              <Scenarios state={state} />
+              <Triggers state={state} />
+            </Stack>
+          </Accordion.Panel>
+        </Accordion.Item>
+      </Accordion>
     </Stack>
   );
 }
+
+const HOW: [string, string][] = [
+  ["Each box is a step:", "data about your field, or something done with data."],
+  ["Lines carry data", "from one box to the next. Click a box and pick “Add a next step” to add one already connected."],
+  ["Run", "computes them all; each box then shows its result. Click a box to see it on the map."],
+];

@@ -1,0 +1,4 @@
+ir: agrotwin/1
+nodes:
+  - { id: ndvi, op: core/input@1 }
+  - { id: classes, op: core/reclassify@1, inputs: [ndvi], params: { table: [[-1, 0.3, 1], [0.3, 0.6, 2], [0.6, null, 3]] } }

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  flowOf,
+  signature,
   addNode,
   addScenario,
   connect,
@@ -9,6 +11,7 @@ import {
   newId,
   nodeAt,
   paramAt,
+  pasteNode,
   readReplacement,
   removeNode,
   removeScenario,
@@ -45,6 +48,16 @@ describe("graph", () => {
     expect(newId(g2, "core/mul@1")).toBe("mul_2");
     expect(newId(g, "sentinel2/ndvi@1")).toBe("ndvi_2");
     expect(newId(emptyGraph(), "x/9lives@1")).toBe("n_9lives");
+  });
+
+  it("pastes a copy with the same params and no inputs", () => {
+    const g = field();
+    const etc = g.nodes.find((n) => n.id === "etc")!;
+    const [g2, id] = pasteNode(g, etc);
+    expect(id).toBe("etc_2");
+    const copy = g2.nodes.find((n) => n.id === id)!;
+    expect(copy).toEqual({ id: "etc_2", op: etc.op, inputs: [], params: etc.params ?? {} });
+    expect(pasteNode(g2, copy)[1]).toBe("etc_3");
   });
 
   it("sends inputs before the nodes that read them, without empty fields", () => {
@@ -151,5 +164,25 @@ describe("graph", () => {
     expect(triggerAt("/triggers/0")).toEqual([0, undefined]);
     expect(scenarioAt("/scenarios/dry/rain")).toEqual(["dry", "rain"]);
     expect(scenarioAt("/nodes/0")).toBeUndefined();
+  });
+});
+
+describe("steps inside a flow node", () => {
+  const g = {
+    ir: "agrotwin/1",
+    nodes: [
+      { id: "plot", op: "core/shape@1", params: {} },
+      { id: "trees", op: "agrotwin/count_trees@1", inputs: ["plot"], params: { darkest: 145 } },
+    ],
+  };
+
+  it("belong to their node, and change when it does", () => {
+    expect(flowOf(g, "trees__cover")).toBe("trees");
+    expect(flowOf(g, "trees")).toBeUndefined();
+    expect(flowOf(g, "other__cover")).toBeUndefined();
+    const before = signature(g, "trees__cover");
+    expect(before).not.toBe(signature(g, "trees__crown"));
+    const darker = { ...g, nodes: [g.nodes[0], { ...g.nodes[1], params: { darkest: 150 } }] };
+    expect(signature(darker, "trees__cover")).not.toBe(before);
   });
 });

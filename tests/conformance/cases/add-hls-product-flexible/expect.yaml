@@ -1,0 +1,10 @@
+add: true
+specs:
+  plot: {kind: shape, crs: "EPSG:4326"}
+  green: {kind: source, variable: ndvi, units: "1", crs: "EPSG:32630", resolution: 30m}
+  nir: {kind: source, variable: nir_reflectance, units: "1", crs: "EPSG:32630", resolution: 30m}
+  nir_too: {kind: source, variable: nir_reflectance, units: "1", crs: "EPSG:32630", resolution: 30m}
+normalized:
+  green: {product: ndvi, sensor: sentinel2, start: "2026-09-01T00:00:00Z"}
+  nir: {product: nir, sensor: landsat}
+  nir_too: {product: nir}

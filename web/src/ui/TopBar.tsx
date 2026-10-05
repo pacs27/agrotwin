@@ -27,9 +27,10 @@ import {
   IconLayoutSidebarRight,
   IconMoon,
   IconPlant2,
+  IconPlayerPlayFilled,
   IconSun,
 } from "@tabler/icons-react";
-import { openEmpty, openFile, save, showScenario, type State } from "../store";
+import { openEmpty, openFile, runAll, save, showScenario, type State } from "../store";
 
 const mod = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl";
 
@@ -102,6 +103,18 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
       </Group>
 
       <Group gap="sm" ml="auto" wrap="nowrap">
+        <Tooltip label="Compute every step; then click any box to see its result on the map">
+          <Button
+            leftSection={<IconPlayerPlayFilled size={14} />}
+            loading={state.busy}
+            disabled={!state.graph.nodes.length}
+            onClick={() => void runAll()}
+            radius="xl"
+            px="lg"
+          >
+            Run
+          </Button>
+        </Tooltip>
         {scenarios.length > 0 && (
           <Select
             size="xs"

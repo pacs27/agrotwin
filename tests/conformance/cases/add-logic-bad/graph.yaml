@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: moisture, op: core/input@1, params: { units: m3/m3, freq: PT1H } }
+  # one value both switches on and off, so there is nothing to keep; the fix says to set them apart
+  - { id: alarm, op: core/latch@1, inputs: [moisture], params: { set: 0.15, reset: "0.15" } }

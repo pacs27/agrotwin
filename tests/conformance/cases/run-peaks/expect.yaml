@@ -1,0 +1,11 @@
+# 1 at each pixel that is the highest of its 8 neighbours and at least 2: the flat top of two
+# 3s is one peak (the first in reading order), the 1 is under `min`, nodata stays nodata. The
+# same for every tile size: the op declares its halo, and ties depend only on the window.
+run: true
+inputs:
+  height: { width: 5, height: 4, data: [0, 0, 0, 0, null, 0, 3, 3, 0, 1, 0, 1, 0, 0, 0, 5, 0, 0, 2, 0] }
+tiles: [1, 2, 256]
+tolerance: 1.0e-9
+outputs:
+  tops:
+    data: [0, 0, 0, 0, null, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0]

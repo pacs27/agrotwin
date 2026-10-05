@@ -1,0 +1,8 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]}
+  # A built-in flow is one node: the trees of the plot, counted on the PNOA orthophoto.
+  - {id: olives, op: agrotwin/count_trees@1, inputs: [plot], params: {darkest: 150, spacing: 10}}

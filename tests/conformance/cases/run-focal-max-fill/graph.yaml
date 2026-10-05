@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: a, op: core/input@1 }
+  - { id: most, op: core/focal@1, inputs: [a], params: { stat: max } }
+  - { id: filled, op: core/fill_nodata@1, inputs: [a], params: { radius: 1 } }

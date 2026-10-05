@@ -1,0 +1,12 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.951], [-3.001, 37.949]]]}
+  # a polarization by another name, in any case: gamma0_VV is `vv`; dawn passes only, `DESC` is `descending`
+  - {id: soil, op: sentinel1/rtc@1, inputs: [plot], params: {product: gamma0_VV, orbit: " DESC ", start: "2026-09-01", end: "2026-09-30"}}
+  # the cross-polarization ratio as people write it
+  - {id: crop, op: sentinel1/rtc@1, inputs: [plot], params: {product: VH/VV, start: "2026-09-01", end: "2026-09-30"}}
+  # no product: VV, both orbits
+  - {id: echo, op: sentinel1/rtc@1, inputs: [plot], params: {start: "2026-09-01", end: "2026-09-30"}}

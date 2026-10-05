@@ -1,0 +1,14 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]}
+  # no product: the height of the vegetation, in metres, on 2.5 m pixels; no time
+  - {id: canopy, op: pnoa/lidar@1, inputs: [plot]}
+  # its common abbreviation, in upper case
+  - {id: chm, op: pnoa/lidar@1, inputs: [plot], params: {product: CHM}}
+  # another name for the buildings, with spaces
+  - {id: roofs, op: pnoa/lidar@1, inputs: [plot], params: {product: " Buildings "}}
+  # the surface model by its Spanish acronym
+  - {id: surface, op: pnoa/lidar@1, inputs: [plot], params: {product: MDS}}

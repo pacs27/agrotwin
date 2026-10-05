@@ -1,0 +1,5 @@
+add: true
+specs:
+  tops: {kind: focal, units: "1"}
+normalized:
+  tops: {min: "2.0"}

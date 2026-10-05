@@ -1,0 +1,4 @@
+ir: agrotwin/1
+nodes:
+  - { id: height, op: core/input@1, params: { units: m } }
+  - { id: tops, op: core/peaks@1, inputs: [height], params: { radius: 1, min: 2 } }

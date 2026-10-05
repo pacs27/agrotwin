@@ -12,11 +12,17 @@
     "area": { "type": "string" },
     "period": { "type": "string" },
     "crop": { "type": "string" },
+    "flow": { "$ref": "#/$defs/Flow" },
     "nodes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Node" } },
     "triggers": {
       "description": "Outputs the twin writes by itself. What they mean is checked by the engine.",
       "type": "array",
       "items": { "$ref": "#/$defs/Trigger" }
+    },
+    "endpoints": {
+      "description": "The URLs a running twin answers (`agrotwin run`). What they mean is checked by the engine.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/Endpoint" }
     },
     "scenarios": {
       "description": "Named scenarios: the layers each replaces, by node id.",
@@ -36,6 +42,41 @@
       "type": "string",
       "pattern": "^[a-z][a-z0-9_-]*/[a-z][a-z0-9_-]*@[1-9][0-9]*$"
     },
+    "Flow": {
+      "description": "Makes the twin a flow: a step other twins use as one node. What it means is checked by the engine.",
+      "type": "object",
+      "required": ["op", "output"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "$ref": "#/$defs/OpId" },
+        "title": { "type": "string" },
+        "summary": { "type": "string" },
+        "help": { "type": "string" },
+        "inputs": {
+          "description": "Nodes replaced by what is connected, in port order.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/NodeId" }
+        },
+        "params": {
+          "description": "Params set from outside: each sets a param of a node, `<node>.<param>`.",
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/NodeId" },
+          "additionalProperties": {
+            "type": "object",
+            "required": ["set"],
+            "additionalProperties": false,
+            "properties": {
+              "set": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$"
+              },
+              "summary": { "type": "string" }
+            }
+          }
+        },
+        "output": { "$ref": "#/$defs/NodeId" }
+      }
+    },
     "Node": {
       "type": "object",
       "required": ["id", "op"],
@@ -48,7 +89,7 @@
       }
     },
     "Trigger": {
-      "description": "Exactly one of on, every or on_new says when it fires (checked by the engine).",
+      "description": "One of on, every or on_new (or every and on together) says when it fires; it writes (format, uri), sends messages (notify), or both (checked by the engine).",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -58,6 +99,29 @@
         "layer": { "$ref": "#/$defs/NodeId" },
         "format": { "type": "string" },
         "uri": { "type": "string" },
+        "options": { "type": "object" },
+        "notify": {
+          "description": "Messages sent when it fires: one destination, one Notify, or a list of them.",
+          "anyOf": [
+            { "type": "string" },
+            { "$ref": "#/$defs/Notify" },
+            {
+              "type": "array",
+              "items": { "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/Notify" }] }
+            }
+          ]
+        }
+      }
+    },
+    "Endpoint": {
+      "description": "A URL path that answers a layer in a format (checked by the engine).",
+      "type": "object",
+      "required": ["path", "layer", "format"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string" },
+        "layer": { "$ref": "#/$defs/NodeId" },
+        "format": { "type": "string" },
         "options": { "type": "object" }
       }
     },
@@ -131,6 +195,17 @@
       "properties": {
         "ref": { "$ref": "#/$defs/NodeId" },
         "spec": { "$ref": "#/$defs/LayerSpec" }
+      }
+    },
+    "Notify": {
+      "description": "Where a trigger's message goes and what it says (checked by the engine).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["to"],
+      "properties": {
+        "to": { "type": "string" },
+        "subject": { "type": "string" },
+        "message": { "type": "string" }
       }
     }
   }

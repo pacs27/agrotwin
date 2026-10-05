@@ -52,7 +52,9 @@ fn graph(nodes: Vec<Node>) -> Graph {
         area: None,
         period: None,
         crop: None,
+        flow: None,
         triggers: vec![],
+        endpoints: vec![],
         scenarios: Default::default(),
         nodes,
     }

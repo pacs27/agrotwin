@@ -1,0 +1,8 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.951], [-3.001, 37.949]]]}
+  # POWER gives no vegetation index; the fix lists the weather it gives
+  - {id: green, op: nasapower/daily@1, inputs: [plot], params: {start: "2026-09-01", end: "2026-09-30", product: ndvi}}

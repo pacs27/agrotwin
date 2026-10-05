@@ -1,0 +1,14 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.951], [-3.001, 37.949]]]}
+  # no product: the mean air temperature of each day, in °C, as POWER gives it
+  - {id: air, op: nasapower/daily@1, inputs: [plot], params: {start: "2026-09-01", end: "2026-09-30"}}
+  # another name for the rain, in any case, with spaces
+  - {id: rain, op: nasapower/daily@1, inputs: [plot], params: {start: "2026-09-01", end: "2026-09-30", product: " Precipitation "}}
+  # POWER's own name for the daily maximum
+  - {id: hot, op: nasapower/daily@1, inputs: [plot], params: {start: "2026-09-01", end: "2026-09-30", product: T2M_MAX}}
+  # the sunlight of the day, in MJ/m2 per day: the same quantity as the catalog's W/m2
+  - {id: sun, op: nasapower/daily@1, inputs: [plot], params: {start: "2026-09-01", end: "2026-09-30", product: radiation}}

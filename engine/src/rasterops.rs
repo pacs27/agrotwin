@@ -1,0 +1,638 @@
+//! Raster ops that do what the QGIS Processing toolbox does with a raster, on the engine's tiles:
+//!
+//! - `core/reclassify@1` (QGIS "Reclassify by table"): ranges of values become classes, by a
+//!   table of rows `[min, max, value]` ([`Table`]).
+//! - `core/focal@1` (GRASS `r.neighbors`): a statistic of the square window around each pixel.
+//! - `core/fill_nodata@1` (QGIS "Fill nodata", `gdal_fillnodata`): nodata pixels filled by inverse
+//!   distance weighting of the valid pixels around them.
+//! - `core/peaks@1` (SAGA "Local minima and maxima", lidR's local maximum filter): 1 at each pixel
+//!   that is the highest within a radius, the top of each tree in a canopy height model ([`peaks`]).
+//! - `core/slope@1`, `core/aspect@1`, `core/hillshade@1`, `core/ruggedness@1` (QGIS "Raster
+//!   terrain analysis"): from a raster of elevations, by Horn's method as `gdaldem` computes them
+//!   (the slope and aspect kernel is [`crate::terrain::horn`]).
+//!
+//! The window ops read a `padded` block: the tile grown by the op's halo on every side, nodata
+//! where that falls outside the grid, `(width + 2r) * (height + 2r)` values row by row.
+
+use serde_json::Value;
+
+use crate::graph::{Code, Error};
+use crate::terrain::{horn, Terrain};
+
+/// The statistics `core/focal@1` computes, in the order `describe` lists them.
+pub const FOCAL_STATS: &[&str] = &["mean", "min", "max", "sum", "median", "std", "range"];
+
+/// Statistics whose result is a difference of values: a temperature with an offset (`Cel`) has
+/// no meaning there, so they are refused on such units.
+pub const DIFFERENCE_STATS: &[&str] = &["std", "range"];
+
+fn invalid(at: &str, detail: impl Into<String>, fix: impl Into<String>) -> Error {
+    Error {
+        code: Code::InvalidParam,
+        r#where: at.to_string(),
+        detail: detail.into(),
+        fix: vec![fix.into()],
+    }
+}
+
+/// The canonical `stat` of `core/focal@1` for a word: trimmed, lowercased, and the common names
+/// QGIS and GRASS use (`average`, `maximum`, `stddev`). Unknown words come back as they are, for
+/// `graph.add` to refuse with the list.
+pub fn focal_stat_word(word: &str) -> String {
+    let w = word.trim().to_ascii_lowercase();
+    match w.as_str() {
+        "average" | "avg" => "mean",
+        "minimum" => "min",
+        "maximum" => "max",
+        "total" => "sum",
+        "p50" => "median",
+        "stddev" | "stdev" | "sd" | "standard deviation" => "std",
+        "minmax" => "range",
+        _ => return w,
+    }
+    .to_string()
+}
+
+/// One row of a reclassification table: values in `[min, max)` become `value`; `None` is open.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Row {
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub value: f64,
+}
+
+/// A reclassification table, rows sorted by `min` and not overlapping.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Table(pub Vec<Row>);
+
+const TABLE_FIX: &str = "write `table` as rows `[min, max, value]`: `[[null, 0.3, 1], [0.3, 0.6, 2], [0.6, null, 3]]` (min included, max not, `null` for open)";
+
+impl Table {
+    /// Reads `table`: a list of rows, each `[min, max, value]` or `{min, max, value}` (a missing
+    /// `min` or `max` is open). Rows are sorted by `min`; overlapping rows are refused.
+    pub fn read(value: &Value) -> Result<Table, Error> {
+        let at = "/params/table";
+        let Some(items) = value.as_array().filter(|a| !a.is_empty()) else {
+            return Err(invalid(at, format!("`{value}` is not a table"), TABLE_FIX));
+        };
+        let bound = |v: Option<&Value>, j: usize, what: &str| -> Result<Option<f64>, Error> {
+            match v {
+                None | Some(Value::Null) => Ok(None),
+                Some(v) => v
+                    .as_f64()
+                    .filter(|x| x.is_finite())
+                    .map(Some)
+                    .ok_or_else(|| {
+                        invalid(
+                            &format!("{at}/{j}"),
+                            format!("`{v}` is not a number for the row's {what}"),
+                            TABLE_FIX,
+                        )
+                    }),
+            }
+        };
+        let mut rows = Vec::with_capacity(items.len());
+        for (j, item) in items.iter().enumerate() {
+            let (min, max, value) = match item {
+                Value::Array(a) if a.len() == 3 => (Some(&a[0]), Some(&a[1]), Some(&a[2])),
+                Value::Object(o)
+                    if o.keys()
+                        .all(|k| ["min", "max", "value"].contains(&k.as_str())) =>
+                {
+                    (o.get("min"), o.get("max"), o.get("value"))
+                }
+                _ => {
+                    return Err(invalid(
+                        &format!("{at}/{j}"),
+                        format!("`{item}` is not a row"),
+                        TABLE_FIX,
+                    ))
+                }
+            };
+            let row = Row {
+                min: bound(min, j, "min")?,
+                max: bound(max, j, "max")?,
+                value: bound(value, j, "value")?.ok_or_else(|| {
+                    invalid(&format!("{at}/{j}"), "a row needs its `value`", TABLE_FIX)
+                })?,
+            };
+            if let (Some(lo), Some(hi)) = (row.min, row.max) {
+                if lo >= hi {
+                    return Err(invalid(
+                        &format!("{at}/{j}"),
+                        format!("the row's min {lo} is not below its max {hi}"),
+                        TABLE_FIX,
+                    ));
+                }
+            }
+            rows.push(row);
+        }
+        rows.sort_by(|a, b| {
+            let key = |r: &Row| r.min.unwrap_or(f64::NEG_INFINITY);
+            key(a).total_cmp(&key(b))
+        });
+        for pair in rows.windows(2) {
+            let end = pair[0].max.unwrap_or(f64::INFINITY);
+            let start = pair[1].min.unwrap_or(f64::NEG_INFINITY);
+            if start < end {
+                return Err(invalid(
+                    at,
+                    format!(
+                        "the rows starting at {} and {} overlap",
+                        fmt_bound(pair[0].min),
+                        fmt_bound(pair[1].min)
+                    ),
+                    "give each value one row: a row's max is where the next row's min starts",
+                ));
+            }
+        }
+        Ok(Table(rows))
+    }
+
+    /// The canonical form: rows `[min, max, value]` sorted by `min`, `null` for open.
+    pub fn value(&self) -> Value {
+        let n = |x: Option<f64>| x.map_or(Value::Null, Value::from);
+        Value::Array(
+            self.0
+                .iter()
+                .map(|r| Value::Array(vec![n(r.min), n(r.max), Value::from(r.value)]))
+                .collect(),
+        )
+    }
+
+    /// The class of `x`: the value of the row that holds it, nodata where none does.
+    pub fn apply(&self, x: f64) -> f64 {
+        if x.is_nan() {
+            return f64::NAN;
+        }
+        self.0
+            .iter()
+            .find(|r| r.min.is_none_or(|lo| x >= lo) && r.max.is_none_or(|hi| x < hi))
+            .map_or(f64::NAN, |r| r.value)
+    }
+}
+
+fn fmt_bound(x: Option<f64>) -> String {
+    x.map_or("-inf".to_string(), |v| v.to_string())
+}
+
+/// `stat` of the `(2r+1)^2` window around each of the `width` x `height` pixels of `padded`,
+/// over the values that are not nodata (nodata when there are none).
+pub fn focal(padded: &[f64], width: usize, height: usize, r: usize, stat: &str) -> Vec<f64> {
+    let stride = width + 2 * r;
+    let mut out = Vec::with_capacity(width * height);
+    let mut window = Vec::with_capacity((2 * r + 1).pow(2));
+    for row in 0..height {
+        for col in 0..width {
+            window.clear();
+            for y in row..=row + 2 * r {
+                let line = &padded[y * stride + col..y * stride + col + 2 * r + 1];
+                window.extend(line.iter().copied().filter(|v| !v.is_nan()));
+            }
+            out.push(window_stat(&mut window, stat));
+        }
+    }
+    out
+}
+
+/// 1 where a pixel of `padded` (grown by `2 * r`) is the highest within `r` pixels (a disc:
+/// `dx² + dy² <= r² + r`, so radius 1 is the 8 neighbours) and not below `min`, 0 elsewhere,
+/// nodata where it is nodata. A flat top (equal pixels joined through each other) is one peak,
+/// at its first pixel in reading order (row by row from the top-left), when it fits within `r`;
+/// two equal tops that do not touch are two peaks, as two trees of the same height are. The
+/// answer depends only on the window, never on where a tile starts.
+pub fn peaks(padded: &[f64], width: usize, height: usize, r: usize, min: Option<f64>) -> Vec<f64> {
+    let pad = 2 * r as isize;
+    let stride = width as isize + 2 * pad;
+    let rows = height as isize + 2 * pad;
+    let ri = r as isize;
+    let at = |x: isize, y: isize| -> f64 {
+        if x < 0 || y < 0 || x >= stride || y >= rows {
+            f64::NAN
+        } else {
+            padded[(y * stride + x) as usize]
+        }
+    };
+    let disc = |dx: isize, dy: isize| dx * dx + dy * dy <= ri * ri + ri;
+    // Not below `min`, and nothing within `r` higher.
+    let highest = |cx: isize, cy: isize| -> bool {
+        let v = at(cx, cy);
+        if v.is_nan() || min.is_some_and(|m| v < m) {
+            return false;
+        }
+        // Nodata around is not higher.
+        !(-ri..=ri).any(|dy| (-ri..=ri).any(|dx| disc(dx, dy) && at(cx + dx, cy + dy) > v))
+    };
+    let mut out = Vec::with_capacity(width * height);
+    let mut seen = Vec::new();
+    for row in 0..height as isize {
+        for col in 0..width as isize {
+            let (cx, cy) = (col + pad, row + pad);
+            let v = at(cx, cy);
+            if v.is_nan() {
+                out.push(f64::NAN);
+                continue;
+            }
+            if !highest(cx, cy) {
+                out.push(0.0);
+                continue;
+            }
+            // The flat top this pixel is on, within `r` of it: if an earlier pixel of it is
+            // highest too, that one is the peak.
+            seen.clear();
+            seen.push((0isize, 0isize));
+            let mut next = 0;
+            let mut first = true;
+            while next < seen.len() && first {
+                let (x, y) = seen[next];
+                next += 1;
+                for (dx, dy) in [
+                    (-1, -1),
+                    (0, -1),
+                    (1, -1),
+                    (-1, 0),
+                    (1, 0),
+                    (-1, 1),
+                    (0, 1),
+                    (1, 1),
+                ] {
+                    let (nx, ny) = (x + dx, y + dy);
+                    if !disc(nx, ny) || at(cx + nx, cy + ny) != v || seen.contains(&(nx, ny)) {
+                        continue;
+                    }
+                    seen.push((nx, ny));
+                    if (ny < 0 || (ny == 0 && nx < 0)) && highest(cx + nx, cy + ny) {
+                        first = false;
+                        break;
+                    }
+                }
+            }
+            out.push(if first { 1.0 } else { 0.0 });
+        }
+    }
+    out
+}
+
+/// The canonical `min` of `core/peaks@1`: a number, also read from text (`"2"`, `" 2.5 "`).
+pub fn peaks_min(value: &Value) -> Result<f64, Error> {
+    let read = match value {
+        Value::Number(n) => n.as_f64(),
+        Value::String(t) => t.trim().parse::<f64>().ok().filter(|v| v.is_finite()),
+        _ => None,
+    };
+    read.ok_or_else(|| {
+        invalid(
+            "/params/min",
+            format!("`min` must be a number in the layer's units, not {value}"),
+            "write `min` as a number, e.g. `min: 2` for trees taller than 2 m on heights in metres",
+        )
+    })
+}
+
+fn window_stat(values: &mut [f64], stat: &str) -> f64 {
+    if values.is_empty() {
+        return f64::NAN;
+    }
+    let n = values.len() as f64;
+    let mean = || values.iter().sum::<f64>() / n;
+    match stat {
+        "min" => values.iter().copied().fold(f64::INFINITY, f64::min),
+        "max" => values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        "sum" => values.iter().sum(),
+        "range" => {
+            let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            hi - lo
+        }
+        "std" => {
+            let m = mean();
+            (values.iter().map(|v| (v - m).powi(2)).sum::<f64>() / n).sqrt()
+        }
+        "median" => {
+            values.sort_by(f64::total_cmp);
+            let k = values.len();
+            if k % 2 == 1 {
+                values[k / 2]
+            } else {
+                (values[k / 2 - 1] + values[k / 2]) / 2.0
+            }
+        }
+        _ => mean(),
+    }
+}
+
+/// The `width` x `height` pixels of `padded` (grown by `r`) with each nodata pixel filled by the
+/// inverse-distance (power 2) mean of the valid pixels within `r` pixels of it, in a circle; a
+/// pixel with none stays nodata, a valid one is unchanged.
+pub fn fill_nodata(padded: &[f64], width: usize, height: usize, r: usize) -> Vec<f64> {
+    let stride = width + 2 * r;
+    let reach = (r * r) as i64;
+    let mut out = Vec::with_capacity(width * height);
+    for row in 0..height {
+        for col in 0..width {
+            let here = padded[(row + r) * stride + col + r];
+            if !here.is_nan() {
+                out.push(here);
+                continue;
+            }
+            let (mut sum, mut weights) = (0.0, 0.0);
+            for dy in -(r as i64)..=r as i64 {
+                for dx in -(r as i64)..=r as i64 {
+                    let d2 = dx * dx + dy * dy;
+                    if d2 == 0 || d2 > reach {
+                        continue;
+                    }
+                    let y = (row as i64 + r as i64 + dy) as usize;
+                    let x = (col as i64 + r as i64 + dx) as usize;
+                    let v = padded[y * stride + x];
+                    if !v.is_nan() {
+                        let w = 1.0 / d2 as f64;
+                        sum += w * v;
+                        weights += w;
+                    }
+                }
+            }
+            out.push(if weights == 0.0 {
+                f64::NAN
+            } else {
+                sum / weights
+            });
+        }
+    }
+    out
+}
+
+/// What a terrain op computes from elevations.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Relief {
+    Slope,
+    Aspect,
+    /// Light from `azimuth` (degrees clockwise from north) at `altitude` degrees.
+    Hillshade {
+        azimuth: f64,
+        altitude: f64,
+    },
+    Ruggedness,
+}
+
+impl Relief {
+    /// The relief of a terrain op and its params (`graph.add` checked them).
+    pub fn of(op: &str, params: &serde_json::Map<String, Value>) -> Option<Relief> {
+        let number =
+            |key: &str, default: f64| params.get(key).and_then(Value::as_f64).unwrap_or(default);
+        Some(match op {
+            "core/slope@1" => Relief::Slope,
+            "core/aspect@1" => Relief::Aspect,
+            "core/hillshade@1" => Relief::Hillshade {
+                azimuth: number("azimuth", 315.0),
+                altitude: number("altitude", 45.0),
+            },
+            "core/ruggedness@1" => Relief::Ruggedness,
+            _ => return None,
+        })
+    }
+}
+
+/// The relief of the `width` x `height` pixels of `padded` (elevations, grown by one pixel).
+/// `pixel(row)` is the size of a pixel on the ground, `(east, north)` in metres, and `metres`
+/// the elevations' units in metres (1 for `m`). A pixel with a nodata neighbour is nodata.
+pub fn relief(
+    padded: &[f64],
+    width: usize,
+    height: usize,
+    what: Relief,
+    metres: f64,
+    pixel: impl Fn(usize) -> (f64, f64),
+) -> Vec<f64> {
+    let scaled = || -> Vec<f64> { padded.iter().map(|z| z * metres).collect() };
+    match what {
+        Relief::Slope => horn(&scaled(), width, height, Terrain::Slope, pixel),
+        Relief::Aspect => horn(&scaled(), width, height, Terrain::Aspect, pixel),
+        Relief::Hillshade { azimuth, altitude } => {
+            let z = scaled();
+            let slope = horn(&z, width, height, Terrain::Slope, &pixel);
+            let aspect = horn(&z, width, height, Terrain::Aspect, &pixel);
+            let zenith = (90.0 - altitude).to_radians();
+            slope
+                .iter()
+                .zip(&aspect)
+                .map(|(&s, &a)| {
+                    if s.is_nan() {
+                        return f64::NAN;
+                    }
+                    let s = s.to_radians();
+                    // Flat ground has no aspect, and no side facing or away from the light.
+                    let facing = if a.is_nan() {
+                        0.0
+                    } else {
+                        (azimuth - a).to_radians().cos()
+                    };
+                    let lit = zenith.cos() * s.cos() + zenith.sin() * s.sin() * facing;
+                    (255.0 * lit).max(0.0)
+                })
+                .collect()
+        }
+        Relief::Ruggedness => {
+            let stride = width + 2;
+            let mut out = Vec::with_capacity(width * height);
+            for row in 0..height {
+                for col in 0..width {
+                    let at = |r: usize, c: usize| padded[(row + r) * stride + col + c];
+                    let centre = at(1, 1);
+                    let mut sum = 0.0;
+                    let mut hole = centre.is_nan();
+                    for r in 0..3 {
+                        for c in 0..3 {
+                            let v = at(r, c);
+                            hole |= v.is_nan();
+                            sum += (v - centre).powi(2);
+                        }
+                    }
+                    out.push(if hole { f64::NAN } else { sum.sqrt() });
+                }
+            }
+            out
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peaks_are_the_highest_within_the_radius_once() {
+        // Two crowns, one with a flat top of two pixels, and a bush under `min`.
+        #[rustfmt::skip]
+        let grid = [
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 3.0, 1.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0, 4.0, 4.0, 0.0,
+            0.0, 0.0, 0.0, 0.0, 2.0, 1.0, 0.0,
+            0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ];
+        let pad = |grid: &[f64], w: usize, h: usize, r: usize| {
+            let p = 2 * r;
+            let mut padded = vec![f64::NAN; (w + 2 * p) * (h + 2 * p)];
+            for y in 0..h {
+                for x in 0..w {
+                    padded[(y + p) * (w + 2 * p) + x + p] = grid[y * w + x];
+                }
+            }
+            padded
+        };
+        let (w, h, r) = (7, 5, 1);
+        let padded = pad(&grid, w, h, r);
+        let out = peaks(&padded, w, h, r, Some(2.0));
+        let at: Vec<usize> = (0..out.len()).filter(|&k| out[k] == 1.0).collect();
+        assert_eq!(at, vec![8, 18]);
+        // With no `min` the bush is a peak too.
+        assert_eq!(peaks(&padded, w, h, r, None)[28], 1.0);
+        // A wide flat top (a crown smoothed flat) is one peak, also where its rows start apart.
+        #[rustfmt::skip]
+        let flat = [
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.0, 5.0, 5.0, 0.0,
+            0.0, 5.0, 5.0, 5.0, 5.0, 5.0, 0.0,
+            0.0, 0.0, 5.0, 5.0, 5.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ];
+        let out = peaks(&pad(&flat, w, h, 3), w, h, 3, None);
+        let at: Vec<usize> = (0..out.len()).filter(|&k| out[k] == 1.0).collect();
+        assert_eq!(at, vec![11]);
+        assert_eq!(peaks_min(&serde_json::json!(" 2.5 ")).unwrap(), 2.5);
+        assert!(peaks_min(&serde_json::json!("tall")).is_err());
+    }
+    use serde_json::json;
+
+    #[test]
+    fn a_table_is_read_sorted_and_applied() {
+        let t =
+            Table::read(&json!([[0.6, null, 3], {"max": 0.3, "value": 1}, [0.3, 0.6, 2]])).unwrap();
+        assert_eq!(
+            t.value(),
+            json!([[null, 0.3, 1.0], [0.3, 0.6, 2.0], [0.6, null, 3.0]])
+        );
+        assert_eq!(t.apply(-5.0), 1.0);
+        assert_eq!(t.apply(0.3), 2.0);
+        assert_eq!(t.apply(0.6), 3.0);
+        assert!(t.apply(f64::NAN).is_nan());
+        let gap = Table::read(&json!([[0, 1, 1], [2, 3, 2]])).unwrap();
+        assert!(gap.apply(1.5).is_nan());
+    }
+
+    #[test]
+    fn a_bad_table_is_refused_with_where_and_fix() {
+        let e = Table::read(&json!([[0, 1, 1], [0.5, 2, 2]])).unwrap_err();
+        assert_eq!(e.r#where, "/params/table");
+        assert!(e.detail.contains("overlap"), "{e:?}");
+        let e = Table::read(&json!([[0, 1, 1], [3, 2, 2]])).unwrap_err();
+        assert_eq!(e.r#where, "/params/table/1");
+        assert!(Table::read(&json!([[0, 1]])).is_err());
+        assert!(Table::read(&json!([[0, 1, "a"]])).is_err());
+        assert!(Table::read(&json!([])).is_err());
+        assert!(Table::read(&json!("0-1:1")).is_err());
+    }
+
+    #[test]
+    fn focal_statistics_of_a_window() {
+        // 3x3 values, padded by one with nodata.
+        let n = f64::NAN;
+        #[rustfmt::skip]
+        let p = vec![
+            n, n, n, n, n,
+            n, 1.0, 2.0, 3.0, n,
+            n, 4.0, n, 6.0, n,
+            n, 7.0, 8.0, 9.0, n,
+            n, n, n, n, n,
+        ];
+        let centre = |stat| focal(&p, 3, 3, 1, stat)[4];
+        assert_eq!(centre("mean"), 5.0);
+        assert_eq!(centre("min"), 1.0);
+        assert_eq!(centre("max"), 9.0);
+        assert_eq!(centre("sum"), 40.0);
+        assert_eq!(centre("median"), 5.0);
+        assert_eq!(centre("range"), 8.0);
+        assert!((centre("std") - 2.738_612_787_525_83).abs() < 1e-12);
+        // The corner sees 1, 2, 4.
+        assert_eq!(focal(&p, 3, 3, 1, "max")[0], 4.0);
+        assert_eq!(focal_stat_word(" Maximum "), "max");
+        assert_eq!(focal_stat_word("stddev"), "std");
+        assert_eq!(focal_stat_word("mode"), "mode");
+    }
+
+    #[test]
+    fn nodata_is_filled_nearer_counting_more() {
+        let n = f64::NAN;
+        // A row of 1, nodata, 4 (padded by one).
+        #[rustfmt::skip]
+        let p = vec![
+            n, n, n, n, n,
+            n, 1.0, n, 4.0, n,
+            n, n, n, n, n,
+        ];
+        let out = fill_nodata(&p, 3, 1, 1);
+        assert_eq!(out, vec![1.0, 2.5, 4.0]);
+        // Nothing within reach stays nodata.
+        assert!(fill_nodata(&[n; 9], 1, 1, 1)[0].is_nan());
+    }
+
+    /// A plane rising `east` m per m to the east, 10 m pixels, padded by one.
+    fn plane(width: usize, height: usize, east: f64) -> Vec<f64> {
+        (0..(height + 2))
+            .flat_map(|_| (0..width + 2).map(move |c| 100.0 + east * c as f64 * 10.0))
+            .collect()
+    }
+
+    #[test]
+    fn terrain_of_a_plane() {
+        let ten = |_| (10.0, 10.0);
+        let z = plane(2, 2, 0.1);
+        let slope = relief(&z, 2, 2, Relief::Slope, 1.0, ten);
+        assert!((slope[0] - 0.1f64.atan().to_degrees()).abs() < 1e-9);
+        // In centimetres the same ground has the same slope.
+        let cm: Vec<f64> = z.iter().map(|v| v * 100.0).collect();
+        let same = relief(&cm, 2, 2, Relief::Slope, 0.01, ten);
+        assert!((same[0] - slope[0]).abs() < 1e-9);
+        assert!((relief(&z, 2, 2, Relief::Aspect, 1.0, ten)[0] - 270.0).abs() < 1e-9);
+        // It faces west: lit from the west, dark from the east, flat ground in between.
+        let shade = |azimuth| {
+            relief(
+                &z,
+                2,
+                2,
+                Relief::Hillshade {
+                    azimuth,
+                    altitude: 45.0,
+                },
+                1.0,
+                ten,
+            )[0]
+        };
+        let flat = 255.0 * 45f64.to_radians().cos();
+        assert!(
+            shade(270.0) > flat && shade(90.0) < flat,
+            "{} {}",
+            shade(270.0),
+            shade(90.0)
+        );
+        let level = relief(
+            &plane(1, 1, 0.0),
+            1,
+            1,
+            Relief::Hillshade {
+                azimuth: 315.0,
+                altitude: 45.0,
+            },
+            1.0,
+            ten,
+        );
+        assert!((level[0] - flat).abs() < 1e-9);
+        // Ruggedness: neighbours 1 m higher or lower on two sides, the same on the third column.
+        let tri = relief(&z, 2, 2, Relief::Ruggedness, 1.0, ten)[0];
+        assert!((tri - 6f64.sqrt()).abs() < 1e-9, "{tri}");
+        let mut hole = z.clone();
+        hole[0] = f64::NAN;
+        assert!(relief(&hole, 2, 2, Relief::Ruggedness, 1.0, ten)[0].is_nan());
+    }
+}

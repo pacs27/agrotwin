@@ -17,6 +17,7 @@ import {
   valueText,
   type Raster,
 } from "./raster";
+import { defaultPalette, PALETTES, spanOf, stopsOf } from "./colors";
 
 function b64(values: number[]): string {
   const view = new DataView(new ArrayBuffer(values.length * 4));
@@ -131,6 +132,25 @@ describe("colours", () => {
     expect(scaleOf([new Float32Array([NaN])])).toEqual({ kind: "empty" });
     const flat = scaleOf([new Float32Array([0.3, 0.3])]);
     expect(flat.kind === "ramp" && flat.hi - flat.lo).toBe(1);
+  });
+
+  it("draws with the palette asked for, and picks one by what a layer measures", () => {
+    const green = stopsOf("vegetation");
+    const s = scaleOf([new Float32Array([0.1, 0.5, 0.9])], green);
+    expect(colourOf(s, 0.9)).toEqual(rampAt(1, green));
+    expect(colourOf(s, 0.1)).toEqual([0xa5, 0x00, 0x26]);
+    expect(legendHtml("ndvi", s, "")).toContain(green[0]);
+    expect(scaleOf([new Float32Array([NaN])], green)).toEqual({ kind: "empty" });
+    expect(defaultPalette({ variable: "ndvi", units: "1" } as never)).toBe("vegetation");
+    expect(defaultPalette({ variable: "rain", units: "mm" } as never)).toBe("water");
+    expect(defaultPalette({ variable: "tmax", units: "Cel" } as never)).toBe("heat");
+    expect(defaultPalette({ units: "1" } as never)).toBe("viridis");
+    expect(stopsOf("nope")).toEqual(PALETTES.viridis.stops);
+    // A compass spans 0 to 360 whatever the layer holds, so north is one colour.
+    const aspect = scaleOf([new Float32Array([10, 20, 30])], stopsOf("compass"), spanOf("compass"));
+    expect(aspect.kind === "ramp" && [aspect.lo, aspect.hi]).toEqual([0, 360]);
+    expect(colourOf(aspect, 0)).toEqual(colourOf(aspect, 360));
+    expect(defaultPalette({ variable: "aspect", units: "deg" } as never)).toBe("compass");
   });
 
   it("paints a block, nodata transparent", () => {

@@ -1,0 +1,9 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.951], [-3.001, 37.949]]]}
+  # B05 is the near infrared of HLS's Landsat half and the red edge of its Sentinel-2 half: the
+  # fix asks for the band's word
+  - {id: band, op: hls/v2@1, inputs: [plot], params: {product: B05, start: "2026-09-01", end: "2026-09-30"}}

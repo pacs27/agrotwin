@@ -245,3 +245,33 @@ def test_a_layer_is_saved_where_the_extension_says(tmp_path):
     with pytest.raises(agrotwin.AgrotwinError) as e:
         kc.save(str(tmp_path / "kc.shp"), {"ndvi": [[0.5, 1.0]]}, georef)
     assert ".geojson" in e.value.fix[0]
+
+
+def test_logic_over_time():
+    tw = Twin()
+    moisture = tw.input("moisture", "m3/m3", freq="1h")
+    dry = moisture.latch(set="0.15", reset=0.2)
+    held = (moisture < 0.15).persist("2 hours")
+    jump = moisture.changed(by=0.1)
+    for layer in (dry, held, jump):
+        assert layer.spec["kind"] == "temporal" and layer.spec["units"] == "1"
+    saved = agrotwin.dump(tw.graph(dry, held, jump))
+    assert "for: PT2H" in saved and "set: 0.15" in saved, saved
+    with pytest.raises(agrotwin.AgrotwinError, match="reset"):
+        moisture.latch(set=0.2, reset=0.2)
+
+
+def test_the_qgis_raster_ops():
+    tw = Twin()
+    grid = {"crs": 25830, "resolution": "10m", "bbox": [500000, 4600000, 500030, 4600030]}
+    dem = tw.input("dem", "m", variable="elevation", **grid)
+    assert dem.slope().spec["units"] == "deg"
+    assert dem.aspect().spec["variable"] == "aspect"
+    assert dem.hillshade(azimuth=270).spec["units"] == "1"
+    assert dem.ruggedness().spec["units"] == "m"
+    assert dem.focal("Maximum", radius=2).spec["kind"] == "focal"
+    assert dem.fill_nodata().spec["units"] == "m"
+    classes = dem.reclassify([[None, 100, 1], [100, None, 2]])
+    assert classes.spec["units"] == "1"
+    w, h, data = classes.load({"dem": [[90.0, 100.0, 120.0]] * 3})
+    assert (w, h, data) == (3, 3, [1.0, 2.0, 2.0] * 3)

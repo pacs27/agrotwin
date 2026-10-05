@@ -1,0 +1,4 @@
+ir: agrotwin/1
+nodes:
+  - { id: t, op: core/input@1, params: { units: Cel, variable: air_temperature } }
+  - { id: hottest, op: core/focal@1, inputs: [t], params: { stat: " Maximum ", radius: 2 } }

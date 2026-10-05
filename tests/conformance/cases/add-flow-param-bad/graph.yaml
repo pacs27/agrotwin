@@ -1,0 +1,9 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]}
+  # `smoothing` sets the radius of a window, a whole number of pixels from 1 to 64: the error
+  # points at the flow node's param, not inside the flow.
+  - {id: olives, op: agrotwin/count_trees@1, inputs: [plot], params: {smoothing: 0}}

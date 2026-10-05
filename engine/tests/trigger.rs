@@ -180,7 +180,7 @@ fn a_trigger_that_cannot_work_is_refused_before_it_runs() {
     };
     let cases = [
         (json!({"on": "wet"}), Code::UnknownInput, "/triggers/0/on"),
-        (json!({"every": "daily"}), Code::InvalidParam, "/triggers/0"),
+        (json!({"on_new": "ndvi"}), Code::InvalidParam, "/triggers/0"),
         (
             json!({"layer": "nope"}),
             Code::UnknownInput,

@@ -1,6 +1,6 @@
 // The middle of the page: the node canvas over the map, split by a bar that drags.
 
-import { ActionIcon, Box, Group, Paper, Tooltip } from "@mantine/core";
+import { ActionIcon, Box, Button, Card, FileButton, Group, Paper, Stack, Text, ThemeIcon, Title, Tooltip } from "@mantine/core";
 import {
   IconArrowBackUp,
   IconArrowForwardUp,
@@ -8,10 +8,13 @@ import {
   IconLayoutDistributeVertical,
   IconMinus,
   IconPlus,
+  IconFolderOpen,
+  IconPencil,
 } from "@tabler/icons-react";
 import { useEffect, useRef, useState } from "react";
 import { scenarioAt, triggerAt } from "../graph";
-import { arrange, editor, history, type State } from "../store";
+import { add, arrange, editor, history, openFile, steps, type State } from "../store";
+import { OP_DRAG } from "./drag";
 import { MapPane } from "./MapPane";
 import { EngineAlert } from "./Prose";
 
@@ -31,10 +34,26 @@ function Canvas({ state }: { state: State }) {
   useEffect(() => editor.mount(root.current!), []);
   useEffect(() => {
     const replaced = state.scenario ? state.graph.scenarios?.[state.scenario] : undefined;
-    editor.render({ ...state, replaced });
+    editor.render({ ...state, replaced, steps: steps() });
   });
   const inPanel = triggerAt(state.error?.where) || scenarioAt(state.error?.where);
   const banner = state.error && !state.selected && !inPanel ? state.error : undefined;
+  // A palette card dragged over the canvas lights it up; dropped, its node lands there.
+  const [over, setOver] = useState(false);
+  const carries = (e: React.DragEvent) => e.dataTransfer.types.includes(OP_DRAG);
+  const onDragOver = (e: React.DragEvent) => {
+    if (!carries(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    setOver(true);
+  };
+  const onDrop = (e: React.DragEvent) => {
+    setOver(false);
+    const op = e.dataTransfer.getData(OP_DRAG);
+    if (!op) return;
+    e.preventDefault();
+    void add(op, { x: e.clientX, y: e.clientY });
+  };
   const tool = (label: string, icon: React.ReactNode, onClick: () => void) => (
     <Tooltip label={label} position="left">
       <ActionIcon size="md" onClick={onClick} aria-label={label}>
@@ -43,7 +62,13 @@ function Canvas({ state }: { state: State }) {
     </Tooltip>
   );
   return (
-    <Box className="canvas-pane" ref={root}>
+    <Box
+      className={over ? "canvas-pane dropping" : "canvas-pane"}
+      ref={root}
+      onDragOver={onDragOver}
+      onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && setOver(false)}
+      onDrop={onDrop}
+    >
       <Paper className="canvas-tools" shadow="sm" withBorder p={3}>
         <Group gap={2} wrap="nowrap">
           {tool("Undo (⌘Z)", <IconArrowBackUp size={17} />, () => history(true))}
@@ -54,11 +79,61 @@ function Canvas({ state }: { state: State }) {
           {tool("Arrange in columns", <IconLayoutDistributeVertical size={17} />, arrange)}
         </Group>
       </Paper>
+      {state.describe && !state.graph.nodes.length && !state.drawing && !over && <Welcome />}
+      {over && <Box className="drop-hint">Drop to add it here</Box>}
       {banner && (
         <Box className="canvas-banner">
           <EngineAlert error={banner} />
         </Box>
       )}
+    </Box>
+  );
+}
+
+const STEPS: [string, string][] = [
+  ["Draw your field", "on the map, by clicking its corners."],
+  ["Add data about it", "satellite or weather, from the list on the left: it comes already connected to your field."],
+  ["Compute", "and click each step to see its result on the map."],
+];
+
+/** What an empty canvas says: how to start, in three steps. */
+function Welcome() {
+  return (
+    <Box className="welcome">
+      <Card withBorder shadow="md" radius="lg" p="xl" maw={460}>
+        <Title order={3} mb={4}>
+          Build a map of your field
+        </Title>
+        <Text c="dimmed" size="sm" mb="lg">
+          Each box is one step: data, or something done with data. Its result shows inside it.
+        </Text>
+        <Stack gap="sm" mb="xl">
+          {STEPS.map(([title, rest], i) => (
+            <Group key={i} gap="sm" wrap="nowrap" align="flex-start">
+              <ThemeIcon radius="xl" size={26} variant="light">
+                <Text size="sm" fw={700}>
+                  {i + 1}
+                </Text>
+              </ThemeIcon>
+              <Text size="sm" pt={3}>
+                <b>{title}</b> {rest}
+              </Text>
+            </Group>
+          ))}
+        </Stack>
+        <Group gap="sm">
+          <Button leftSection={<IconPencil size={16} />} onClick={() => void add("core/shape@1")}>
+            Draw my field
+          </Button>
+          <FileButton onChange={(f) => f && void openFile(f)} accept=".yaml,.yml">
+            {(props) => (
+              <Button {...props} variant="default" leftSection={<IconFolderOpen size={16} />}>
+                Open a twin file
+              </Button>
+            )}
+          </FileButton>
+        </Group>
+      </Card>
     </Box>
   );
 }

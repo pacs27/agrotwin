@@ -1,0 +1,238 @@
+//! Endpoints: a twin answers its layers at a path, as an image, a GeoTIFF, GeoJSON or JSON, at
+//! the time asked for, and refuses with a fix what it does not answer.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use agrotwin_engine::cache::{Cache, DirCache};
+use agrotwin_engine::endpoint::{answer, endpoints, Answer};
+use agrotwin_engine::exec::{Code as ExecCode, Options, Raster, Report, Series};
+use agrotwin_engine::graph::Code;
+use agrotwin_engine::ir;
+use agrotwin_engine::plugin::Registry;
+use agrotwin_engine::time::parse_time;
+use agrotwin_engine::twin;
+use serde_json::{json, Value};
+
+const GRAPH: &str = "ir: agrotwin/1\nnodes:\n\
+    - {id: ndvi, op: core/input@1, params: {units: '1', freq: P1D, crs: 'EPSG:4326', resolution: 0.5deg, bbox: [0, 0, 1, 0.5]}}\n\
+    - {id: parcel, op: core/input@1, params: {units: '1', crs: 'EPSG:4326', resolution: 0.5deg, bbox: [0, 0, 1, 0.5]}}\n\
+    - {id: water, op: core/expr@1, inputs: [ndvi], params: {expr: (1 - ndvi) * 10}}\n\
+    - {id: ndvi_parcel, op: core/aggregate@1, inputs: [ndvi, parcel], params: {dim: space, to: zones, stat: mean}}\n\
+    endpoints:\n\
+    - {path: /NDVI/Latest/, layer: ndvi, format: PNG, options: {palette: Vegetation, min: 0, max: 1}}\n\
+    - {path: ndvi.tif, layer: ndvi, format: tif}\n\
+    - {path: irrigation, layer: water, format: json}\n\
+    - {path: parcels, layer: ndvi_parcel, format: json}\n\
+    - {path: parcels.geojson, layer: ndvi_parcel, format: geojson}\n";
+
+/// Two days of NDVI, two pixels each; two parcels, one per pixel.
+fn bound() -> HashMap<String, Series> {
+    let day = |k: i64| parse_time("2026-09-01").unwrap() + k * 86_400;
+    let ndvi = Series::new(
+        vec![day(0), day(1)],
+        vec![
+            Raster::new(2, 1, vec![0.2, 0.4]).unwrap(),
+            Raster::new(2, 1, vec![0.5, f64::NAN]).unwrap(),
+        ],
+    )
+    .unwrap();
+    let parcel = Series::new(vec![], vec![Raster::new(2, 1, vec![1.0, 2.0]).unwrap()]).unwrap();
+    HashMap::from([("ndvi".to_string(), ndvi), ("parcel".to_string(), parcel)])
+}
+
+fn ask(
+    path: &str,
+    query: &[(&str, &str)],
+    now: &str,
+) -> Result<Answer, agrotwin_engine::exec::Error> {
+    ask_with(path, query, now, Options::default())
+}
+
+fn ask_with(
+    path: &str,
+    query: &[(&str, &str)],
+    now: &str,
+    options: Options,
+) -> Result<Answer, agrotwin_engine::exec::Error> {
+    let graph = ir::load(GRAPH).unwrap();
+    let query: BTreeMap<String, String> = query
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let options = Options {
+        now: Some(parse_time(now).unwrap()),
+        ..options
+    };
+    answer(&graph, path, &query, &bound(), options)
+}
+
+fn body(a: &Answer) -> Value {
+    serde_json::from_slice(&a.body).unwrap()
+}
+
+#[test]
+fn endpoints_are_written_in_one_spelling() {
+    let graph = ir::load(GRAPH).unwrap();
+    let out = twin::canonical(&graph, Arc::new(Registry::new())).unwrap();
+    assert_eq!(
+        out.endpoints[0],
+        json!({"path": "ndvi/latest", "layer": "ndvi", "format": "png",
+               "options": {"palette": "vegetation", "min": 0, "max": 1}})
+    );
+    assert_eq!(out.endpoints[1]["format"], "cog");
+    let text = ir::dump(&out);
+    assert!(
+        text.contains("\nendpoints:\n  - path: ndvi/latest\n    layer: ndvi\n    format: png\n"),
+        "{text}"
+    );
+    assert_eq!(ir::load(&text).unwrap(), out);
+}
+
+#[test]
+fn what_does_not_fit_is_refused_where_it_is_written() {
+    let graph = ir::load(GRAPH).unwrap();
+    let check = |list: Value| endpoints(&graph, &list, Arc::new(Registry::new())).unwrap_err();
+    let e = check(json!([{"path": "a", "layer": "nope", "format": "png"}]));
+    assert_eq!(
+        (e.code, e.r#where.as_str()),
+        (Code::UnknownInput, "/endpoints/0/layer")
+    );
+    let e = check(json!([{"path": "a", "layer": "ndvi_parcel", "format": "png"}]));
+    assert_eq!(e.r#where, "/endpoints/0/format");
+    assert!(e.fix[0].contains("json"), "{:?}", e.fix);
+    let e = check(json!([{"path": "api/ndvi", "layer": "ndvi", "format": "png"}]));
+    assert_eq!(e.r#where, "/endpoints/0/path");
+    let e = check(json!([
+        {"path": "a", "layer": "ndvi", "format": "png"},
+        {"path": "/A/", "layer": "water", "format": "json"},
+    ]));
+    assert_eq!(e.r#where, "/endpoints/1/path");
+    let e = check(
+        json!([{"path": "a", "layer": "ndvi", "format": "png", "options": {"palette": "rainbow"}}]),
+    );
+    assert_eq!(e.r#where, "/endpoints/0/options/palette");
+    assert!(e.fix[0].contains("vegetation"));
+    let e = check(
+        json!([{"path": "a", "layer": "ndvi", "format": "png", "options": {"min": 1, "max": 0}}]),
+    );
+    assert_eq!(e.r#where, "/endpoints/0/options/max");
+    let e = check(json!([{"path": "a", "layer": "ndvi", "format": "xlsx"}]));
+    assert_eq!(e.r#where, "/endpoints/0/format");
+}
+
+#[test]
+fn a_png_is_the_latest_image_coloured_with_nodata_transparent() {
+    let a = ask("ndvi/latest", &[], "2026-10-05T10:00:00Z").unwrap();
+    assert_eq!(a.content_type, "image/png");
+    assert_eq!(a.time, Some(parse_time("2026-09-02").unwrap()));
+    assert_eq!(&a.body[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(&a.body[12..16], b"IHDR");
+    assert_eq!(u32::from_be_bytes(a.body[16..20].try_into().unwrap()), 2);
+    assert_eq!(u32::from_be_bytes(a.body[20..24].try_into().unwrap()), 1);
+    // The IDAT holds one stored block: filter byte, then two RGBA pixels.
+    let idat = a.body.windows(4).position(|w| w == b"IDAT").unwrap() + 4;
+    let pixels = &a.body[idat + 2 + 5 + 1..idat + 2 + 5 + 1 + 8];
+    // 0.5 on the vegetation ramp from 0 to 1 is its middle stop; the second pixel has no data.
+    assert_eq!(pixels, [0xfe, 0xe0, 0x8b, 255, 0, 0, 0, 0]);
+}
+
+#[test]
+fn at_picks_the_step_and_a_time_before_the_first_is_refused() {
+    let a = ask(
+        "ndvi/latest",
+        &[("at", "2026-09-01T12:00:00Z")],
+        "2026-10-05T10:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(a.time, Some(parse_time("2026-09-01").unwrap()));
+    let a = ask("irrigation", &[("at", "now-P34D")], "2026-10-05T10:00:00Z").unwrap();
+    assert_eq!(body(&a)["time"], "2026-09-01T00:00:00Z");
+    let e = ask(
+        "irrigation",
+        &[("at", "2026-08-01")],
+        "2026-10-05T10:00:00Z",
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ExecCode::BadInput);
+    assert!(e.detail.contains("no value at or before"), "{}", e.detail);
+}
+
+#[test]
+fn json_answers_a_point_the_statistics_of_a_grid_or_the_zones() {
+    let now = "2026-10-05T10:00:00Z";
+    let a = ask(
+        "irrigation",
+        &[("point", "0.25,0.25"), ("at", "2026-09-01")],
+        now,
+    )
+    .unwrap();
+    let v = body(&a);
+    assert_eq!(v["units"], "1");
+    assert_eq!(v["point"], json!([0.25, 0.25]));
+    assert!((v["value"].as_f64().unwrap() - 8.0).abs() < 1e-9, "{v}");
+    let v = body(&ask("irrigation", &[], now).unwrap());
+    assert_eq!(v["stats"]["count"], 1);
+    assert_eq!(v["time"], "2026-09-02T00:00:00Z");
+    let e = ask("irrigation", &[("point", "5,5")], now).unwrap_err();
+    assert!(e.detail.contains("outside"));
+
+    let v = body(&ask("parcels", &[("at", "2026-09-01")], now).unwrap());
+    let zones = v["zones"].as_array().unwrap();
+    assert_eq!(zones.len(), 2);
+    assert_eq!(zones[0]["zone"], 1);
+    assert!((zones[1]["value"].as_f64().unwrap() - 0.4).abs() < 1e-9);
+    let v = body(&ask("parcels", &[("zone", "2"), ("at", "2026-09-01")], now).unwrap());
+    assert!((v["value"].as_f64().unwrap() - 0.4).abs() < 1e-9, "{v}");
+    let e = ask("parcels", &[("zone", "7"), ("at", "2026-09-01")], now).unwrap_err();
+    assert!(e.fix.contains("1, 2"), "{}", e.fix);
+    let a = ask("parcels.geojson", &[("at", "2026-09-01")], now).unwrap();
+    assert_eq!(a.content_type, "application/geo+json");
+    assert_eq!(body(&a)["features"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_path_or_a_word_the_twin_does_not_answer_is_refused_with_a_fix() {
+    let now = "2026-10-05T10:00:00Z";
+    let e = ask("nope", &[], now).unwrap_err();
+    assert_eq!(e.code, ExecCode::UnknownOutput);
+    assert!(e.fix.contains("/ndvi/latest"), "{}", e.fix);
+    // Paths are read as they are written in the twin.
+    assert!(ask("/NDVI/latest", &[], now).is_ok());
+    let e = ask("ndvi/latest", &[("point", "0.2,0.2")], now).unwrap_err();
+    assert!(e.fix.contains("json"));
+    let e = ask("irrigation", &[("zone", "1")], now).unwrap_err();
+    assert!(e.detail.contains("not per zone"));
+    let e = ask("irrigation", &[("bbox", "1")], now).unwrap_err();
+    assert!(e.fix.contains("at, point, zone"));
+}
+
+#[test]
+fn asking_again_reads_the_cache() {
+    let dir = std::env::temp_dir().join(format!("agrotwin-endpoint-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache = Arc::new(DirCache::new(&dir));
+    let run = || {
+        let report = Arc::new(Report::default());
+        let options = Options {
+            cache: Some(cache.clone() as Arc<dyn Cache>),
+            report: Some(report.clone()),
+            ..Options::default()
+        };
+        ask_with("irrigation", &[], "2026-10-05T10:00:00Z", options).unwrap();
+        report.counts()
+    };
+    let first = run();
+    assert!(first["water"].computed > 0, "{first:?}");
+    let again = run();
+    assert_eq!(again["water"].computed, 0, "{again:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(feature = "gdal")]
+#[test]
+fn a_cog_endpoint_answers_a_geotiff() {
+    let a = ask("ndvi.tif", &[], "2026-10-05T10:00:00Z").unwrap();
+    assert!(a.content_type.starts_with("image/tiff"));
+    assert!(a.body.starts_with(b"II*\0") || a.body.starts_with(b"MM\0*"));
+}

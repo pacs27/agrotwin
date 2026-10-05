@@ -1,0 +1,12 @@
+ir: agrotwin/1
+nodes:
+  - { id: ndvi, op: core/input@1, params: { units: "1", variable: ndvi } }
+  # rows as objects, out of order, open ends left out: read as sorted [min, max, value] rows
+  - id: classes
+    op: core/reclassify@1
+    inputs: [ndvi]
+    params:
+      table:
+        - { min: 0.6, value: 3 }
+        - { max: 0.3, value: 1 }
+        - { min: 0.3, max: 0.6, value: 2 }

@@ -25,11 +25,18 @@ pub struct Graph {
     pub period: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop: Option<String>,
+    /// What makes the twin a flow, a step other twins use ([`crate::flow`]), as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<Value>,
     pub nodes: Vec<Node>,
     /// The outputs the twin writes by itself (`{on | every | on_new, layer, format, uri,
     /// options}`), as written; [`crate::twin::canonical`] checks them against the graph.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub triggers: Vec<Value>,
+    /// The URLs a running twin answers (`{path, layer, format, options}`), as written;
+    /// [`crate::endpoint::endpoints`] checks them against the graph.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub endpoints: Vec<Value>,
     /// Named scenarios, each the layers it replaces (`{<id>: <number> | {layer: <id>}}`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub scenarios: BTreeMap<String, Map<String, Value>>,
@@ -190,6 +197,9 @@ fn check_schema(value: &Value) -> Result<(), GraphError> {
         .iter()
         .enumerate()
         .try_for_each(|(i, node)| check_node(i, node))?;
+    if let Some(flow) = root.get("flow") {
+        check_flow(flow)?;
+    }
     if let Some(triggers) = root.get("triggers") {
         let Some(triggers) = triggers.as_array() else {
             return Err(schema_error("/triggers", "must be an array"));
@@ -198,6 +208,15 @@ fn check_schema(value: &Value) -> Result<(), GraphError> {
             .iter()
             .enumerate()
             .try_for_each(|(i, t)| check_trigger(i, t))?;
+    }
+    if let Some(endpoints) = root.get("endpoints") {
+        let Some(endpoints) = endpoints.as_array() else {
+            return Err(schema_error("/endpoints", "must be an array"));
+        };
+        endpoints
+            .iter()
+            .enumerate()
+            .try_for_each(|(i, e)| check_endpoint(i, e))?;
     }
     if let Some(scenarios) = root.get("scenarios") {
         let Some(scenarios) = scenarios.as_object() else {
@@ -210,19 +229,87 @@ fn check_schema(value: &Value) -> Result<(), GraphError> {
     Ok(())
 }
 
-const TOP_LEVEL: [&str; 8] = [
+const TOP_LEVEL: [&str; 10] = [
     "ir",
     "catalog",
     "area",
     "period",
     "crop",
+    "flow",
     "nodes",
     "triggers",
+    "endpoints",
     "scenarios",
 ];
 
+/// The fields of a `flow:` block, in the order [`dump`] writes them.
+const FLOW_KEYS: [&str; 7] = [
+    "op", "title", "summary", "help", "inputs", "params", "output",
+];
+
+/// The fields of a `flow:` block and their types; what they mean is [`crate::flow`]'s to check.
+fn check_flow(value: &Value) -> Result<(), GraphError> {
+    let at = "/flow";
+    let Some(flow) = value.as_object() else {
+        return Err(schema_error(at, "must be an object"));
+    };
+    for key in ["op", "output"] {
+        if !flow.contains_key(key) {
+            return Err(schema_error(
+                at,
+                format!("missing required property {key:?}"),
+            ));
+        }
+    }
+    for (key, v) in flow {
+        let fits = match key.as_str() {
+            "op" => v.as_str().is_some_and(is_op_id),
+            "output" => v.as_str().is_some_and(is_node_id),
+            "title" | "summary" | "help" => v.is_string(),
+            "inputs" => v
+                .as_array()
+                .is_some_and(|a| a.iter().all(|i| i.as_str().is_some_and(is_node_id))),
+            "params" => {
+                let Some(params) = v.as_object() else {
+                    return Err(schema_error(&format!("{at}/params"), "must be an object"));
+                };
+                for (name, p) in params {
+                    let pat = format!("{at}/params/{name}");
+                    let Some(p) = p.as_object().filter(|_| is_node_id(name)) else {
+                        return Err(schema_error(&pat, "must be {set: <node>.<param>}"));
+                    };
+                    if let Some(k) = p.keys().find(|k| !["set", "summary"].contains(&k.as_str())) {
+                        return Err(schema_error(&pat, format!("unexpected property {k:?}")));
+                    }
+                    let set = p
+                        .get("set")
+                        .and_then(Value::as_str)
+                        .and_then(|s| s.split_once('.'));
+                    if !set.is_some_and(|(n, q)| is_node_id(n) && is_node_id(q)) {
+                        return Err(schema_error(
+                            &format!("{pat}/set"),
+                            "must be <node>.<param>",
+                        ));
+                    }
+                    if p.get("summary").is_some_and(|s| !s.is_string()) {
+                        return Err(schema_error(&format!("{pat}/summary"), "invalid value"));
+                    }
+                }
+                true
+            }
+            _ => return Err(schema_error(at, format!("unexpected property {key:?}"))),
+        };
+        if !fits {
+            return Err(schema_error(&format!("{at}/{key}"), "invalid value"));
+        }
+    }
+    Ok(())
+}
+
 /// The fields of a trigger, in the order [`dump`] writes them.
-const TRIGGER_KEYS: [&str; 7] = ["on", "every", "on_new", "layer", "format", "uri", "options"];
+const TRIGGER_KEYS: [&str; 8] = [
+    "on", "every", "on_new", "layer", "format", "uri", "options", "notify",
+];
 
 /// The fields of a trigger and their types; what they mean is [`crate::trigger`]'s to check.
 fn check_trigger(i: usize, value: &Value) -> Result<(), GraphError> {
@@ -233,7 +320,42 @@ fn check_trigger(i: usize, value: &Value) -> Result<(), GraphError> {
     for (key, v) in trigger {
         let fits = match key.as_str() {
             "options" => v.is_object(),
+            "notify" => match v {
+                Value::Array(items) => items.iter().all(|i| i.is_string() || i.is_object()),
+                v => v.is_string() || v.is_object(),
+            },
             k if TRIGGER_KEYS.contains(&k) => v.is_string(),
+            _ => return Err(schema_error(&at, format!("unexpected property {key:?}"))),
+        };
+        if !fits {
+            return Err(schema_error(&format!("{at}/{key}"), "invalid value"));
+        }
+    }
+    Ok(())
+}
+
+/// The fields of an endpoint, in the order [`dump`] writes them.
+const ENDPOINT_KEYS: [&str; 4] = ["path", "layer", "format", "options"];
+
+/// The fields of an endpoint and their types; what they mean is [`crate::endpoint`]'s to check.
+fn check_endpoint(i: usize, value: &Value) -> Result<(), GraphError> {
+    let at = format!("/endpoints/{i}");
+    let Some(endpoint) = value.as_object() else {
+        return Err(schema_error(&at, "endpoint must be an object"));
+    };
+    for key in ["path", "layer", "format"] {
+        if !endpoint.contains_key(key) {
+            return Err(schema_error(
+                &at,
+                format!("missing required property {key:?}"),
+            ));
+        }
+    }
+    for (key, v) in endpoint {
+        let fits = match key.as_str() {
+            "options" => v.is_object(),
+            "layer" => v.as_str().is_some_and(is_node_id),
+            k if ENDPOINT_KEYS.contains(&k) => v.is_string(),
             _ => return Err(schema_error(&at, format!("unexpected property {key:?}"))),
         };
         if !fits {
@@ -424,7 +546,7 @@ const WIDTH: usize = 100;
 /// The graph as a `.twin.yaml`, in one layout: the context, a blank line, then `nodes:` with one
 /// flow mapping per node (`- { id: kc, op: core/expr@1, inputs: [ndvi], params: { ... } }`), or
 /// one field per line when that is longer than 100 characters; then, when there are any,
-/// `triggers:` (a flow mapping each, split the same way) and `scenarios:` (one line each, by
+/// `triggers:` and `endpoints:` (a flow mapping each, split the same way) and `scenarios:` (one line each, by
 /// name). Strings are bare unless YAML could read them as something else or they hold
 /// punctuation, then double-quoted. The output loads back to the same graph; comments of a
 /// hand-written file are not kept. Writes the values as they are: canonical spelling is
@@ -440,6 +562,23 @@ pub fn dump(graph: &Graph) -> String {
     ] {
         if let Some(v) = value {
             out += &format!("{key}: {}\n", scalar(v));
+        }
+    }
+    if let Some(Value::Object(block)) = &graph.flow {
+        out += "\nflow:\n";
+        let order = |k: &str| FLOW_KEYS.iter().position(|o| *o == k);
+        let mut fields: Vec<(&String, &Value)> = block.iter().collect();
+        fields.sort_by_key(|(k, _)| order(k));
+        for (key, value) in fields {
+            match value {
+                Value::Object(params) => {
+                    out += &format!("  {}:\n", scalar(key));
+                    for (name, p) in params {
+                        out += &format!("    {}: {}\n", scalar(name), flow(p));
+                    }
+                }
+                v => out += &format!("  {}: {}\n", scalar(key), flow(v)),
+            }
         }
     }
     out += "\nnodes:\n";
@@ -474,27 +613,14 @@ pub fn dump(graph: &Graph) -> String {
             }
         }
     }
-    if !graph.triggers.is_empty() {
-        out += "\ntriggers:\n";
-        for trigger in &graph.triggers {
-            // When it fires, then what it writes where, whatever order the keys came in.
-            let order = |k: &str| TRIGGER_KEYS.iter().position(|o| *o == k);
-            let mut fields: Vec<(&String, &Value)> =
-                trigger.as_object().into_iter().flatten().collect();
-            fields.sort_by_key(|(k, _)| order(k));
-            let items: Vec<String> = fields
-                .iter()
-                .map(|(k, v)| format!("{}: {}", scalar(k), flow(v)))
-                .collect();
-            let line = format!("  - {{ {} }}", items.join(", "));
-            if line.len() <= WIDTH {
-                out += &line;
-                out.push('\n');
-                continue;
-            }
-            for (n, (key, value)) in fields.into_iter().enumerate() {
-                let lead = if n == 0 { "  - " } else { "    " };
-                out += &format!("{lead}{}: {}\n", scalar(key), flow(value));
+    for (name, items, keys) in [
+        ("triggers", &graph.triggers, &TRIGGER_KEYS[..]),
+        ("endpoints", &graph.endpoints, &ENDPOINT_KEYS[..]),
+    ] {
+        if !items.is_empty() {
+            out += &format!("\n{name}:\n");
+            for item in items {
+                out += &mapping(item, keys);
             }
         }
     }
@@ -507,6 +633,29 @@ pub fn dump(graph: &Graph) -> String {
                 flow(&Value::Object(replace.clone()))
             );
         }
+    }
+    out
+}
+
+/// A trigger or an endpoint as one flow mapping, its fields in the order of `keys` whatever order
+/// they came in (when it fires, then what it writes where), or one field per line when that is
+/// longer than [`WIDTH`].
+fn mapping(item: &Value, keys: &[&str]) -> String {
+    let order = |k: &str| keys.iter().position(|o| *o == k);
+    let mut fields: Vec<(&String, &Value)> = item.as_object().into_iter().flatten().collect();
+    fields.sort_by_key(|(k, _)| order(k));
+    let items: Vec<String> = fields
+        .iter()
+        .map(|(k, v)| format!("{}: {}", scalar(k), flow(v)))
+        .collect();
+    let line = format!("  - {{ {} }}\n", items.join(", "));
+    if line.len() <= WIDTH + 1 {
+        return line;
+    }
+    let mut out = String::new();
+    for (n, (key, value)) in fields.into_iter().enumerate() {
+        let lead = if n == 0 { "  - " } else { "    " };
+        out += &format!("{lead}{}: {}\n", scalar(key), flow(value));
     }
     out
 }

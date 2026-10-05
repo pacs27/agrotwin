@@ -46,12 +46,33 @@ pub fn geojson_cells(raster: &Raster, georef: &Georef, property: &str) -> Result
             cells.push(v);
         }
     }
-    if epsg(&georef.projection_wkt).as_deref() != Some("EPSG:4326") {
-        to_wgs84(&georef.projection_wkt, &mut points)?;
+    point_features(points, &cells, &georef.projection_wkt, property)
+}
+
+/// One `Point` feature per point of a points layer (a sensor, a sample) with
+/// `{property: value}`, nodata as `null`: the point is there, its value is missing. `crs` is the
+/// layer's; the features are in WGS 84.
+pub fn geojson_points(
+    points: &[[f64; 2]],
+    values: &[f64],
+    crs: &str,
+    property: &str,
+) -> Result<Value, Error> {
+    point_features(points.to_vec(), values, crs, property)
+}
+
+fn point_features(
+    mut points: Vec<[f64; 2]>,
+    values: &[f64],
+    crs: &str,
+    property: &str,
+) -> Result<Value, Error> {
+    if epsg(crs).as_deref() != Some("EPSG:4326") {
+        to_wgs84(crs, &mut points)?;
     }
     let features: Vec<Value> = points
         .iter()
-        .zip(&cells)
+        .zip(values)
         .map(|(p, v)| {
             json!({
                 "type": "Feature",
@@ -106,6 +127,57 @@ pub fn write_geojson(path: impl AsRef<Path>, collection: &Value) -> Result<(), E
             "check that the folder exists and is writable",
         )
     })
+}
+
+/// An 8-bit RGBA image (`rgba` holds `width * height * 4` bytes, row by row from the top) as a
+/// PNG. The pixels are stored without compression (deflate's stored blocks): the image of a field
+/// is small, and no codec is needed to write it.
+pub fn png(width: usize, height: usize, rgba: &[u8]) -> Vec<u8> {
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let crc = crate::isoxml::crc32(&out[start..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+    }
+    let row = width * 4;
+    // Each row starts with its filter, 0 (none).
+    let mut raw = Vec::with_capacity((row + 1) * height);
+    for r in rgba.chunks(row.max(1)).take(height) {
+        raw.push(0);
+        raw.extend_from_slice(r);
+    }
+    // A zlib stream: header, stored blocks of at most 65 535 bytes, Adler-32 of the data.
+    let mut zlib = vec![0x78, 0x01];
+    let blocks: Vec<&[u8]> = raw.chunks(65_535).collect();
+    for (k, block) in blocks.iter().enumerate() {
+        zlib.push(u8::from(k + 1 == blocks.len()));
+        let len = block.len() as u16;
+        zlib.extend_from_slice(&len.to_le_bytes());
+        zlib.extend_from_slice(&(!len).to_le_bytes());
+        zlib.extend_from_slice(block);
+    }
+    if blocks.is_empty() {
+        zlib.extend_from_slice(&[1, 0, 0, 0xff, 0xff]);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &byte in &raw {
+        a = (a + u32::from(byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    zlib.extend_from_slice(&((b << 16) | a).to_be_bytes());
+
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut header = Vec::with_capacity(13);
+    header.extend_from_slice(&(width as u32).to_be_bytes());
+    header.extend_from_slice(&(height as u32).to_be_bytes());
+    // 8 bits per sample, colour type 6 (RGBA), deflate, adaptive filtering, no interlace.
+    header.extend_from_slice(&[8, 6, 0, 0, 0]);
+    chunk(&mut out, b"IHDR", &header);
+    chunk(&mut out, b"IDAT", &zlib);
+    chunk(&mut out, b"IEND", &[]);
+    out
 }
 
 /// Writes `raster` as a Cloud Optimized GeoTIFF on the grid `georef` describes.

@@ -1,0 +1,9 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.951], [-3.001, 37.949]]]}
+  - { id: tops, op: core/input@1, params: { units: "1", crs: "EPSG:32630", resolution: 10m, bbox: [499900, 4199800, 500100, 4200100] } }
+  # a shape is one zone: the sum of the tree tops inside the plot
+  - { id: trees, op: core/aggregate@1, inputs: [tops, plot], params: { dim: space, to: zones, stat: sum } }

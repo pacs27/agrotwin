@@ -8,6 +8,10 @@
 //!   the first with the second cut out of it.
 //! - `core/buffer@1`: a shape grown (or shrunk, with a negative `distance`) by some metres,
 //!   measured in the shape's UTM zone.
+//! - `core/sym_difference@1`: what only one of two shapes covers. `core/convex_hull@1`,
+//!   `core/simplify@1` (a `tolerance` in metres) and `core/envelope@1` (the bounding box, north
+//!   up in the UTM zone), measured like a buffer; `core/fill_holes@1` drops the inner rings.
+//!   Each is the QGIS algorithm of the same name.
 //!
 //! The geometry is GEOS's (invariant 6), through the `geos` feature; a build without it reads and
 //! passes on shapes but refuses the ops that compute new ones, with a `fix`.
@@ -32,6 +36,11 @@ pub const OPS: &[&str] = &[
     "core/intersection@1",
     "core/difference@1",
     "core/buffer@1",
+    "core/sym_difference@1",
+    "core/convex_hull@1",
+    "core/simplify@1",
+    "core/envelope@1",
+    "core/fill_holes@1",
 ];
 
 pub fn is_shape_op(op: &str) -> bool {
@@ -48,9 +57,15 @@ pub fn takes_shape(op: &str, j: usize) -> bool {
     }
 }
 
+/// Whether input `j` of `op` takes a shape or a layer alike: the zones of a per-zone aggregate
+/// (a label layer, or one shape as a single zone).
+pub fn takes_either(op: &str, j: usize) -> bool {
+    op == "core/aggregate@1" && j == 1
+}
+
 /// The ops with a `boundary` param that a shape input stands for.
 pub fn reads_boundary(op: &str) -> bool {
-    op == "core/mask@1" || crate::connectors::is_connector(op)
+    op == "core/mask@1" || op == "core/aggregate@1" || crate::connectors::is_connector(op)
 }
 
 fn error(code: Code, at: &str, detail: impl Into<String>, fix: impl Into<String>) -> Error {
@@ -118,6 +133,23 @@ pub fn distance_canonical(value: &Value) -> Result<String, Error> {
     Ok(format!("{n}m"))
 }
 
+/// A simplify `tolerance` as `<number>m`, read like a buffer's `distance` but only positive.
+pub fn tolerance_canonical(value: &Value) -> Result<String, Error> {
+    let bad = || {
+        error(
+            Code::InvalidParam,
+            "/params/tolerance",
+            format!("`{value}` is not a tolerance"),
+            "write `tolerance` in metres, above 0: `2m`",
+        )
+    };
+    let text = distance_canonical(value).map_err(|_| bad())?;
+    if text.starts_with('-') {
+        return Err(bad());
+    }
+    Ok(text)
+}
+
 /// The spec of a node whose op is one of [`OPS`]; `ids` are the ids of its inputs.
 pub fn infer(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
     if node.op == "core/shape@1" {
@@ -140,11 +172,20 @@ pub fn infer(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
         return Ok(spec_of(&boundary));
     }
     let shapes: Vec<Boundary> = inputs.iter().map(|s| boundary_of(s)).collect();
+    if node.op == "core/fill_holes@1" {
+        let mut out = shapes[0].clone();
+        for p in &mut out.polygons {
+            p.truncate(1);
+        }
+        return Ok(spec_of(&out));
+    }
     let out = compute(node, &shapes)?;
     if out.polygons.is_empty() {
         let fix = match node.op.as_str() {
             "core/intersection@1" => "connect shapes that overlap",
             "core/difference@1" => "cut out a shape that does not cover the whole first one",
+            "core/sym_difference@1" => "connect two shapes that are not the same",
+            "core/simplify@1" => "use a smaller `tolerance`",
             _ => "use a smaller negative `distance`",
         };
         return Err(error(
@@ -199,6 +240,42 @@ fn compute(node: &Node, shapes: &[Boundary]) -> Result<Boundary, Error> {
             to_lonlat(&mut out, &utm)?;
             return Ok(rounded(out));
         }
+        "core/convex_hull@1" | "core/simplify@1" | "core/envelope@1" => {
+            // Measured in the shape's UTM zone, like a buffer, then back to WGS 84.
+            let utm = shapes[0].utm();
+            let projected = shapes[0]
+                .to_crs(&utm)
+                .map_err(|(detail, fix)| error(Code::InvalidParam, "/inputs/0", detail, fix))?;
+            let g = to_geos(&projected)
+                .and_then(|g| g.make_valid())
+                .map_err(failed)?;
+            let made = match node.op.as_str() {
+                "core/convex_hull@1" => g.convex_hull(),
+                "core/envelope@1" => g.envelope(),
+                _ => {
+                    let tolerance = node
+                        .params
+                        .get("tolerance")
+                        .and_then(Value::as_str)
+                        .and_then(|d| d.strip_suffix('m'))
+                        .and_then(|d| d.parse::<f64>().ok())
+                        .ok_or_else(|| {
+                            error(
+                                Code::InvalidParam,
+                                "/params/tolerance",
+                                "simplify needs its `tolerance`",
+                                "set `tolerance` in metres: `2m`",
+                            )
+                        })?;
+                    g.topology_preserve_simplify(tolerance)
+                }
+            }
+            .map_err(failed)?;
+            let mut out = from_geos(&made).map_err(failed)?;
+            to_lonlat(&mut out, &utm)?;
+            return Ok(rounded(out));
+        }
+        "core/sym_difference@1" => to_geos(&shapes[1]).and_then(|g| first.sym_difference(&g)),
         "core/union@1" => shapes[1..]
             .iter()
             .try_fold(first, |acc, s| to_geos(s).and_then(|g| acc.union(&g))),

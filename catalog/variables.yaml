@@ -12,11 +12,135 @@ variables:
     values: [-1, 1]
     cell_methods: { area: mean, time: point }
     upsample: { space: bilinear, time: linear }
+  ndre:
+    id: agrotwin:ndre # normalized difference red edge (Sentinel-2 B8A, B5); not in CF v95
+    units: "1"
+    values: [-1, 1]
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  ndmi:
+    id: agrotwin:ndmi # normalized difference moisture index (Sentinel-2 B8A, B11); not in CF v95
+    units: "1"
+    values: [-1, 1]
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  ndwi:
+    id: agrotwin:ndwi # normalized difference water index, McFeeters (Sentinel-2 B3, B8); not in CF v95
+    units: "1"
+    values: [-1, 1]
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  gndvi:
+    id: agrotwin:gndvi # green NDVI (Sentinel-2 B8, B3); not in CF v95
+    units: "1"
+    values: [-1, 1]
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  evi:
+    id: agrotwin:evi # enhanced vegetation index (Sentinel-2 B8, B4, B2); not in CF v95
+    units: "1"
+    values: [-1, 1]
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  savi:
+    id: agrotwin:savi # soil-adjusted vegetation index, L = 0.5 (Sentinel-2 B8, B4); not in CF v95
+    units: "1"
+    values: [-1, 1]
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  blue_reflectance:
+    id: cf:surface_bidirectional_reflectance
+    match: close # Sentinel-2 L2A B02, 490 nm
+    units: "1"
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  green_reflectance:
+    id: cf:surface_bidirectional_reflectance
+    match: close # Sentinel-2 L2A B03, 560 nm
+    units: "1"
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  red_reflectance:
+    id: cf:surface_bidirectional_reflectance
+    match: close # Sentinel-2 L2A B04, 665 nm
+    units: "1"
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  rededge1_reflectance:
+    id: cf:surface_bidirectional_reflectance
+    match: close # Sentinel-2 L2A B05, 705 nm
+    units: "1"
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  rededge2_reflectance:
+    id: cf:surface_bidirectional_reflectance
+    match: close # Sentinel-2 L2A B06, 740 nm
+    units: "1"
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  rededge3_reflectance:
+    id: cf:surface_bidirectional_reflectance
+    match: close # Sentinel-2 L2A B07, 783 nm
+    units: "1"
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  nir_reflectance:
+    id: cf:surface_bidirectional_reflectance
+    match: close # Sentinel-2 L2A B08, 842 nm
+    units: "1"
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  nir08_reflectance:
+    id: cf:surface_bidirectional_reflectance
+    match: close # Sentinel-2 L2A B8A, 865 nm
+    units: "1"
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  swir16_reflectance:
+    id: cf:surface_bidirectional_reflectance
+    match: close # Sentinel-2 L2A B11, 1610 nm
+    units: "1"
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  swir22_reflectance:
+    id: cf:surface_bidirectional_reflectance
+    match: close # Sentinel-2 L2A B12, 2190 nm
+    units: "1"
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
   lai:
     id: cf:leaf_area_index
     match: exact
     units: m2/m2
     values: [0, 10]
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  surface_temperature:
+    id: cf:surface_temperature
+    match: exact # Landsat 8/9 Collection 2 ST_B10: the skin temperature of ground and crop at the overpass
+    units: K
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  gamma0_vv:
+    id: cf:surface_backwards_scattering_coefficient_of_radar_wave
+    match: close # Sentinel-1 RTC VV, C band, terrain-flattened gamma naught in linear power (CF names neither polarization nor normalization)
+    units: "1"
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  gamma0_vh:
+    id: cf:surface_backwards_scattering_coefficient_of_radar_wave
+    match: close # Sentinel-1 RTC VH, C band, terrain-flattened gamma naught in linear power (CF names neither polarization nor normalization)
+    units: "1"
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  vh_vv_ratio:
+    id: agrotwin:vh_vv_ratio # Sentinel-1 cross-polarization ratio VH / VV of gamma naught; not in CF v95
+    units: "1"
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  rvi:
+    id: agrotwin:rvi # dual-polarization radar vegetation index 4 VH / (VV + VH) (Sentinel-1); not in CF v95
+    units: "1"
     cell_methods: { area: mean, time: point }
     upsample: { space: bilinear, time: linear }
   canopy_temperature:
@@ -25,6 +149,57 @@ variables:
     units: K
     cell_methods: { area: mean, time: mean }
     upsample: { space: bilinear, time: ffill }
+
+  # --- Terrain ---------------------------------------------------------
+  elevation:
+    id: cf:surface_altitude
+    match: exact # Copernicus DEM GLO-30: a surface model (crops, trees and buildings included), heights above the EGM2008 geoid
+    units: m
+    cell_methods: { area: mean }
+    upsample: { space: bilinear }
+  slope:
+    id: cf:ground_slope_angle
+    match: exact
+    units: deg
+    values: [0, 90]
+    cell_methods: { area: mean }
+    upsample: { space: bilinear }
+  aspect:
+    id: cf:ground_slope_direction
+    match: exact # bearing the slope faces downhill, clockwise from north; nodata where flat
+    units: deg
+    values: [0, 360]
+    cell_methods: { area: mode } # a bearing: the most common direction, not a plain average
+    upsample: { space: nearest }
+  image_red:
+    id: agrotwin:image_red # red level of a photograph (PNOA orthophoto), 0 to 255; not a reflectance
+    units: "1"
+    values: [0, 255]
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: constant }
+  image_green:
+    id: agrotwin:image_green # green level of a photograph, 0 to 255; not a reflectance
+    units: "1"
+    values: [0, 255]
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: constant }
+  image_blue:
+    id: agrotwin:image_blue # blue level of a photograph, 0 to 255; not a reflectance
+    units: "1"
+    values: [0, 255]
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: constant }
+  canopy_height:
+    id: cf:canopy_height
+    match: exact # PNOA-LiDAR normalized surface model of the vegetation class: 0 where there is none
+    units: m
+    cell_methods: { area: mean }
+    upsample: { space: nearest }
+  building_height:
+    id: agrotwin:building_height # PNOA-LiDAR normalized surface model of the building class; not in CF v95
+    units: m
+    cell_methods: { area: mean }
+    upsample: { space: nearest }
 
   # --- Weather ---------------------------------------------------------
   air_temperature:

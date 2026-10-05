@@ -1,0 +1,4 @@
+# A destination never holds credentials: the secret lives where the twin runs.
+triggers:
+  - {"on": dry, notify: [Me@Example.com, 'https://me:secret@hooks.example.com/x']}
+error: {code: InvalidParam, where: /triggers/0/notify/1}

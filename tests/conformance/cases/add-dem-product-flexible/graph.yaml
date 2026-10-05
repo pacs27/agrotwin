@@ -1,0 +1,14 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.951], [-3.001, 37.949]]]}
+  # no product: the elevation, in metres, on 30 m pixels; no start or end, it has no time
+  - {id: height, op: copernicus/dem@1, inputs: [plot]}
+  # another name for the elevation, in any case, with spaces
+  - {id: altitude, op: copernicus/dem@1, inputs: [plot], params: {product: " Altitude "}}
+  # the slope in degrees, by its CF name
+  - {id: steep, op: copernicus/dem@1, inputs: [plot], params: {product: ground_slope_angle}}
+  # which way it faces, in upper case
+  - {id: facing, op: copernicus/dem@1, inputs: [plot], params: {product: ASPECT}}

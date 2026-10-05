@@ -1,0 +1,10 @@
+add: true
+specs:
+  plot: {kind: shape, crs: "EPSG:4326"}
+  vigour: {kind: source, variable: ndre, units: "1", crs: "EPSG:32630", resolution: 10m}
+  nir: {kind: source, variable: nir_reflectance, units: "1", crs: "EPSG:32630", resolution: 10m}
+  green: {kind: source, variable: ndvi, units: "1", crs: "EPSG:32630", resolution: 10m}
+normalized:
+  vigour: {product: ndre, start: "2026-09-01T00:00:00Z"}
+  nir: {product: nir}
+  green: {start: "2026-09-01T00:00:00Z", end: "2026-09-30T00:00:00Z"}

@@ -1,13 +1,14 @@
 // The map: a layer's values as the engine computed them (its own pixels, one image per block of
 // the grid, pinned where the engine says; the value under the pointer is read from those same
-// pixels), the shapes of the graph (their geometry is the engine's, in their specs), and drawing
-// a new one.
+// pixels), the shapes of the graph (their geometry is the engine's, in their specs), drawing a
+// new one, and editing the selected one's corners (`edit.ts`).
 
-import { LngLatBounds, Map as MapLibre, NavigationControl, setWorkerUrl, type GeoJSONSource, type ImageSource } from "maplibre-gl";
+import { LngLatBounds, Map as MapLibre, NavigationControl, setWorkerUrl, type GeoJSONSource, type ImageSource, type PointLike } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import worker from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import type { Geometry, Spec } from "./api";
 import { SHAPE_COLOR } from "./colors";
+import { editParam, handles, insertCorner, moveCorner, outline, removeCorner, type Handle } from "./edit";
 import { esc } from "./html";
 import {
   blocks,
@@ -72,17 +73,29 @@ export class ResultMap {
   private opacity = 0.85;
   private probe: HTMLElement;
   private styled: Promise<void>;
-  private drawing: { points: number[][]; done: (p: Polygon | undefined) => void } | undefined;
+  private drawing:
+    | { points: number[][]; done: (p: Polygon | undefined) => void; onShape?: (p: Polygon) => void }
+    | undefined;
   private shapes = new Map<string, Geometry>();
+  /** What the map draws as fields, by node; the one being edited is redrawn as it moves. */
+  private outlines: { id: string; geometry: unknown }[] = [];
+  private selected: string | undefined;
+  /** The selected node's polygon param, edited with handles on its corners and sides. */
+  private editing: { id: string; param: string; value: unknown } | undefined;
+  /** A handle being dragged: the value when it was picked up, and where it is now. */
+  private dragging: { handle: Handle; from: unknown; value: unknown } | undefined;
+  /** The bounds the map last zoomed to for a layer: steps on the same grid keep the view. */
+  private fitted = "";
 
   /**
    * `pick(id)` is called when a shape is clicked on the map, `onShow` whenever the layer on show
-   * or its time changes.
+   * or its time changes, `reshape` when a polygon's corners were edited on the map.
    */
   constructor(
     root: HTMLElement,
     pick: (id: string) => void = () => {},
     private onShow: (shown: OnShow | undefined) => void = () => {},
+    private reshape: (id: string, param: string, value: unknown) => void = () => {},
   ) {
     const el = document.createElement("div");
     el.className = "map";
@@ -111,6 +124,7 @@ export class ResultMap {
       this.map.addSource("fields", { type: "geojson", data: EMPTY });
       this.map.addSource("cell", { type: "geojson", data: EMPTY });
       this.map.addSource("draft", { type: "geojson", data: EMPTY });
+      this.map.addSource("handles", { type: "geojson", data: EMPTY });
       this.map.addLayer({
         id: "fields-fill",
         type: "fill",
@@ -137,23 +151,67 @@ export class ResultMap {
         source: "draft",
         paint: { "circle-color": "#ef476f", "circle-radius": 4 },
       });
+      // The middle of a side: small and see-through, a corner once dragged.
+      this.map.addLayer({
+        id: "handles-mid",
+        type: "circle",
+        source: "handles",
+        filter: ["==", ["get", "kind"], "mid"],
+        paint: {
+          "circle-radius": 4,
+          "circle-color": "#fff",
+          "circle-opacity": 0.6,
+          "circle-stroke-color": SHAPE_COLOR,
+          "circle-stroke-width": 1.5,
+        },
+      });
+      this.map.addLayer({
+        id: "handles",
+        type: "circle",
+        source: "handles",
+        filter: ["==", ["get", "kind"], "vertex"],
+        paint: { "circle-radius": 6, "circle-color": "#fff", "circle-stroke-color": SHAPE_COLOR, "circle-stroke-width": 2.5 },
+      });
+      for (const layer of ["handles", "handles-mid"]) {
+        this.map.on("mousedown", layer, (e) => this.grab(e.features?.[0]?.properties, e.originalEvent));
+      }
+      // A double or right click on a corner drops it.
+      this.map.on("dblclick", "handles", (e) => {
+        e.preventDefault();
+        this.drop(e.features?.[0]?.properties);
+      });
+      this.map.on("contextmenu", "handles", (e) => {
+        e.preventDefault();
+        this.drop(e.features?.[0]?.properties);
+      });
       styled();
     });
     this.map.on("click", (e) => {
       if (this.drawing) {
         this.drawing.points.push([e.lngLat.lng, e.lngLat.lat]);
+        // From the third corner on, the polygon is already a shape: each corner updates it.
+        const p = polygonOf(this.drawing.points);
+        if (p) this.drawing.onShape?.(p);
         return this.drawDraft();
       }
+      if (this.onHandle(e.point)) return;
       const hit = this.map.queryRenderedFeatures(e.point, { layers: ["fields-fill"] })[0];
       const id = hit?.properties?.id;
       if (typeof id === "string" && id) pick(id);
     });
     this.map.on("mousemove", (e) => {
       if (this.drawing) return;
+      if (this.dragging) return this.drag([e.lngLat.lng, e.lngLat.lat]);
+      const handle = this.onHandle(e.point);
+      if (handle) {
+        this.map.getCanvas().style.cursor = handle === "mid" ? "copy" : "move";
+        return this.hover(undefined);
+      }
       const onShape = this.map.queryRenderedFeatures(e.point, { layers: ["fields-fill"] }).length > 0;
       this.map.getCanvas().style.cursor = onShape ? "pointer" : "";
       this.hover([e.lngLat.lng, e.lngLat.lat], e.point);
     });
+    this.map.on("mouseup", () => this.release());
     this.map.getCanvas().addEventListener("mouseleave", () => this.hover(undefined));
     this.map.on("dblclick", (e) => {
       if (!this.drawing) return;
@@ -209,6 +267,8 @@ export class ResultMap {
    */
   async fields(graph: Graph, specs: Record<string, Spec>, selected?: string): Promise<boolean> {
     await this.ready();
+    // A corner being dragged keeps its own drawing until it is let go.
+    if (this.dragging) return true;
     this.shapes = new Map(
       Object.entries(specs).flatMap(([id, s]) => (s.kind === "shape" && s.shape ? [[id, s.shape] as const] : [])),
     );
@@ -217,13 +277,74 @@ export class ResultMap {
       const b = n.params?.boundary as { type?: string; geometry?: unknown } | undefined;
       if (b && typeof b === "object") drawn.push({ id: n.id, geometry: (b.type === "Feature" ? b.geometry : b) as Geometry });
     }
-    const features = drawn.map(({ id, geometry }) => ({
+    // The selected node's polygon is drawn from its param, as it is being edited.
+    const node = graph.nodes.find((n) => n.id === selected);
+    const param = editParam(node);
+    this.editing = node && param ? { id: node.id, param, value: node.params![param] } : undefined;
+    if (this.editing && !drawn.some((d) => d.id === this.editing!.id)) {
+      drawn.push({ id: this.editing.id, geometry: outline(this.editing.value) as Geometry });
+    }
+    this.outlines = drawn;
+    this.selected = selected;
+    this.drawFields();
+    return drawn.length > 0;
+  }
+
+  private drawFields(): void {
+    const live = this.dragging && this.editing ? { id: this.editing.id, geometry: outline(this.dragging.value) } : undefined;
+    const features = this.outlines.map(({ id, geometry }) => ({
       type: "Feature",
-      properties: { id, selected: id === selected },
-      geometry,
+      properties: { id, selected: id === this.selected },
+      geometry: live && live.id === id ? live.geometry : geometry,
     }));
     this.source("fields").setData({ type: "FeatureCollection", features } as never);
-    return features.length > 0;
+    const value = this.dragging?.value ?? this.editing?.value;
+    const hs = this.editing && !this.drawing ? handles(value) : [];
+    this.source("handles").setData({
+      type: "FeatureCollection",
+      features: hs.map(({ at, ...h }) => ({ type: "Feature", properties: h, geometry: { type: "Point", coordinates: at } })),
+    } as never);
+  }
+
+  /** The kind of handle under a point of the screen, if any. */
+  private onHandle(point: PointLike): "vertex" | "mid" | undefined {
+    if (!this.editing || !this.map.getLayer("handles")) return undefined;
+    const [hit] = this.map.queryRenderedFeatures(point, { layers: ["handles", "handles-mid"] });
+    return hit?.properties?.kind;
+  }
+
+  private grab(props: Record<string, unknown> | undefined | null, e: MouseEvent): void {
+    if (!this.editing || !props || this.drawing || e.button !== 0) return;
+    e.preventDefault();
+    const handle = props as unknown as Handle;
+    this.map.dragPan.disable();
+    this.dragging = { handle, from: this.editing.value, value: this.editing.value };
+  }
+
+  private drag(at: [number, number]): void {
+    const d = this.dragging!;
+    d.value = d.handle.kind === "mid" ? insertCorner(d.from, d.handle, at) : moveCorner(d.from, d.handle, at);
+    this.drawFields();
+  }
+
+  private release(): void {
+    const d = this.dragging;
+    if (!d) return;
+    this.dragging = undefined;
+    this.map.dragPan.enable();
+    if (d.value === d.from || !this.editing) return this.drawFields();
+    this.editing.value = d.value;
+    this.drawFields();
+    this.reshape(this.editing.id, this.editing.param, d.value);
+  }
+
+  private drop(props: Record<string, unknown> | undefined | null): void {
+    if (!this.editing || !props) return;
+    const value = removeCorner(this.editing.value, props as unknown as Handle);
+    if (JSON.stringify(value) === JSON.stringify(this.editing.value)) return;
+    this.editing.value = value;
+    this.drawFields();
+    this.reshape(this.editing.id, this.editing.param, value);
   }
 
   /** Zooms to a shape (one of the graph's), or to all of them. */
@@ -237,17 +358,21 @@ export class ResultMap {
     if (!bounds.isEmpty()) this.map.fitBounds(bounds, { padding: 60, maxZoom: 18, duration: 600 });
   }
 
-  /** A layer's pixels, every time on one colour scale, its latest time on show. */
-  async show(layer: string, raster: Raster, spec: Spec | undefined): Promise<void> {
+  /**
+   * A layer's pixels, every time on one colour scale. The time on show stays when the layer before
+   * had as many (comparing the steps of a twin), else its latest; the view moves only to a new place.
+   */
+  async show(layer: string, raster: Raster, spec: Spec | undefined, stops?: string[], span?: [number, number]): Promise<void> {
     await this.ready();
+    const before = this.shown;
     this.clear();
     const shown: Shown = {
       layer,
       units: spec?.units && spec.units !== "1" ? spec.units : "",
       raster,
       blocks: blocks(raster),
-      scale: scaleOf(raster.steps),
-      time: raster.steps.length - 1,
+      scale: scaleOf(raster.steps, stops, span),
+      time: before && before.raster.steps.length === raster.steps.length ? before.time : raster.steps.length - 1,
     };
     this.shown = shown;
     shown.blocks.forEach((b, i) => {
@@ -268,7 +393,14 @@ export class ResultMap {
     });
     this.showTime(shown.time);
     const [w, s, e, n] = boundsOfRaster(raster);
-    this.map.fitBounds([w, s, e, n], { padding: 60, maxZoom: 18, duration: 600 });
+    const key = [w, s, e, n].map((v) => v.toFixed(5)).join(",");
+    if (key !== this.fitted) this.map.fitBounds([w, s, e, n], { padding: 60, maxZoom: 18, duration: 600 });
+    this.fitted = key;
+  }
+
+  /** The layer on show, if any. */
+  showing(): string | undefined {
+    return this.shown?.layer;
   }
 
   /** Time `k` of the layer on show, on the same colour scale as the others. */
@@ -320,12 +452,22 @@ export class ResultMap {
     this.onShow(undefined);
   }
 
-  /** A polygon clicked on the map: Enter or a double click ends it, Escape drops it. */
-  draw(): Promise<Polygon | undefined> {
+  /**
+   * A polygon clicked on the map: Enter or a double click ends it, Escape drops it. `onShape`
+   * hears the polygon each time a corner is added once it has three.
+   */
+  draw(onShape?: (p: Polygon) => void): Promise<Polygon | undefined> {
     this.finish(true);
     this.map.doubleClickZoom.disable();
     this.map.getCanvas().style.cursor = "crosshair";
-    return new Promise((done) => (this.drawing = { points: [], done }));
+    const drawing = new Promise<Polygon | undefined>((done) => (this.drawing = { points: [], done, onShape }));
+    this.drawFields();
+    return drawing;
+  }
+
+  /** Ends a drawing under way, keeping it if it has three corners. */
+  endDrawing(): void {
+    this.finish();
   }
 
   /** Drops a drawing under way. */
@@ -339,11 +481,9 @@ export class ResultMap {
     this.drawing = undefined;
     this.map.getCanvas().style.cursor = "";
     this.source("draft").setData(EMPTY as never);
+    this.drawFields();
     setTimeout(() => this.map.doubleClickZoom.enable(), 0);
-    // A double click also clicked twice: the same place is one vertex.
-    const pts = d.points.filter((p, i) => i === 0 || p[0] !== d.points[i - 1][0] || p[1] !== d.points[i - 1][1]);
-    const round = (p: number[]) => p.map((v) => Math.round(v * 1e6) / 1e6);
-    d.done(cancel || pts.length < 3 ? undefined : { type: "Polygon", coordinates: [[...pts, pts[0]].map(round)] });
+    d.done(cancel ? undefined : polygonOf(d.points));
   }
 
   private drawDraft(): void {
@@ -356,4 +496,12 @@ export class ResultMap {
       ],
     } as never);
   }
+}
+
+/** The polygon of the corners clicked so far, once there are three. */
+function polygonOf(points: number[][]): Polygon | undefined {
+  // A double click also clicked twice: the same place is one vertex.
+  const pts = points.filter((p, i) => i === 0 || p[0] !== points[i - 1][0] || p[1] !== points[i - 1][1]);
+  const round = (p: number[]) => p.map((v) => Math.round(v * 1e6) / 1e6);
+  return pts.length < 3 ? undefined : { type: "Polygon", coordinates: [[...pts, pts[0]].map(round)] };
 }

@@ -1,0 +1,11 @@
+add: true
+specs:
+  plot: {kind: shape, crs: "EPSG:4326"}
+  height: {kind: source, variable: elevation, units: m, crs: "EPSG:32630", resolution: 30m}
+  altitude: {kind: source, variable: elevation, units: m, crs: "EPSG:32630", resolution: 30m}
+  steep: {kind: source, variable: slope, units: deg, crs: "EPSG:32630", resolution: 30m}
+  facing: {kind: source, variable: aspect, units: deg, crs: "EPSG:32630", resolution: 30m}
+normalized:
+  altitude: {product: elevation}
+  steep: {product: slope}
+  facing: {product: aspect}

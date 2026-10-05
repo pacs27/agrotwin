@@ -46,3 +46,17 @@ def test_shapes_join_and_refuse_values():
     with pytest.raises(agrotwin.AgrotwinError) as e:
         a * 2
     assert e.value.code == "WrongInputKind"
+
+
+def test_the_qgis_vector_geometry_and_overlay_ops():
+    tw = agrotwin.Twin()
+    a = tw.shape(FIELD, name="a")
+    b = a.buffer(20)
+    for shape in (
+        b.sym_difference(a),
+        b.convex_hull(),
+        b.simplify("2 metres"),
+        b.envelope(),
+        b.difference(a).fill_holes(),
+    ):
+        assert shape.spec["kind"] == "shape", shape.id

@@ -1,12 +1,20 @@
 // The map pane: the map itself (`map.ts`) with floating controls for its base, the layer on show
-// (legend, opacity, time) and the drawing under way.
+// (legend, opacity, time), the drawing under way, and how to edit the selected polygon.
 
-import { Box, Button, Group, Paper, SegmentedControl, Slider, Text } from "@mantine/core";
-import { IconPencil } from "@tabler/icons-react";
+import { Box, Button, Group, Paper, SegmentedControl, Slider, Text, ThemeIcon } from "@mantine/core";
+import { IconArrowsMove, IconCircleMinus, IconCirclePlus, IconPencil } from "@tabler/icons-react";
 import { useEffect, useRef, useState } from "react";
 import { ResultMap, type Base, type OnShow } from "../map";
 import { legendHtml } from "../raster";
-import { attachMap, select, stopDrawing, type State } from "../store";
+import { editParam } from "../edit";
+import { attachMap, reshape, select, endDrawing, stopDrawing, type State } from "../store";
+
+/** What can be done to the selected polygon, one icon each. */
+const EDIT_HINTS = [
+  { icon: IconArrowsMove, color: "orange", text: "Drag a corner to move it" },
+  { icon: IconCirclePlus, color: "teal", text: "Drag a small dot to add a corner" },
+  { icon: IconCircleMinus, color: "red", text: "Double-click a corner to remove it" },
+];
 
 function when(t: string | undefined): string {
   return t ? t.slice(0, 16).replace("T", " ") : "";
@@ -20,7 +28,7 @@ export function MapPane({ state }: { state: State }) {
   const [opacity, setOpacity] = useState(85);
 
   useEffect(() => {
-    const m = new ResultMap(root.current!, (id) => select(id), setShown);
+    const m = new ResultMap(root.current!, (id) => select(id), setShown, reshape);
     map.current = m;
     attachMap(m);
     return () => {
@@ -30,6 +38,7 @@ export function MapPane({ state }: { state: State }) {
   }, []);
 
   const steps = shown?.times.length ?? 0;
+  const editing = !state.drawing && editParam(state.graph.nodes.find((n) => n.id === state.selected));
   return (
     <Box className="map-pane" ref={root}>
       <Paper className="map-base" shadow="sm" withBorder p={3}>
@@ -52,11 +61,31 @@ export function MapPane({ state }: { state: State }) {
           <Group gap="sm" wrap="nowrap">
             <IconPencil size={16} color="var(--mantine-color-pink-6)" />
             <Text size="sm">
-              Click the corners; <b>Enter</b> or a double click ends it.
+              Click the corners: from the third one it is your shape. <b>Enter</b> or a double click ends it.
             </Text>
+            <Button size="compact-xs" onClick={endDrawing}>
+              Done
+            </Button>
             <Button size="compact-xs" variant="default" onClick={stopDrawing}>
               Cancel
             </Button>
+          </Group>
+        </Paper>
+      )}
+
+      {editing && (
+        <Paper className="map-drawing" shadow="md" withBorder px="md" py={6}>
+          <Group gap="md" wrap="nowrap">
+            {EDIT_HINTS.map(({ icon: Icon, color, text }) => (
+              <Group key={text} gap={6} wrap="nowrap">
+                <ThemeIcon size="md" radius="xl" variant="light" color={color}>
+                  <Icon size={16} />
+                </ThemeIcon>
+                <Text size="xs" style={{ whiteSpace: "nowrap" }}>
+                  {text}
+                </Text>
+              </Group>
+            ))}
           </Group>
         </Paper>
       )}

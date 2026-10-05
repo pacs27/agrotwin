@@ -1,0 +1,9 @@
+add: true
+specs:
+  dry_2h: {kind: temporal, units: "1", freq: PT1H}
+  alarm: {kind: temporal, units: "1", freq: PT1H}
+  jump: {kind: temporal, units: "1", freq: PT1H}
+normalized:
+  dry_2h: {for: PT2H}
+  alarm: {set: "0.15"}
+  jump: {by: "0.1"}

@@ -1,0 +1,10 @@
+# Where a message goes is written in one spelling; `every` with `on` fires at each time if the
+# layer holds, and a trigger may only send messages.
+triggers:
+  - {every: '07:00', "on": dry, notify: [Me@Example.com, {to: 'mqtt://Broker.local/farm/alerts', message: 'dry: {zones}'}]}
+  - {"on": dry, notify: 'tg:123456789'}
+  - {on_new: ndvi, layer: ndvi_parcel, format: geojson, uri: /new/, notify: {to: 'HTTPS://Hooks.example.com/x/${AGROTWIN_HOOK}'}}
+canonical:
+  - {"on": dry, every: R/1970-01-01T07:00:00Z/P1D, layer: dry, notify: [{to: 'mailto:Me@example.com'}, {to: 'mqtt://broker.local:1883/farm/alerts', message: 'dry: {zones}'}]}
+  - {"on": dry, layer: dry, notify: [{to: 'telegram:123456789'}]}
+  - {on_new: ndvi, layer: ndvi_parcel, format: geojson, uri: /new/, notify: [{to: 'https://hooks.example.com/x/${AGROTWIN_HOOK}'}]}

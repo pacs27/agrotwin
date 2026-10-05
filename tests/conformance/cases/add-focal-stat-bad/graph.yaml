@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: t, op: core/input@1, params: { units: Cel, variable: air_temperature } }
+  # a spread of temperatures is a difference, which Cel (with its offset) cannot hold
+  - { id: spread, op: core/focal@1, inputs: [t], params: { stat: stddev } }

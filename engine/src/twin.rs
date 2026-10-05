@@ -1,5 +1,5 @@
-//! A twin as it is saved: the graph, the outputs it writes by itself (triggers) and its named
-//! scenarios, checked together and written in one spelling. Every writer of `.twin.yaml`
+//! A twin as it is saved: the graph, the outputs it writes by itself (triggers), the URLs it
+//! answers (endpoints) and its named scenarios, checked together and written in one spelling. Every writer of `.twin.yaml`
 //! (`twin-fmt`, the bindings' `dump`) goes through [`canonical`], so a trigger or a scenario that
 //! does not fit its graph is refused like a node is, with a fix, and a saved file reads the same
 //! whoever wrote it.
@@ -15,21 +15,40 @@ use crate::plugin::Registry;
 use crate::scenario::{self, Replacement};
 use crate::trigger;
 
-/// `graph` with every param, trigger and scenario canonical. Triggers are read by
-/// [`trigger::triggers`] (errors at `/triggers/<i>/<field>`); each scenario is built by
+/// `graph` with every param, trigger, endpoint and scenario canonical. Triggers are read by
+/// [`trigger::triggers`] (errors at `/triggers/<i>/<field>`), endpoints by
+/// [`crate::endpoint::endpoints`] (`/endpoints/<i>/<field>`); each scenario is built by
 /// [`scenario::scenario`] over the graph without its triggers and scenarios, and its errors
 /// point at `/scenarios/<name>/<id>` (or `/scenarios/<name>` when the scenario as a whole does
 /// not hold together).
 pub fn canonical(graph: &Graph, plugins: Arc<Registry>) -> Result<Graph, Error> {
     let mut out = graph::normalize_graph(graph)?;
+    crate::live::check_graph(&out)?;
+    if out.flow.is_some() {
+        crate::flow::Flow::read(&out, &plugins)?;
+    }
+    flow_params(&mut out, &plugins);
     let base = Graph {
+        flow: None,
         triggers: vec![],
+        endpoints: vec![],
         scenarios: BTreeMap::new(),
         ..out.clone()
     };
     if !out.triggers.is_empty() {
         let list = trigger::triggers(&base, &Value::Array(out.triggers.clone()), plugins.clone())?;
         out.triggers = list.iter().map(trigger::Trigger::to_value).collect();
+    }
+    if !out.endpoints.is_empty() {
+        let list = crate::endpoint::endpoints(
+            &base,
+            &Value::Array(out.endpoints.clone()),
+            plugins.clone(),
+        )?;
+        out.endpoints = list
+            .iter()
+            .map(crate::endpoint::Endpoint::to_value)
+            .collect();
     }
     for (name, replace) in out.scenarios.iter_mut() {
         let at = format!("/scenarios/{name}");
@@ -45,6 +64,29 @@ pub fn canonical(graph: &Graph, plugins: Arc<Registry>) -> Result<Graph, Error> 
         *replace = written(replace, &read);
     }
     Ok(out)
+}
+
+/// The params of each flow node in their canonical spelling, which only the flow's inner ops know
+/// ([`graph::Session::add`] says how it read them). A graph that does not add yet (a draft being
+/// built) keeps them as written from the first node that does not add.
+fn flow_params(graph: &mut Graph, plugins: &Arc<Registry>) {
+    if !graph.nodes.iter().any(|n| plugins.flow(&n.op).is_some()) {
+        return;
+    }
+    let mut session = graph::Session::over(plugins.clone());
+    for node in crate::ir::in_dependency_order(graph).nodes {
+        let Ok(added) = session.add(&node) else {
+            return;
+        };
+        if plugins.flow(&node.op).is_none() {
+            continue;
+        }
+        if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == node.id) {
+            for (name, rewrite) in added.normalized {
+                n.params.insert(name, Value::String(rewrite.to));
+            }
+        }
+    }
 }
 
 /// Replacements in the one form they are written: a number as it was given, a layer as

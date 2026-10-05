@@ -1,0 +1,8 @@
+# A per-zone layer is not an image: the fix says how it can be answered.
+ir: agrotwin/1
+nodes:
+  - {id: ndvi, op: core/input@1, params: {units: '1', crs: 'EPSG:4326', resolution: 0.5deg, bbox: [0, 0, 1, 0.5]}}
+  - {id: parcel, op: core/input@1, params: {units: '1', crs: 'EPSG:4326', resolution: 0.5deg, bbox: [0, 0, 1, 0.5]}}
+  - {id: ndvi_parcel, op: core/aggregate@1, inputs: [ndvi, parcel], params: {dim: space, to: zones, stat: mean}}
+endpoints:
+  - {path: parcels.png, layer: ndvi_parcel, format: png}

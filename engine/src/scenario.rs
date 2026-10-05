@@ -267,6 +267,7 @@ pub fn scenario(
     let out = ir::in_dependency_order(&Graph {
         nodes,
         triggers: vec![],
+        endpoints: vec![],
         scenarios: BTreeMap::new(),
         ..graph.clone()
     });

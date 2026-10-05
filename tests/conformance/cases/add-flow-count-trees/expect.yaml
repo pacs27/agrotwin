@@ -1,0 +1,3 @@
+add: true
+specs:
+  olives: {kind: reduce, units: "1"}

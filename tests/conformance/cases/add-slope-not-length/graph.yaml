@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: ndvi, op: core/input@1, params: { units: "1", variable: ndvi, crs: 25830, resolution: 10m, bbox: [500000, 4600000, 500030, 4600030] } }
+  # slope reads elevations, a length
+  - { id: steep, op: core/slope@1, inputs: [ndvi] }

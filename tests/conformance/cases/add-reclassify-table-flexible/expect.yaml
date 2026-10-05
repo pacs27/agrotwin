@@ -1,0 +1,5 @@
+add: true
+specs:
+  classes: {kind: pointwise, units: "1"}
+normalized:
+  classes: {table: "[[null,0.3,1.0],[0.3,0.6,2.0],[0.6,null,3.0]]"}

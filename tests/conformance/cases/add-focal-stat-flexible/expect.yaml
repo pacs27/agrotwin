@@ -1,0 +1,5 @@
+add: true
+specs:
+  hottest: {kind: focal, units: Cel, variable: air_temperature}
+normalized:
+  hottest: {stat: max}

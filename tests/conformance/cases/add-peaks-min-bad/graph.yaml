@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: height, op: core/input@1, params: { units: m } }
+  # a word is not a height; the fix says to write a number in the layer's units
+  - { id: tops, op: core/peaks@1, inputs: [height], params: { min: tall } }

@@ -56,11 +56,24 @@ describe("palette", () => {
     expect(keys).toContainEqual(["zones", ["core/aggregate@2"]]);
   });
 
+  it("leaves out an op another replaced", () => {
+    const old = op("sentinel2/ndvi@1", "sources", { group: "satellite", family: "Sentinel-2", replaced_by: "sentinel2/l2a@1" });
+    const now = op("sentinel2/l2a@1", "sources", { group: "satellite", family: "Sentinel-2" });
+    const listed = sections({ ...doc, ops: [old, now] }).flatMap((s) => s.groups.flatMap((g) => g.families.flatMap((f) => f.ops.map((o) => o.op))));
+    expect(listed).toEqual(["sentinel2/l2a@1"]);
+  });
+
   it("searches titles, groups and families, and drops what is left empty", () => {
     expect(sections(doc, "landsat").map((s) => s.sector.key)).toEqual(["sources"]);
     const weather = sections(doc, "weather")[0].groups;
     expect(weather.map((g) => g.group?.key)).toEqual(["weather"]);
     expect(sections(doc, "nothing like it")).toEqual([]);
+  });
+
+  it("finds an op by the name of its QGIS algorithm", () => {
+    const zonal = op("core/aggregate@3", "zones", { title: "Summarise", qgis: "Zonal statistics" });
+    const found = sections({ ...doc, ops: [...doc.ops, zonal] }, "zonal statistics");
+    expect(found.flatMap((s) => s.groups.flatMap((g) => g.families.flatMap((f) => f.ops.map((o) => o.op))))).toEqual(["core/aggregate@3"]);
   });
 
   it("reads a describe without groups or families", () => {

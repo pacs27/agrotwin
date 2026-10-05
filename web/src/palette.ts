@@ -36,7 +36,7 @@ export function sections(doc: Describe, query = ""): Section[] {
       const mine = groups.filter((g) => g.sector === sector.key);
       const words = (o: OpDoc) => {
         const g = groups.find((x) => x.key === o.group);
-        return `${o.title} ${o.help} ${o.op} ${sector.title} ${g?.title ?? ""} ${o.family ?? ""}`.toLowerCase();
+        return `${o.title} ${o.help} ${o.op} ${sector.title} ${g?.title ?? ""} ${o.family ?? ""} ${o.qgis ?? ""}`.toLowerCase();
       };
       const listed = ops.filter((o) => (o.sector === sector.key || o.also?.includes(sector.key)) && (!q || words(o).includes(q)));
       // In a sector it is only listed in, an op's group (of its own sector) does not apply.

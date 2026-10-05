@@ -13,10 +13,22 @@
 //!
 //! - `on: <layer>` fires when the layer starts to hold: some value of its latest step is neither
 //!   0 nor nodata, and none was at the tick before. It fires again only after it stopped holding.
+//!   Over a per-zone layer each zone holds or not on its own: it fires when some zone starts to
+//!   hold, and [`Fired::zones`] names the zones that did (`{zone, value}`); a zone already holding
+//!   is not named again until it stopped. Over a points layer, the same per point (`{point, at,
+//!   value}`). Conditions over time are ops ([`crate::logic`]): `core/persist@1` for "for two
+//!   hours", `core/latch@1` for an alarm that switches off at another value.
 //! - `every: <schedule>` fires at each time of the schedule that is passed, once however many
 //!   were passed since the tick before. Times passed before the first tick do not fire.
 //! - `on_new: <input>` fires when the data bound to the input are not the ones of the tick
 //!   before (a new step, a corrected one), and at the first tick.
+//! - `every` and `on` together fire at each time of the schedule when the layer holds then,
+//!   naming every zone or point that holds: "each morning, the zones still low", where `on`
+//!   alone says only once when each zone starts to be low.
+//!
+//! A trigger writes its layer (`format`, `uri`), sends messages (`notify`, [`crate::notify`]:
+//! email, MQTT, HTTP, Telegram), or both. The engine writes each message ([`Fired::messages`]);
+//! the binding sends it.
 //!
 //! A schedule is read in many spellings and written as one, an ISO 8601 repeating interval with
 //! no end, `R/<first time>/<period>` (CLAUDE.md invariant 5):
@@ -38,7 +50,7 @@
 //!
 //! | format | writes | options |
 //! |---|---|---|
-//! | `geojson` | a per-zone layer as one feature per zone, a grid as one point per cell | `property`: the name of the value (default: the layer id) |
+//! | `geojson` | a per-zone layer as one feature per zone, a grid as one point per cell, a points layer as one feature per point | `property`: the name of the value (default: the layer id) |
 //! | `cog` | a grid as a Cloud Optimized GeoTIFF | |
 //! | `isoxml` | a grid on `EPSG:4326` as an ISOXML prescription, zipped ([`crate::isoxml`]) | `product`, `task` (default: the layer id), `ddi` (default: the one the layer's units fit) |
 //! | `modbus` | the values to holding registers ([`crate::modbus`]) | `register`, `unit`, `scale`, `value` |
@@ -59,6 +71,7 @@ use crate::graph::{self, Code, Error, Kind, Session, Spec};
 use crate::grid::Grid;
 use crate::ir::Graph;
 use crate::key;
+use crate::notify::{self, Facts, Message, Notify};
 use crate::plugin::Registry;
 use crate::sink;
 use crate::time::{format_time, parse_time, Freq};
@@ -209,6 +222,8 @@ pub enum When {
     /// A layer starts to hold.
     On(String),
     Every(Schedule),
+    /// At each time of a schedule, if a layer holds (`every` and `on`).
+    EveryIf(Schedule, String),
     /// An input brings new data.
     OnNew(String),
     /// Never by itself: an output written once, now, by [`output`].
@@ -219,12 +234,14 @@ pub enum When {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Trigger {
     pub when: When,
-    /// The layer written.
+    /// The layer written, and the one its messages speak of.
     pub layer: String,
-    /// `geojson`, `cog`, `isoxml` or `modbus`.
+    /// `geojson`, `cog`, `isoxml` or `modbus`; empty for a trigger that only sends messages.
     pub format: String,
     pub uri: String,
     pub options: Map<String, Value>,
+    /// The messages it sends ([`crate::notify`]).
+    pub notify: Vec<Notify>,
 }
 
 impl Trigger {
@@ -234,21 +251,36 @@ impl Trigger {
         match &self.when {
             When::On(id) => out.insert("on".into(), json!(id)),
             When::Every(s) => out.insert("every".into(), json!(s.canonical())),
+            When::EveryIf(s, id) => {
+                out.insert("on".into(), json!(id));
+                out.insert("every".into(), json!(s.canonical()))
+            }
             When::OnNew(id) => out.insert("on_new".into(), json!(id)),
             When::Once => None,
         };
         out.insert("layer".into(), json!(self.layer));
-        out.insert("format".into(), json!(self.format));
-        out.insert("uri".into(), json!(self.uri));
+        if self.writes() {
+            out.insert("format".into(), json!(self.format));
+            out.insert("uri".into(), json!(self.uri));
+        }
         if !self.options.is_empty() {
             out.insert("options".into(), Value::Object(self.options.clone()));
+        }
+        if !self.notify.is_empty() {
+            let notify = self.notify.iter().map(Notify::to_value).collect();
+            out.insert("notify".into(), Value::Array(notify));
         }
         Value::Object(out)
     }
 
+    /// Whether a firing writes the layer (to a file or a device), not only sends messages.
+    pub fn writes(&self) -> bool {
+        !self.format.is_empty()
+    }
+
     /// The file a firing at `now` writes; `None` for a device.
     fn path(&self, now: i64) -> Option<PathBuf> {
-        if self.format == "modbus" {
+        if self.format == "modbus" || !self.writes() {
             return None;
         }
         let path = self.uri.strip_prefix("file://").unwrap_or(&self.uri);
@@ -326,7 +358,9 @@ fn trigger(
             "write `{every: <schedule>, layer: <id>, format: geojson, uri: file:///...}`",
         ));
     };
-    let known = ["on", "every", "on_new", "layer", "format", "uri", "options"];
+    let known = [
+        "on", "every", "on_new", "layer", "format", "uri", "options", "notify",
+    ];
     if let Some(k) = map.keys().find(|k| !known.contains(&k.as_str())) {
         return Err(error(
             Code::InvalidParam,
@@ -358,6 +392,17 @@ fn trigger(
             format!("use one of {}", ids.join(", ")),
         ))
     };
+    let schedule = || -> Result<Schedule, Error> {
+        let s = text("every")?.unwrap_or_default();
+        Schedule::parse(&s).map_err(|e| {
+            error(
+                Code::InvalidParam,
+                &format!("{at}/every"),
+                format!("`{s}` is not a schedule"),
+                e,
+            )
+        })
+    };
     let whens: Vec<&str> = ["on", "every", "on_new"]
         .into_iter()
         .filter(|k| map.contains_key(*k))
@@ -373,21 +418,15 @@ fn trigger(
             ))
         }
         ["on"] => When::On(layer_of(text("on")?.unwrap_or_default(), "on")?),
-        ["every"] => {
-            let s = text("every")?.unwrap_or_default();
-            When::Every(Schedule::parse(&s).map_err(|e| {
-                error(
-                    Code::InvalidParam,
-                    &format!("{at}/every"),
-                    format!("`{s}` is not a schedule"),
-                    e,
-                )
-            })?)
-        }
+        ["every"] => When::Every(schedule()?),
+        ["on", "every"] => When::EveryIf(
+            schedule()?,
+            layer_of(text("on")?.unwrap_or_default(), "on")?,
+        ),
         ["on_new"] => {
             let id = layer_of(text("on_new")?.unwrap_or_default(), "on_new")?;
             let node = graph.nodes.iter().find(|n| n.id == id);
-            if node.is_none_or(|n| n.op != "core/input@1") {
+            if node.is_none_or(|n| n.op != "core/input@1" && !crate::live::is_live(&n.op)) {
                 return Err(error(
                     Code::InvalidParam,
                     &format!("{at}/on_new"),
@@ -401,14 +440,14 @@ fn trigger(
             return Err(error(
                 Code::InvalidParam,
                 at,
-                "a trigger needs exactly one of `on`, `every` and `on_new`",
-                "say when it fires: `on: <layer>`, `every: <schedule>` or `on_new: <input>`",
+                "a trigger needs one of `on`, `every` and `on_new`, or `every` and `on` together",
+                "say when it fires: `on: <layer>`, `every: <schedule>`, both (at each time, if the layer holds) or `on_new: <input>`",
             ))
         }
     };
     let layer = match (text("layer")?, &when) {
         (Some(id), _) => layer_of(id, "layer")?,
-        (None, When::On(id)) => id.clone(),
+        (None, When::On(id) | When::EveryIf(_, id)) => id.clone(),
         (None, _) => {
             return Err(error(
                 Code::InvalidParam,
@@ -418,7 +457,45 @@ fn trigger(
             ))
         }
     };
+    let notify = match map.get("notify") {
+        Some(_) if once => {
+            return Err(error(
+                Code::InvalidParam,
+                &format!("{at}/notify"),
+                "an output written now sends no messages",
+                "leave out `notify`, or make it a trigger",
+            ))
+        }
+        Some(v) => notify::notify(v, &format!("{at}/notify"))?,
+        None => Vec::new(),
+    };
+    if !notify.is_empty() && !map.contains_key("format") && !map.contains_key("uri") {
+        if map.contains_key("options") {
+            return Err(error(
+                Code::InvalidParam,
+                &format!("{at}/options"),
+                "a trigger that writes nothing has no options",
+                "leave out `options`, or add the `format` and `uri` it writes",
+            ));
+        }
+        return Ok(Trigger {
+            when,
+            layer,
+            format: String::new(),
+            uri: String::new(),
+            options: Map::new(),
+            notify,
+        });
+    }
     let format = text("format")?.unwrap_or_default().to_ascii_lowercase();
+    if format.is_empty() && !map.contains_key("uri") && !once {
+        return Err(error(
+            Code::InvalidParam,
+            at,
+            "the trigger neither writes nor sends anything",
+            "add the `format` and `uri` it writes, or `notify: <destination>` (an email address, `mqtt://<broker>/<topic>`, an `https://` URL, `telegram:<chat id>`)",
+        ));
+    }
     if !FORMATS.contains(&format.as_str()) {
         return Err(error(
             Code::InvalidParam,
@@ -430,7 +507,16 @@ fn trigger(
     let spec = &specs[&layer];
     let zones = spec.kind == Kind::Reduce;
     let grid = spec.points.is_none() && spec.crs.is_some() && spec.bbox.is_some();
-    if !zones && !grid && format != "modbus" {
+    let points = spec.points.is_some() && format == "geojson";
+    if spec.points.is_some() && !points && format != "modbus" {
+        return Err(error(
+            Code::InvalidParam,
+            &format!("{at}/format"),
+            format!("`{layer}` is a points layer, written as one feature per point"),
+            "write it as `geojson`, or put it on a grid with core/on@2",
+        ));
+    }
+    if !zones && !grid && !points && format != "modbus" {
         return Err(error(
             Code::InvalidParam,
             &format!("{at}/layer"),
@@ -484,6 +570,7 @@ fn trigger(
             format,
             uri: device.canonical(),
             options,
+            notify,
         });
     }
     let path = match uri.split_once("://") {
@@ -545,6 +632,7 @@ fn trigger(
         format,
         uri,
         options,
+        notify,
     })
 }
 
@@ -604,10 +692,12 @@ pub(crate) fn describe() -> Value {
         .collect();
     json!({
         "when": [
-            {"key": "on", "summary": "Fires when a layer starts to hold: some value of its latest step is neither 0 nor nodata."},
+            {"key": "on", "summary": "Fires when a layer starts to hold: some value of its latest step is neither 0 nor nodata. Over a per-zone or points layer, when some zone or point starts to hold, naming those that did."},
             {"key": "every", "summary": "Fires at each time of a schedule."},
             {"key": "on_new", "summary": "Fires when the data bound to an input change, and at the first tick."},
+            {"key": "every + on", "summary": "Fires at each time of a schedule when a layer holds then, naming every zone or point that holds."},
         ],
+        "notify": crate::notify::describe(),
         "schedule": {"summary": SCHEDULE_HELP, "spellings": spellings},
         "formats": formats,
         "uri": "`file://` paths (a path ending in `/` is a folder, one file per firing) and `modbus://<host>:<port>`",
@@ -680,18 +770,32 @@ pub struct State {
     /// `on`: the layer held at the last tick.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// `on` over a per-zone or points layer: the zones (their labels) or points (their indexes)
+    /// that held at the last tick.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holding: Vec<String>,
     /// `on_new`: the key of the data seen at the last tick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<String>,
 }
 
-/// One output written by a tick.
+/// A trigger that fired in a tick: what it wrote and the messages it sends.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Fired {
     /// Its index in the list of triggers.
     pub trigger: usize,
     pub layer: String,
-    pub path: String,
+    /// The file or device written; `None` for a trigger that only sends messages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// `on` over a per-zone layer: the zones that started to hold, `{zone, value}`; over a
+    /// points layer, the points, `{point, at, value}` (`point` its index, `at` where it is).
+    /// `every` with `on`: those that hold.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub zones: Vec<Value>,
+    /// The messages of its `notify`, for the binding to send ([`crate::notify`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<Message>,
 }
 
 /// Checks the triggers at `now` with the data in `inputs` and writes the outputs of those that
@@ -706,13 +810,18 @@ pub fn tick(
     inputs: &HashMap<String, Series>,
     options: Options,
 ) -> Result<Vec<Fired>, exec::Error> {
+    // A relative period (`end: now`) is the tick's, not the clock's.
+    let options = Options {
+        now: options.now.or(Some(now)),
+        ..options
+    };
     let mut next = state.clone();
     next.resize(triggers.len(), State::default());
     let mut due = vec![false; triggers.len()];
     for (i, t) in triggers.iter().enumerate() {
         let s = &mut next[i];
         match &t.when {
-            When::Every(schedule) => {
+            When::Every(schedule) | When::EveryIf(schedule, _) => {
                 let seen = s.last.as_deref().and_then(parse_time);
                 let latest = schedule.latest(now);
                 due[i] = s.started && latest.is_some() && latest > seen;
@@ -738,22 +847,56 @@ pub fn tick(
     // The conditions and the layers already due, in one run; then what the conditions fired.
     let mut want: Vec<&str> = Vec::new();
     for (i, t) in triggers.iter().enumerate() {
-        if let When::On(id) = &t.when {
-            want.push(id);
+        match &t.when {
+            When::On(id) => want.push(id),
+            When::EveryIf(_, id) if due[i] => want.push(id),
+            _ => {}
         }
         if due[i] {
             want.push(&t.layer);
         }
     }
     let mut results = run(graph, inputs, &want, &options)?;
+    let specs = Session::builtin()
+        .with_plugins(options.plugins.clone())
+        .add_graph(&graph::normalize_graph(graph)?)?;
+    let mut started: Vec<Vec<Value>> = vec![Vec::new(); triggers.len()];
     for (i, t) in triggers.iter().enumerate() {
+        if let When::EveryIf(_, id) = &t.when {
+            if !due[i] {
+                continue;
+            }
+            match items(&specs[id.as_str()], id, &results, true) {
+                Some(holding) => {
+                    due[i] = !holding.is_empty();
+                    started[i] = holding.into_iter().map(|(_, about)| about).collect();
+                }
+                None => due[i] = grid_holds(&results, id),
+            }
+        }
         if let When::On(id) = &t.when {
-            let holds = results[id.as_str()]
-                .steps
-                .last()
-                .is_some_and(|r| r.data.iter().any(|v| *v != 0.0 && !v.is_nan()));
-            due[i] = holds && !next[i].held;
-            next[i].held = holds;
+            let holding = items(&specs[id.as_str()], id, &results, true);
+            let s = &mut next[i];
+            let Some(holding) = holding else {
+                let holds = grid_holds(&results, id);
+                due[i] = holds && !s.held;
+                s.held = holds;
+                continue;
+            };
+            // A state kept before zones were remembered: what holds now is not new.
+            let before: HashSet<&str> = if s.held && s.holding.is_empty() {
+                holding.iter().map(|(name, _)| name.as_str()).collect()
+            } else {
+                s.holding.iter().map(String::as_str).collect()
+            };
+            started[i] = holding
+                .iter()
+                .filter(|(name, _)| !before.contains(name.as_str()))
+                .map(|(_, about)| about.clone())
+                .collect();
+            due[i] = !started[i].is_empty();
+            s.held = !holding.is_empty();
+            s.holding = holding.into_iter().map(|(name, _)| name).collect();
         }
     }
     let more: Vec<&str> = triggers
@@ -764,21 +907,111 @@ pub fn tick(
         .collect();
     results.extend(run(graph, inputs, &more, &options)?);
 
-    let specs = Session::builtin()
-        .with_plugins(options.plugins.clone())
-        .add_graph(&graph::normalize_graph(graph)?)?;
     let mut fired = Vec::new();
     for (i, t) in triggers.iter().enumerate().filter(|(i, _)| due[*i]) {
+        let spec = &specs[&t.layer];
         let path = t.path(now);
-        write(t, &specs[&t.layer], &results, path.as_deref(), None)?;
+        if t.writes() {
+            write(t, spec, &results, path.as_deref(), None)?;
+        }
+        let path = t
+            .writes()
+            .then(|| path.map_or_else(|| t.uri.clone(), |p| p.display().to_string()));
+        let zones = std::mem::take(&mut started[i]);
+        let messages = if t.notify.is_empty() {
+            Vec::new()
+        } else {
+            let series = &results[&t.layer];
+            // `every` and `on_new` over a per-zone or points layer speak of all its zones.
+            let named = match t.when {
+                When::On(_) | When::EveryIf(..) => zones.clone(),
+                _ => items(spec, &t.layer, &results, false)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(_, about)| about)
+                    .collect(),
+            };
+            let facts = Facts {
+                trigger: i,
+                layer: t.layer.clone(),
+                time: now,
+                step: series.times.last().copied(),
+                units: spec.units.clone(),
+                zones: named,
+                stats: series.steps.last().and_then(|r| Facts::stats(&r.data)),
+                path: path.clone(),
+            };
+            t.notify
+                .iter()
+                .map(|n| notify::message(n, &facts))
+                .collect()
+        };
         fired.push(Fired {
             trigger: i,
             layer: t.layer.clone(),
-            path: path.map_or_else(|| t.uri.clone(), |p| p.display().to_string()),
+            path,
+            zones,
+            messages,
         });
     }
     *state = next;
     Ok(fired)
+}
+
+/// Whether some value of the latest step of the grid `id` holds.
+fn grid_holds(results: &HashMap<String, Series>, id: &str) -> bool {
+    results[id]
+        .steps
+        .last()
+        .is_some_and(|r| r.data.iter().any(|v| holds(*v)))
+}
+
+/// A zone's label as the number it is (`3`, not `3.0`).
+fn label(z: f64) -> Value {
+    if z.fract() == 0.0 && z.abs() < 1e15 {
+        json!(z as i64)
+    } else {
+        json!(z)
+    }
+}
+
+/// A value that holds: neither 0 nor nodata.
+fn holds(v: f64) -> bool {
+    v != 0.0 && !v.is_nan()
+}
+
+/// The zones (per-zone layer) or points (points layer) of the latest step of `id`, with `only`
+/// those where it holds, each as its name in [`State::holding`] and what [`Fired::zones`] says
+/// of it; `None` for a grid.
+fn items(
+    spec: &Spec,
+    id: &str,
+    results: &HashMap<String, Series>,
+    only: bool,
+) -> Option<Vec<(String, Value)>> {
+    let keep = |v: f64| !only || holds(v);
+    let values = &results.get(id)?.steps.last()?.data;
+    if spec.kind == Kind::Reduce {
+        let labels = &results.get(&format!("{id}:zones"))?.steps.last()?.data;
+        return Some(
+            labels
+                .iter()
+                .zip(values)
+                .filter(|(_, v)| keep(**v))
+                .map(|(z, v)| (z.to_string(), json!({"zone": label(*z), "value": v})))
+                .collect(),
+        );
+    }
+    let points = spec.points.as_ref()?;
+    Some(
+        points
+            .iter()
+            .zip(values)
+            .enumerate()
+            .filter(|(_, (_, v))| keep(**v))
+            .map(|(k, (p, v))| (k.to_string(), json!({"point": k, "at": p, "value": v})))
+            .collect(),
+    )
 }
 
 /// Reads an output to write now, the way a trigger is read but with nothing to wait for:
@@ -912,6 +1145,10 @@ fn write(
     if spec.kind == Kind::Reduce {
         let labels = last(&format!("{}:zones", t.layer)).expect("a per-zone layer has zones");
         let collection = sink::geojson_zones(&labels.data, &raster.data, property)?;
+        return sink::write_geojson(path, &collection);
+    }
+    if let (Some(points), Some(crs)) = (&spec.points, &spec.crs) {
+        let collection = sink::geojson_points(points, &raster.data, crs, property)?;
         return sink::write_geojson(path, &collection);
     }
     let (Some(crs), Some(bbox), Some(res)) = (&spec.crs, &spec.bbox, &spec.resolution) else {

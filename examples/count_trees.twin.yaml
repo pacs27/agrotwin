@@ -1,0 +1,23 @@
+# How many trees are in the plot? One step does it: "Count trees" (`agrotwin/count_trees@1`), a
+# flow built into the engine. It reads Spain's latest aerial photograph (the PNOA orthophoto,
+# 25 cm pixels) over the plot and counts each dark green crown once (a made-up plot over an olive
+# grove near Baena, Córdoba).
+#
+# Its steps are in `flows/count_trees.twin.yaml`, which also runs alone. Tune it to your grove
+# with its params: `darkest` (how bright, 0 to 255, a crown may be at most), `smoothing` (about a
+# third of a crown across, in pixels), `spacing` (about half the distance between two trees, in
+# pixels) and `min_cover` (the share of crown around a top). The LiDAR heights count too, less
+# well: `count_trees_lidar.twin.yaml`.
+#
+#   just editor examples/count_trees.twin.yaml
+ir: agrotwin/1
+
+nodes:
+  # The field: draw your own with "Draw on map", or load a GeoJSON with "Load file".
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry:
+        type: Polygon
+        coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
+  - { id: trees, op: agrotwin/count_trees@1, inputs: [plot], params: { darkest: 145 } }

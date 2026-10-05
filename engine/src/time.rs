@@ -128,6 +128,74 @@ pub fn format_time(t: i64) -> String {
     )
 }
 
+/// How an instant that may be relative to the run is written, for a `fix`.
+pub const WHEN_HELP: &str = "an ISO 8601 date or date-time (`2026-09-01`), `now`, or a time before now (`now-P30D`, `-30d`, `30 days ago`)";
+
+/// An instant as a period's `start` or `end` holds it: fixed, or a duration before the run's
+/// `now` (`None` is `now` itself).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum When {
+    At(i64),
+    BeforeNow(Option<Freq>),
+}
+
+impl When {
+    /// Reads an instant (see [`parse_time`]) or one relative to now: `now`, `now-P30D`,
+    /// `now - 30 days`, `-30d`, `-P1M`, `30 days ago`. `Err` says what is wrong, for a `fix`.
+    pub fn parse(text: &str) -> Result<When, String> {
+        if let Some(t) = parse_time(text) {
+            return Ok(When::At(t));
+        }
+        let t = text.trim().to_ascii_lowercase();
+        if t == "now" {
+            return Ok(When::BeforeNow(None));
+        }
+        let span = if let Some(rest) = t.strip_prefix("now") {
+            rest.trim_start().strip_prefix('-')
+        } else if let Some(rest) = t.strip_suffix("ago") {
+            Some(rest)
+        } else {
+            t.strip_prefix('-')
+        };
+        let Some(span) = span else {
+            return Err(format!("`{text}` is not an instant; write {WHEN_HELP}"));
+        };
+        let freq = Freq::parse(span.trim()).map_err(|e| format!("{e} (in `{text}`)"))?;
+        Ok(When::BeforeNow(Some(freq)))
+    }
+
+    /// The one way to write it: `2026-09-01T00:00:00Z`, `now` or `now-P30D`.
+    pub fn canonical(self) -> String {
+        match self {
+            When::At(t) => format_time(t),
+            When::BeforeNow(None) => "now".to_string(),
+            When::BeforeNow(Some(f)) => format!("now-{}", f.canonical()),
+        }
+    }
+
+    /// Seconds since the epoch, with `now` taken to its whole hour (UTC), so that the runs of
+    /// one hour ask for the same period and share their cache.
+    pub fn at(self, now: i64) -> i64 {
+        let now = Freq::Seconds(3600).floor(now);
+        match self {
+            When::At(t) => t,
+            When::BeforeNow(None) => now,
+            When::BeforeNow(Some(f)) => f.back(now),
+        }
+    }
+
+    pub fn is_relative(self) -> bool {
+        matches!(self, When::BeforeNow(_))
+    }
+}
+
+/// The clock: seconds since the epoch, now.
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
 /// A frequency: a fixed number of seconds counted from the epoch, or a calendar period.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Freq {
@@ -275,6 +343,24 @@ impl Freq {
         }
     }
 
+    /// `t` one period earlier: a month before the 31st of March is the last of February.
+    pub fn back(self, t: i64) -> i64 {
+        let (days, rest) = (t.div_euclid(DAY), t.rem_euclid(DAY));
+        let (y, m, d) = civil_from_days(days);
+        let (y, m) = match self {
+            Freq::Seconds(n) => return t - n,
+            Freq::Week => return t - 7 * DAY,
+            Freq::Month if m == 1 => (y - 1, 12),
+            Freq::Month => (y, m - 1),
+            Freq::Year => (y - 1, m),
+        };
+        let last = (28..=31)
+            .rev()
+            .find(|&d| civil_from_days(days_from_civil(y, m, d)) == (y, m, d))
+            .unwrap_or(28);
+        days_from_civil(y, m, d.min(last)) * DAY + rest
+    }
+
     /// Start of the period that contains `t`.
     pub fn floor(self, t: i64) -> i64 {
         let days = t.div_euclid(DAY);
@@ -322,6 +408,49 @@ mod tests {
         ] {
             assert_eq!(parse_time(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn instants_relative_to_now_have_one_spelling_out() {
+        for (text, canonical) in [
+            ("now", "now"),
+            (" NOW ", "now"),
+            ("now-P30D", "now-P30D"),
+            ("now - 30 days", "now-P30D"),
+            ("-30d", "now-P30D"),
+            ("-P30D", "now-P30D"),
+            ("30 days ago", "now-P30D"),
+            ("-1mo", "now-P1M"),
+            ("now-6h", "now-PT6H"),
+            ("2026-09-01", "2026-09-01T00:00:00Z"),
+        ] {
+            assert_eq!(When::parse(text).unwrap().canonical(), canonical, "{text}");
+        }
+        for bad in ["-1m", "yesterday", "now+P1D", "now-P2M", "ago", "-"] {
+            assert!(When::parse(bad).is_err(), "{bad}");
+        }
+        assert!(When::parse("-1m").unwrap_err().contains("ambiguous"));
+    }
+
+    #[test]
+    fn relative_instants_count_back_from_the_hour() {
+        let t = |s| parse_time(s).unwrap();
+        let now = t("2026-03-31T10:42:17Z");
+        let at = |s| format_time(When::parse(s).unwrap().at(now));
+        assert_eq!(at("now"), "2026-03-31T10:00:00Z");
+        assert_eq!(at("-P30D"), "2026-03-01T10:00:00Z");
+        assert_eq!(at("-1mo"), "2026-02-28T10:00:00Z");
+        assert_eq!(at("-1y"), "2025-03-31T10:00:00Z");
+        assert_eq!(at("-1w"), "2026-03-24T10:00:00Z");
+        assert_eq!(at("2026-01-01"), "2026-01-01T00:00:00Z");
+        assert_eq!(
+            format_time(Freq::Month.back(t("2024-03-31T00:00:00Z"))),
+            "2024-02-29T00:00:00Z"
+        );
+        assert_eq!(
+            format_time(Freq::Month.back(t("2026-01-15T00:00:00Z"))),
+            "2025-12-15T00:00:00Z"
+        );
     }
 
     #[test]

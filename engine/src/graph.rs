@@ -211,6 +211,16 @@ impl Session {
         }
     }
 
+    /// A session over the built-in catalog that knows the ops of `plugins` (and builds no other
+    /// registry, which [`Session::new`] does).
+    pub fn over(plugins: std::sync::Arc<Registry>) -> Self {
+        Self {
+            catalog: Catalog::builtin(),
+            plugins,
+            specs: HashMap::new(),
+        }
+    }
+
     /// The same session, also knowing the ops of `plugins`.
     pub fn with_plugins(mut self, plugins: std::sync::Arc<Registry>) -> Self {
         self.plugins = plugins;
@@ -240,6 +250,9 @@ impl Session {
                 "give each node a unique id",
             ));
         }
+        if let Some(flow) = self.plugins.flow(&node.op).cloned() {
+            return self.add_flow(node, &flow);
+        }
         let plugin = self.plugins.get(&node.op).cloned();
         let arity = match (describe::builtin(&node.op), &plugin) {
             (Some(op), _) => Arity::of(op.inputs.min, op.inputs.max),
@@ -254,6 +267,7 @@ impl Session {
                     .iter()
                     .map(|o| o.op.as_str())
                     .chain(self.plugins.ids())
+                    .chain(self.plugins.flow_ids())
                     .collect();
                 return Err(error(
                     Code::UnknownOp,
@@ -307,7 +321,7 @@ impl Session {
         for (j, spec) in inputs.iter().enumerate() {
             let want = shape::takes_shape(&node.op, j);
             let have = spec.kind == Kind::Shape;
-            if want != have {
+            if want != have && !shape::takes_either(&node.op, j) {
                 let name = &node.inputs[j];
                 let (detail, fix) = if have {
                     (
@@ -379,7 +393,28 @@ impl Session {
                 Registry::check_spec(&node.op, spec)?
             }
             "core/const@1" | "core/input@1" => self.infer_source(node)?,
+            op if crate::live::is_live(op) => {
+                check_params(node)?;
+                crate::live::check(node)?;
+                self.infer_source(&crate::live::as_input(node))
+                    .map_err(|mut e| {
+                        if e.r#where == "/params/points" {
+                            e.r#where = "/params/sensors".to_string();
+                        }
+                        e
+                    })?
+            }
             "core/focal_mean@1" => infer_focal_mean(node, inputs[0])?,
+            "core/focal@1" | "core/fill_nodata@1" => infer_focal(node, inputs[0])?,
+            "core/peaks@1" => infer_peaks(node, inputs[0])?,
+            op if crate::logic::is_logic(op) => {
+                check_params(node)?;
+                crate::logic::infer(node, inputs[0])?
+            }
+            "core/reclassify@1" => infer_reclassify(node, inputs[0])?,
+            op if crate::rasterops::Relief::of(op, &node.params).is_some() => {
+                infer_relief(node, inputs[0])?
+            }
             "core/expr@1" => infer_expr(node, &inputs)?,
             "core/where@1" => infer_where(node, &inputs)?,
             "core/clip@1" => infer_clip(node, inputs[0])?,
@@ -399,6 +434,119 @@ impl Session {
         Ok(Added {
             reference: node.id.clone(),
             spec,
+            normalized,
+        })
+    }
+
+    /// Adds a node whose op is a flow ([`crate::flow`]): its inputs fit the flow's ports, its
+    /// params are the flow's, and then each node the flow stands for is added (as
+    /// `<id>__<inner>`, the result as `<id>`). An error inside the flow points at the port or the
+    /// param of `node` it comes from when there is one, otherwise at the node, and says which
+    /// step failed; the session is then left as it was.
+    fn add_flow(&mut self, node: &Node, flow: &crate::flow::Flow) -> Result<Added, Error> {
+        let n = flow.inputs.len();
+        if node.inputs.len() != n {
+            return Err(error(
+                Code::WrongArity,
+                "/inputs",
+                format!(
+                    "`{}` takes exactly {n} input(s), got {}",
+                    node.op,
+                    node.inputs.len()
+                ),
+                format!("pass exactly {n} input(s)"),
+            ));
+        }
+        for (j, (name, port)) in node.inputs.iter().zip(&flow.inputs).enumerate() {
+            let at = format!("/inputs/{j}");
+            let Some(spec) = self.specs.get(name) else {
+                return Err(error(
+                    Code::UnknownInput,
+                    &at,
+                    format!("input `{name}` has not been added"),
+                    "add the input node first",
+                ));
+            };
+            if (spec.kind == Kind::Shape) != port.shape {
+                let (detail, fix) = if port.shape {
+                    (
+                        format!(
+                            "`{}` takes a shape as `{}`, and `{name}` is a layer with values",
+                            node.op, port.name
+                        ),
+                        "connect a shape (draw one with core/shape@1)",
+                    )
+                } else {
+                    (
+                        format!(
+                            "`{name}` is a shape, and `{}` takes a layer with values as `{}`",
+                            node.op, port.name
+                        ),
+                        "connect a layer with values",
+                    )
+                };
+                return Err(error(Code::WrongInputKind, &at, detail, fix));
+            }
+        }
+        if let Some(key) = node
+            .params
+            .keys()
+            .find(|k| !flow.params.iter().any(|p| &p.name == *k))
+        {
+            let names: Vec<&str> = flow.params.iter().map(|p| p.name.as_str()).collect();
+            return Err(error(
+                Code::InvalidParam,
+                &format!("/params/{key}"),
+                format!("`{}` has no param `{key}`", node.op),
+                if names.is_empty() {
+                    "remove it: this flow has no params".to_string()
+                } else {
+                    format!("use one of: {}", names.join(", "))
+                },
+            ));
+        }
+        let before = self.specs.clone();
+        let mut normalized = std::collections::BTreeMap::new();
+        for (inner, step) in flow.expand(node) {
+            let given = |param: &str| {
+                flow.params.iter().find(|p| {
+                    p.node == inner && p.param == param && node.params.contains_key(&p.name)
+                })
+            };
+            match self.add(&step) {
+                Ok(added) => {
+                    for (param, rewrite) in added.normalized {
+                        if let Some(p) = given(&param) {
+                            normalized.insert(p.name.clone(), rewrite);
+                        }
+                    }
+                }
+                Err(mut e) => {
+                    self.specs = before;
+                    let original = flow.graph.nodes.iter().find(|n| n.id == inner);
+                    let port = e
+                        .r#where
+                        .strip_prefix("/inputs/")
+                        .and_then(|k| k.split('/').next()?.parse::<usize>().ok())
+                        .and_then(|k| original?.inputs.get(k))
+                        .and_then(|i| flow.inputs.iter().position(|p| &p.name == i));
+                    let param = e
+                        .r#where
+                        .strip_prefix("/params/")
+                        .and_then(|rest| given(rest.split('/').next()?));
+                    e.r#where = match (port, param) {
+                        (Some(j), _) => format!("/inputs/{j}"),
+                        (_, Some(p)) => format!("/params/{}", p.name),
+                        _ => String::new(),
+                    };
+                    e.detail = format!("in `{}`, step `{inner}`: {}", node.op, e.detail);
+                    return Err(e);
+                }
+            }
+        }
+        Ok(Added {
+            reference: node.id.clone(),
+            spec: self.specs[&node.id].clone(),
             normalized,
         })
     }
@@ -750,6 +898,8 @@ pub fn normalize_node(
                 out.params.insert("n".to_string(), Value::from(n as u64));
             }
         }
+        op if crate::live::is_live(op) => crate::live::normalize(&mut out, &mut changed)?,
+        op if crate::logic::is_logic(op) => crate::logic::normalize(&mut out, &mut changed)?,
         op if crate::connectors::is_connector(op) => {
             if let Some(Value::Number(n)) = out.params.get("crs") {
                 let code = n.to_string();
@@ -763,17 +913,70 @@ pub fn normalize_node(
             }
             for key in ["start", "end"] {
                 if let Some(t) = text(&out, key) {
-                    let at = crate::time::parse_time(&t).ok_or_else(|| {
+                    let at = crate::time::When::parse(&t).map_err(|detail| {
                         error(
                             Code::InvalidParam,
                             &format!("/params/{key}"),
-                            format!("`{t}` is not a date"),
-                            format!(
-                                "write `{key}` as an ISO 8601 date or date-time, e.g. `2026-09-01`"
-                            ),
+                            detail,
+                            format!("write `{key}` as {}", crate::time::WHEN_HELP),
                         )
                     })?;
-                    set(&mut out, key, crate::time::format_time(at));
+                    set(&mut out, key, at.canonical());
+                }
+            }
+            // `product: " NDRE "` is `ndre`, `B08` is `nir` (Landsat's `SR_B5` and `nir` are
+            // `nir08`); a word that names none of the mission's is refused here.
+            if let Some(mission) = crate::spectral::Mission::of_op(op) {
+                let product = mission.product_of(&out.params)?;
+                if text(&out, "product").is_some() {
+                    set(&mut out, "product", product.name().to_string());
+                }
+            }
+            // The DEM's `product: Height` is `elevation`.
+            if op == "copernicus/dem@1" {
+                let product = crate::terrain::Terrain::of(&out.params)?;
+                if text(&out, "product").is_some() {
+                    set(&mut out, "product", product.name().to_string());
+                }
+            }
+            // PNOA-LiDAR's `product: CHM` is `vegetation_height`, `DSM` is `surface`.
+            if op == "pnoa/lidar@1" {
+                let product = crate::pnoa::Lidar::of(&out.params)?;
+                if text(&out, "product").is_some() {
+                    set(&mut out, "product", product.name().to_string());
+                }
+            }
+            // The orthophoto's `product: R` is `red`.
+            if op == "pnoa/ortho@1" {
+                let band = crate::pnoa::Band::of(&out.params)?;
+                if text(&out, "product").is_some() {
+                    set(&mut out, "product", band.name().to_string());
+                }
+            }
+            // NASA POWER's `product: " Precipitation "` is `rain`, `T2M_MAX` is `tmax`.
+            if op == "nasapower/daily@1" {
+                let product = crate::nasapower::Weather::of(&out.params)?;
+                if text(&out, "product").is_some() {
+                    set(&mut out, "product", product.name().to_string());
+                }
+            }
+            // Sentinel-1's `product: gamma0_VV` is `vv`, `VH/VV` is `vh_vv`; `orbit: DESC` is
+            // `descending`.
+            if op == "sentinel1/rtc@1" {
+                let product = crate::sar::Backscatter::of(&out.params)?;
+                if text(&out, "product").is_some() {
+                    set(&mut out, "product", product.name().to_string());
+                }
+                let orbit = crate::sar::Orbit::of(&out.params)?;
+                if text(&out, "orbit").is_some() {
+                    set(&mut out, "orbit", orbit.name().to_string());
+                }
+            }
+            // HLS's `sensor: S30` is `sentinel2`, `Landsat` is `landsat`.
+            if op == "hls/v2@1" {
+                let sensor = crate::spectral::Sensor::of(&out.params)?;
+                if text(&out, "sensor").is_some() {
+                    set(&mut out, "sensor", sensor.name().to_string());
                 }
             }
             // `cloud_max: "20"` and `"20%"` are read as the percentage they are.
@@ -796,6 +999,61 @@ pub fn normalize_node(
                     },
                 );
                 out.params.insert("cloud_max".to_string(), to);
+            }
+        }
+        "core/focal@1" => {
+            if let Some(t) = text(&out, "stat") {
+                set(&mut out, "stat", crate::rasterops::focal_stat_word(&t));
+            }
+        }
+        "core/peaks@1" => {
+            if let Some(value) = out.params.get("min") {
+                let v = crate::rasterops::peaks_min(value)?;
+                let to = serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number);
+                if value.is_string() {
+                    changed.insert(
+                        "min".to_string(),
+                        Rewrite {
+                            from: value.as_str().unwrap_or_default().to_string(),
+                            to: to.to_string(),
+                        },
+                    );
+                }
+                out.params.insert("min".to_string(), to);
+            }
+        }
+        "core/reclassify@1" => {
+            if let Some(value) = out.params.get("table") {
+                let to = crate::rasterops::Table::read(value)?.value();
+                if *value != to {
+                    changed.insert(
+                        "table".to_string(),
+                        Rewrite {
+                            from: value.to_string(),
+                            to: to.to_string(),
+                        },
+                    );
+                }
+                out.params.insert("table".to_string(), to);
+            }
+        }
+        "core/simplify@1" => {
+            if let Some(value) = out.params.get("tolerance") {
+                let to = shape::tolerance_canonical(value)?;
+                if value.as_str() != Some(to.as_str()) {
+                    let from = value
+                        .as_str()
+                        .map_or_else(|| value.to_string(), str::to_string);
+                    changed.insert(
+                        "tolerance".to_string(),
+                        Rewrite {
+                            from,
+                            to: to.clone(),
+                        },
+                    );
+                }
+                out.params
+                    .insert("tolerance".to_string(), Value::String(to));
             }
         }
         "core/buffer@1" => {
@@ -972,13 +1230,19 @@ pub(crate) fn length_canonical(text: &str, key: &str) -> Result<String, Error> {
 /// manifest: the executor overlaps tiles by this much.
 pub fn halo(node: &Node) -> usize {
     match node.op.as_str() {
-        "core/focal_mean@1" => focal_radius(node).unwrap_or(0),
+        "core/focal_mean@1" | "core/focal@1" | "core/fill_nodata@1" => {
+            focal_radius(node).unwrap_or(0)
+        }
+        // Whether a pixel is a peak depends on whether the equal pixels within its radius are.
+        "core/peaks@1" => 2 * focal_radius(node).unwrap_or(0),
+        op if crate::rasterops::Relief::of(op, &node.params).is_some() => 1,
         _ => 0,
     }
 }
 
 fn focal_radius(node: &Node) -> Option<usize> {
     match node.params.get("radius") {
+        None if node.op == "core/fill_nodata@1" => Some(10),
         None => Some(1),
         Some(v) => v
             .as_u64()
@@ -1235,7 +1499,7 @@ fn infer_mask(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
                 Code::WrongArity,
                 "/inputs",
                 "`core/mask@1` needs the shape to cut to",
-                "connect a shape as its second input",
+                "connect a shape as its second input, or draw one in `boundary`",
             ))
         }
         _ => {}
@@ -1303,14 +1567,35 @@ impl Session {
                 ))
             }
         };
-        let want = if dim == "space" { 2 } else { 1 };
+        let has_boundary = node.params.contains_key("boundary");
+        if has_boundary && (dim == "time" || inputs.len() == 2) {
+            return Err(error(
+                Code::InvalidParam,
+                "/params/boundary",
+                if dim == "time" {
+                    "`boundary` is a zone, and `dim: time` has none"
+                } else {
+                    "`boundary` and the connected zones both say where to summarise"
+                },
+                if dim == "time" {
+                    "drop `boundary`"
+                } else {
+                    "drop `boundary`, or disconnect the zones"
+                },
+            ));
+        }
+        let want = if dim == "space" && !has_boundary {
+            2
+        } else {
+            1
+        };
         if inputs.len() != want {
             return Err(error(
                 Code::WrongArity,
                 "/inputs",
                 format!("`dim: {dim}` takes {want} input(s), got {}", inputs.len()),
                 if dim == "space" {
-                    "pass `[values, zones]`"
+                    "pass `[values, zones]`: zones as a label layer, or a shape for one zone"
                 } else {
                     "pass `[values]`; zones belong to `dim: space`"
                 },
@@ -1390,7 +1675,15 @@ impl Session {
             }
         }
         needs_grid(values, "/inputs/0", "a per-zone aggregate")?;
-        let zones = inputs[1];
+        // One shape (connected, or lowered into `boundary`) is one zone: the pixels inside it.
+        let Some(zones) = inputs.get(1).filter(|z| z.kind != Kind::Shape) else {
+            return Ok(Spec {
+                variable,
+                units,
+                kind: Kind::Reduce,
+                ..values.clone()
+            });
+        };
         if !Unit::parse(&zones.units).is_ok_and(|u| u.is_dimensionless()) {
             return Err(error(
                 Code::UnitMismatch,
@@ -2218,6 +2511,180 @@ fn infer_focal_mean(node: &Node, input: &Spec) -> Result<Spec, Error> {
         resolution: input.resolution.clone(),
         bbox: input.bbox,
         points: input.points.clone(),
+        shape: None,
+    })
+}
+
+/// `core/focal@1` and `core/fill_nodata@1`: a window over the input's grid, its quantity kept
+/// (a spread or range of a temperature in `Cel` is refused: it is a difference, not a value).
+fn infer_focal(node: &Node, input: &Spec) -> Result<Spec, Error> {
+    check_params(node)?;
+    needs_grid(input, "/inputs/0", "a neighbourhood")?;
+    if focal_radius(node).is_none() {
+        return Err(error(
+            Code::InvalidParam,
+            "/params/radius",
+            "`radius` must be an integer between 1 and 64",
+            "set `radius: 1` for a 3x3 window, `radius: 2` for 5x5",
+        ));
+    }
+    let stat = optional_str(node, "stat")?.unwrap_or("mean");
+    if node.op == "core/focal@1" && !crate::rasterops::FOCAL_STATS.contains(&stat) {
+        return Err(error(
+            Code::InvalidParam,
+            "/params/stat",
+            format!("`{stat}` is not a neighbourhood statistic"),
+            format!(
+                "write `stat` as one of {}",
+                crate::rasterops::FOCAL_STATS.join(", ")
+            ),
+        ));
+    }
+    let difference =
+        node.op == "core/focal@1" && crate::rasterops::DIFFERENCE_STATS.contains(&stat);
+    if difference && Unit::parse(&input.units).is_ok_and(|u| u.has_offset()) {
+        return Err(error(
+            Code::UnitMismatch,
+            "/params/stat",
+            format!(
+                "the {stat} of values in `{}` is a difference, which `{}` cannot hold",
+                input.units, input.units
+            ),
+            "convert the input to `K` first (core/convert@1), whose zero is the quantity's",
+        ));
+    }
+    Ok(Spec {
+        variable: if difference {
+            None
+        } else {
+            input.variable.clone()
+        },
+        units: input.units.clone(),
+        kind: Kind::Focal,
+        freq: input.freq.clone(),
+        crs: input.crs.clone(),
+        resolution: input.resolution.clone(),
+        bbox: input.bbox,
+        points: input.points.clone(),
+        shape: None,
+    })
+}
+
+/// `core/peaks@1`: 1 at the highest pixel within `radius`, 0 elsewhere, on the input's grid.
+fn infer_peaks(node: &Node, input: &Spec) -> Result<Spec, Error> {
+    check_params(node)?;
+    needs_grid(input, "/inputs/0", "finding peaks")?;
+    if focal_radius(node).is_none() {
+        return Err(error(
+            Code::InvalidParam,
+            "/params/radius",
+            "`radius` must be an integer between 1 and 64",
+            "set `radius` near half the distance between two trees, in pixels",
+        ));
+    }
+    Ok(Spec {
+        variable: None,
+        units: "1".to_string(),
+        kind: Kind::Focal,
+        freq: input.freq.clone(),
+        crs: input.crs.clone(),
+        resolution: input.resolution.clone(),
+        bbox: input.bbox,
+        points: input.points.clone(),
+        shape: None,
+    })
+}
+
+/// `core/reclassify@1`: classes, with no units, on the input's grid.
+fn infer_reclassify(node: &Node, input: &Spec) -> Result<Spec, Error> {
+    check_params(node)?;
+    let Some(table) = node.params.get("table") else {
+        return Err(error(
+            Code::InvalidParam,
+            "/params/table",
+            "`core/reclassify@1` needs its `table`",
+            "set `table: [[null, 0.3, 1], [0.3, 0.6, 2], [0.6, null, 3]]` (min included, max not)",
+        ));
+    };
+    crate::rasterops::Table::read(table)?;
+    Ok(Spec {
+        variable: None,
+        units: "1".to_string(),
+        kind: Kind::Pointwise,
+        freq: input.freq.clone(),
+        crs: input.crs.clone(),
+        resolution: input.resolution.clone(),
+        bbox: input.bbox,
+        points: input.points.clone(),
+        shape: None,
+    })
+}
+
+/// The terrain ops: an elevation (a length) on a grid whose pixel size is known, in metres or
+/// degrees.
+fn infer_relief(node: &Node, input: &Spec) -> Result<Spec, Error> {
+    check_params(node)?;
+    needs_grid(input, "/inputs/0", "terrain analysis")?;
+    let metres = Unit::parse("m").expect("a unit");
+    if !Unit::parse(&input.units).is_ok_and(|u| u.compatible(&metres)) {
+        return Err(error(
+            Code::UnitMismatch,
+            "/inputs/0",
+            format!(
+                "`{}` reads elevations, and its input is in `{}`, not a length",
+                node.op, input.units
+            ),
+            "connect an elevation raster in metres (Elevation · Copernicus DEM, or your own DEM with `units: m`)",
+        ));
+    }
+    let unit = input
+        .resolution
+        .as_deref()
+        .and_then(grid::resolution_parts)
+        .map(|(_, u)| u);
+    if !matches!(unit, Some("m" | "deg")) {
+        return Err(error(
+            Code::Misaligned,
+            "/inputs/0",
+            "terrain analysis needs the size of a pixel on the ground, and the input has no `resolution`",
+            "give the elevation a grid: `crs`, `resolution` (`30m`) and `bbox`",
+        ));
+    }
+    for key in ["azimuth", "altitude"] {
+        if let Some(v) = node.params.get(key) {
+            let (lo, hi) = if key == "azimuth" {
+                (0.0, 360.0)
+            } else {
+                (0.0, 90.0)
+            };
+            if !v
+                .as_f64()
+                .is_some_and(|x| x >= lo && x <= hi && (key == "azimuth" || x > 0.0))
+            {
+                return Err(error(
+                    Code::InvalidParam,
+                    &format!("/params/{key}"),
+                    format!("`{v}` is not an {key} in degrees from {lo} to {hi}"),
+                    format!("set `{key}` in degrees: azimuth 315 is light from the north-west, altitude 45 half way up"),
+                ));
+            }
+        }
+    }
+    let (variable, units) = match node.op.as_str() {
+        "core/slope@1" => (Some("slope".to_string()), "deg".to_string()),
+        "core/aspect@1" => (Some("aspect".to_string()), "deg".to_string()),
+        "core/hillshade@1" => (None, "1".to_string()),
+        _ => (None, input.units.clone()),
+    };
+    Ok(Spec {
+        variable,
+        units,
+        kind: Kind::Focal,
+        freq: input.freq.clone(),
+        crs: input.crs.clone(),
+        resolution: input.resolution.clone(),
+        bbox: input.bbox,
+        points: None,
         shape: None,
     })
 }

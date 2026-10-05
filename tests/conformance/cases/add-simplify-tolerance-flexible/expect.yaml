@@ -1,0 +1,9 @@
+add: true
+specs:
+  simpler: {kind: shape}
+  hull: {kind: shape}
+  box: {kind: shape}
+  solid: {kind: shape}
+  either: {kind: shape}
+normalized:
+  simpler: {tolerance: 2m}

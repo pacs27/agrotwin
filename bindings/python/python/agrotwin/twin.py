@@ -502,8 +502,20 @@ class Twin:
             now = self.clock.now()
 
 
+def _params_of(op: str) -> dict[str, Any]:
+    """The params `op` takes, as `describe` lists them, each with its default (or None)."""
+    for entry in _native.describe()["ops"]:
+        if entry["op"] == op:
+            return {p["name"]: p.get("default") for p in entry["params"]}
+    return {}
+
+
 class Connector:
-    """The layers of a connector built into the engine: `tw.sentinel2.ndvi(cloud_max=20)`.
+    """The layers of a connector built into the engine: `tw.sentinel2.ndvi(cloud_max=20)`,
+    `tw.sentinel2.l2a(product="nir")`, `tw.landsat.c2l2(product="surface_temperature")`,
+    `tw.copernicus.dem(product="slope")`, `tw.nasapower.daily(product="rain")`,
+    `tw.sentinel1.rtc(product="vh", orbit="descending")`, `tw.hls.v2(product="ndvi", sensor="both")`
+    (reading HLS scenes needs the user's NASA Earthdata token in `EARTHDATA_TOKEN`).
 
     Each takes the twin's field (`area`) and period unless given (`boundary=`, `start=`,
     `end=`), and any other param of its op (`agrotwin.describe()` lists them). The engine checks
@@ -530,9 +542,17 @@ class Connector:
 
         def make(name: str | None = None, field: Layer | None = None, **params) -> Layer:
             tw = self._twin
-            if name is None and layer not in tw._nodes:
-                name = layer
-            where = tw._where()
+            takes = _params_of(op)
+            # `tw.sentinel2.l2a(product="nir")` is named `nir`, `tw.copernicus.dem()` `elevation`
+            # (the product the engine reads by default); the engine reads the word.
+            own = (
+                params.get("product", takes.get("product", layer)) if "product" in takes else layer
+            )
+            own = own.strip().lower() if isinstance(own, str) else layer
+            if name is None and own.isidentifier() and own not in tw._nodes:
+                name = own
+            # The twin's field and period, as far as the op reads them (the DEM has no period).
+            where = {k: v for k, v in tw._where().items() if k in takes}
             if field is not None:
                 where.pop("boundary", None)
             inputs = () if field is None else (field,)
@@ -548,12 +568,54 @@ class Connector:
 
 
 class When:
-    """When outputs write themselves (`Twin.on`, `Twin.every`, `Twin.on_new`)."""
+    """When outputs write themselves and messages are sent (`Twin.on`, `Twin.every`,
+    `Twin.on_new`)."""
 
-    def __init__(self, twin: Twin, kind: str, value: str):
+    def __init__(self, twin: Twin, kind: str, value: str, condition: str | None = None):
         self.twin = twin
         self.kind = kind
         self.value = value
+        self.condition = condition
+
+    def on(self, condition: Layer) -> When:
+        """At each time of the schedule, only if `condition` holds then, naming every zone or
+        point that holds: `tw.every("07:00").on(low_zone).notify("me@example.com")`."""
+        if self.kind != "every":
+            raise TypeError("only `every` takes a condition: tw.every(...).on(layer)")
+        return When(self.twin, "every", self.value, self.twin._own(condition).id)
+
+    def notify(
+        self,
+        to: str,
+        message: str | None = None,
+        subject: str | None = None,
+        layer: Layer | None = None,
+    ) -> When:
+        """Sends a message when it fires, to an email address, `mqtt://<broker>/<topic>`, an
+        `https://` URL or `telegram:<chat id>` (`agrotwin run` sends it; credentials from the
+        environment). `message` and `subject` (an email's) are templates: `{layer}`, `{time}`,
+        `{step}`, `{zones}`, `{values}`, `{min}`, `{mean}`, `{max}`, `{units}`, `{path}`. Speaks
+        of `layer` (default: the condition).
+
+        The engine checks it now and returns it canonical (in `twin.triggers`). Returns this
+        `When`, so another output or message can follow.
+        """
+        item: dict[str, Any] = {"to": to}
+        if subject is not None:
+            item["subject"] = subject
+        if message is not None:
+            item["message"] = message
+        return self._add({"notify": [item]}, layer)
+
+    def _add(self, what: dict, layer: Layer | None) -> When:
+        trigger: dict[str, Any] = {self.kind: self.value, **what}
+        if self.condition is not None:
+            trigger["on"] = self.condition
+        if layer is not None:
+            trigger["layer"] = self.twin._own(layer).id
+        tw = self.twin
+        tw.triggers = _native.triggers(tw.graph(), [*tw.triggers, trigger], tw.plugins)
+        return self
 
     def output(self, *args, **options) -> When:
         """Adds an output: `.output(layer, format, uri, **options)`; `on` may leave out the layer
@@ -567,17 +629,13 @@ class When:
         """
         layer = None
         if args and isinstance(args[0], Layer):
-            layer, args = self.twin._own(args[0]).id, args[1:]
+            layer, args = args[0], args[1:]
         if len(args) != 2:
             raise TypeError("output() takes (layer, format, uri) or, after `on`, (format, uri)")
-        trigger: dict[str, Any] = {self.kind: self.value, "format": args[0], "uri": str(args[1])}
-        if layer is not None:
-            trigger["layer"] = layer
+        what: dict[str, Any] = {"format": args[0], "uri": str(args[1])}
         if options:
-            trigger["options"] = options
-        tw = self.twin
-        tw.triggers = _native.triggers(tw.graph(), [*tw.triggers, trigger], tw.plugins)
-        return self
+            what["options"] = options
+        return self._add(what, layer)
 
 
 def _card_text(card) -> str:
@@ -753,6 +811,24 @@ class Layer:
         """This shape grown by `distance` metres (`"10m"`), shrunk when it is negative."""
         return self.twin._new("core/buffer@1", [self], distance=distance)
 
+    def sym_difference(self, other: Layer) -> Layer:
+        """What only one of this shape and `other` covers."""
+        return self.twin._new("core/sym_difference@1", [self, other])
+
+    def convex_hull(self) -> Layer:
+        return self.twin._new("core/convex_hull@1", [self])
+
+    def simplify(self, tolerance) -> Layer:
+        """This shape with fewer corners, `tolerance` in metres (`"2m"`)."""
+        return self.twin._new("core/simplify@1", [self], tolerance=tolerance)
+
+    def envelope(self) -> Layer:
+        """The bounding box of this shape."""
+        return self.twin._new("core/envelope@1", [self])
+
+    def fill_holes(self) -> Layer:
+        return self.twin._new("core/fill_holes@1", [self])
+
     def mask(self, shape: Layer) -> Layer:
         """This map, empty outside `shape`."""
         return self.twin._new("core/mask@1", [self, shape])
@@ -766,6 +842,49 @@ class Layer:
 
     def focal_mean(self, radius: int = 1) -> Layer:
         return self.twin._new("core/focal_mean@1", [self], radius=radius)
+
+    def peaks(self, radius: int = 1, min: float | None = None) -> Layer:
+        """1 at each pixel that is the highest within `radius` pixels and not below `min`, 0
+        elsewhere: the tops of the trees in a vegetation height map. `.per_zone(plot, "sum")`
+        counts them."""
+        params = {"radius": radius, **({"min": min} if min is not None else {})}
+        return self.twin._new("core/peaks@1", [self], **params)
+
+    def focal(self, stat: str = "mean", radius: int = 1) -> Layer:
+        """`stat` (mean, min, max, sum, median, std, range) of the window around each pixel."""
+        return self.twin._new("core/focal@1", [self], stat=stat, radius=radius)
+
+    def fill_nodata(self, radius: int = 10) -> Layer:
+        return self.twin._new("core/fill_nodata@1", [self], radius=radius)
+
+    def persist(self, duration: str) -> Layer:
+        """1 where this condition has held for at least `duration` (`"2h"`, `"P3D"`)."""
+        return self.twin._new("core/persist@1", [self], **{"for": duration})
+
+    def latch(self, set: float, reset: float) -> Layer:
+        """1 from the step the value reaches `set` until it reaches `reset` (an alarm with
+        hysteresis: `set=0.15, reset=0.20` for dry soil, `set=35, reset=30` for heat)."""
+        return self.twin._new("core/latch@1", [self], set=set, reset=reset)
+
+    def changed(self, by: float | None = None) -> Layer:
+        """1 where the value moved by at least `by` (any change by default) since it last did."""
+        return self.twin._new("core/changed@1", [self], **({"by": by} if by is not None else {}))
+
+    def reclassify(self, table) -> Layer:
+        """Classes by a table of rows `[min, max, value]` (min included, max not, None open)."""
+        return self.twin._new("core/reclassify@1", [self], table=table)
+
+    def slope(self) -> Layer:
+        return self.twin._new("core/slope@1", [self])
+
+    def aspect(self) -> Layer:
+        return self.twin._new("core/aspect@1", [self])
+
+    def hillshade(self, azimuth: float = 315, altitude: float = 45) -> Layer:
+        return self.twin._new("core/hillshade@1", [self], azimuth=azimuth, altitude=altitude)
+
+    def ruggedness(self) -> Layer:
+        return self.twin._new("core/ruggedness@1", [self])
 
     def per_zone(self, zones: Layer, stat: str | None = None) -> Layer:
         """One value per zone of `zones`: `stat` is mean, sum, min, max, count or a percentile

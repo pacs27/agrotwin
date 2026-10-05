@@ -14,13 +14,46 @@ import {
   type Ticked,
   type TriggerDoc,
 } from "./api";
-import { Editor } from "./editor";
-import { addNode, disconnect, emptyGraph, nodeAt, removeNode, setParam, toIr, type Graph, type Trigger } from "./graph";
+import { Editor, GAP_X, type Point, type Step } from "./editor";
+import { unitsWords } from "./explain";
+import { show } from "./params";
+import {
+  addNode,
+  disconnect,
+  emptyGraph,
+  newId,
+  nodeAt,
+  pasteNode,
+  removeNode,
+  rename,
+  setParam,
+  signature,
+  sinks,
+  toIr,
+  upstream,
+  type Graph,
+  type IrNode,
+  type Trigger,
+} from "./graph";
 import type { ResultMap } from "./map";
-import { decode } from "./raster";
+import { addAfter, givesShapeOut, nextOps, starting } from "./next";
+import { decode, paintAll, rangeText, scaleOf, type Raster } from "./raster";
+import { defaultPalette, spanOf, stopsOf } from "./colors";
 import { readGeoJson } from "./shapes";
 
 export type StatusKind = "" | "ok" | "bad" | "busy";
+
+/**
+ * What a node computed, under the signature of the graph it was computed for (`graph.ts`): its
+ * pixels, a thumbnail and its range in words; or why it has no map.
+ */
+export interface Result {
+  sig: string;
+  raster?: Raster;
+  thumb?: string;
+  range?: string;
+  why?: string;
+}
 
 export const state = {
   graph: emptyGraph(),
@@ -42,8 +75,14 @@ export const state = {
   doc: undefined as TriggerDoc | undefined,
   ticked: undefined as Ticked | undefined,
   status: { text: "Starting…", kind: "" as StatusKind },
-  /** Whether a polygon is being drawn on the map. */
+  /** Whether a polygon is being drawn on the map, and for which node. */
   drawing: false,
+  drawingFor: undefined as string | undefined,
+  /** What each node computed last, and the nodes being computed now. */
+  results: {} as Record<string, Result>,
+  computing: new Set<string>(),
+  /** The palette each node's map is drawn with, when the user picked one (`colors.ts`). */
+  palettes: rememberedPalettes(),
 };
 export type State = typeof state;
 
@@ -86,6 +125,43 @@ function remember(at: Map<string, { x: number; y: number }>): void {
   }
 }
 
+// --- palettes ------------------------------------------------------------------------------
+
+const PALETTES_KEY = "agrotwin.palettes";
+function rememberedPalettes(): Record<string, string> {
+  try {
+    return JSON.parse(localStorage.getItem(PALETTES_KEY) ?? "{}");
+  } catch {
+    return {};
+  }
+}
+
+/** The palette node `id` is drawn with: the one picked, else the one for what it measures. */
+export function paletteOf(id: string): string {
+  return state.palettes[id] ?? defaultPalette(state.specs[id]);
+}
+
+/** Draws node `id` with `palette` from now on: its thumbnail and, if on show, the map. */
+export function setPalette(id: string, palette: string): void {
+  state.palettes = { ...state.palettes, [id]: palette };
+  try {
+    localStorage.setItem(PALETTES_KEY, JSON.stringify(state.palettes));
+  } catch {
+    // Private windows and blocked storage: the choice lasts until the page is reloaded.
+  }
+  const r = state.results[id];
+  if (r?.raster) {
+    state.results = { ...state.results, [id]: { ...r, ...thumbnail(r.raster, id) } };
+    if (map?.showing() === id) void showOnMap(id, r.raster);
+  }
+  emit();
+}
+
+/** Puts node `id`'s pixels on the map, in its palette. */
+function showOnMap(id: string, raster: Raster): Promise<void> | undefined {
+  return map?.show(id, raster, state.specs[id], stopsOf(paletteOf(id)), spanOf(paletteOf(id)));
+}
+
 // --- the canvas and the map ----------------------------------------------------------------
 
 export const editor = new Editor(
@@ -93,6 +169,7 @@ export const editor = new Editor(
     change: (g) => change(g),
     select: (id, edge) => select(id, edge),
     refuse: (reason) => status(reason, "bad"),
+    run: (id) => void run(id),
   },
   remember,
 );
@@ -126,10 +203,93 @@ export function status(text: string, kind: StatusKind = ""): void {
 }
 
 export function select(id: string | undefined, edge?: string): void {
+  const was = state.selected;
   state.selected = id;
   state.edge = edge;
   void map?.fields(state.graph, state.specs, id);
+  // A step that has been computed shows on the map as soon as it is picked.
+  if (id && id !== was) {
+    const r = fresh(id);
+    if (r?.raster) void showOnMap(id, r.raster);
+  }
   emit();
+}
+
+/** The node's result, if it was computed for the graph as it is now. */
+export function fresh(id: string): Result | undefined {
+  const r = state.results[id];
+  return r && r.sig === signature(state.graph, id, state.scenario) ? r : undefined;
+}
+
+/** What each node's card shows under its name. */
+export function steps(): Record<string, Step> {
+  const out: Record<string, Step> = {};
+  for (const n of state.graph.nodes) {
+    const id = n.id;
+    const spec = state.specs[id];
+    const r = state.results[id];
+    const ok = fresh(id);
+    const undrawn = n.op === "core/shape@1" && n.params?.geometry === undefined;
+    if (state.computing.has(id)) out[id] = { kind: "computing" };
+    else if (undrawn) out[id] = { kind: "draw", text: state.drawingFor === id ? "Drawing it on the map…" : "Not drawn yet: click it" };
+    else if (state.failed === id) out[id] = { kind: "error", text: "Needs a fix: click it" };
+    else if (!spec) out[id] = { kind: "error", text: "Waits for a fix before it" };
+    else if (spec.kind === "shape" && spec.shape) out[id] = { kind: "shape", geometry: spec.shape };
+    else if (n.op.startsWith("core/const@") && n.params?.value !== undefined) {
+      const units = spec.units && spec.units !== "1" ? ` ${unitsWords(spec.units)}` : "";
+      out[id] = { kind: "value", text: `${show(n.params.value)}${units}` };
+    } else if (ok?.why) out[id] = { kind: "error", text: "No map for this step" };
+    else if (r?.thumb) out[id] = { kind: "image", href: r.thumb, range: r.range ?? "", stale: !ok };
+    else out[id] = { kind: "none" };
+  }
+  return out;
+}
+
+/** A thumbnail of the last time of a raster, as a data URL, and its range in words. */
+function thumbnail(raster: Raster, id: string): { thumb?: string; range: string } {
+  const units = state.specs[id]?.units;
+  const scale = scaleOf(raster.steps, stopsOf(paletteOf(id)), spanOf(paletteOf(id)));
+  const range = rangeText(scale, units && units !== "1" ? (unitsWords(units) ?? "") : "");
+  if (scale.kind === "empty" || !raster.width || !raster.height) return { range };
+  const canvas = document.createElement("canvas");
+  canvas.width = raster.width;
+  canvas.height = raster.height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return { range };
+  ctx.putImageData(new ImageData(paintAll(raster, raster.steps.length - 1, scale), raster.width, raster.height), 0, 0);
+  return { thumb: canvas.toDataURL(), range };
+}
+
+/** Computes node `id` (the engine reads what it can from its cache) and keeps its result. */
+async function compute(id: string): Promise<Result> {
+  const sig = signature(state.graph, id, state.scenario);
+  state.computing.add(id);
+  emit();
+  try {
+    const answer = await api.view(toIr(state.graph), id, state.scenario);
+    const raster = decode(answer);
+    const r: Result = { sig, raster, ...thumbnail(raster, id) };
+    state.results = { ...state.results, [id]: r };
+    state.report = { ...state.report, ...answer.report };
+    return r;
+  } finally {
+    state.computing.delete(id);
+    emit();
+  }
+}
+
+/** The steps before `ids` that are not computed yet, each from the engine's cache, quietly. */
+async function computeSteps(ids: string[]): Promise<void> {
+  for (const id of ids) {
+    if (fresh(id) || state.specs[id]?.kind === "shape" || !state.specs[id]) continue;
+    try {
+      await compute(id);
+    } catch (e) {
+      const why = e instanceof ApiError ? e.error.detail : String(e);
+      state.results = { ...state.results, [id]: { sig: signature(state.graph, id, state.scenario), why } };
+      emit();
+    }
+  }
 }
 
 /** A new graph: kept for undo, checked by the engine, drawn. `select: null` clears the selection. */
@@ -169,11 +329,12 @@ async function check(): Promise<void> {
     const error = e instanceof ApiError ? e.error : { code: "Error", where: null, detail: String(e), fix: ["reload the page"] };
     const failed = nodeAt(sent, error.where);
     // The nodes the engine did not refuse keep their specs: those before the node it refused, or
-    // all of them when it refused a trigger or a scenario.
+    // all of them when it refused a trigger, an endpoint or a scenario.
     let specs: Record<string, Spec> = {};
     const nodes = sent.nodes.slice(0, failed ? sent.nodes.findIndex((n) => n.id === failed) : error.where?.startsWith("/nodes") ? 0 : undefined);
     const bare: Graph = { ...sent, nodes };
     delete bare.triggers;
+    delete bare.endpoints;
     delete bare.scenarios;
     if (nodes.length) specs = await api.add(bare).then((a) => a.specs, () => ({}));
     if (ticket !== checking) return;
@@ -199,28 +360,88 @@ export async function run(id: string): Promise<void> {
   }
   state.busy = true;
   const of = state.scenario ? ` in scenario ${state.scenario}` : "";
-  status(`Running ${id}${of}…`, "busy");
+  status(`Computing ${id}${of}…`, "busy");
   const started = performance.now();
   try {
-    const answer = await api.view(toIr(state.graph), id, state.scenario);
-    const raster = decode(answer);
-    state.report = answer.report;
-    await map?.show(id, raster, state.specs[id]);
-    const r = Object.values(answer.report).reduce((a, b) => ({ computed: a.computed + b.computed, cached: a.cached + b.cached }), {
-      computed: 0,
-      cached: 0,
-    });
+    const r = await compute(id);
+    const raster = r.raster!;
+    if (state.selected === id || !state.selected) await showOnMap(id, raster);
     const secs = ((performance.now() - started) / 1000).toFixed(1);
     status(
-      `${id}${of}: ${raster.width}×${raster.height} pixels, ${raster.steps.length} time${raster.steps.length === 1 ? "" : "s"} in ${secs} s (${r.computed} steps computed, ${r.cached} from the cache)`,
+      `${id}${of}: ${raster.width}×${raster.height} pixels, ${raster.steps.length} time${raster.steps.length === 1 ? "" : "s"} in ${secs} s. Click any step to see it on the map.`,
       "ok",
     );
+    state.busy = false;
+    emit();
+    await computeSteps(upstream(state.graph, id));
   } catch (e) {
     refused(e, id);
   } finally {
     state.busy = false;
     emit();
   }
+}
+
+/** Computes `id`, a step inside a flow node (`<node>__<step>`), and draws it on the map. */
+export async function showStep(id: string): Promise<void> {
+  state.busy = true;
+  status(`Computing ${id}…`, "busy");
+  try {
+    const had = fresh(id);
+    const r = had?.raster ? had : await compute(id);
+    await showOnMap(id, r.raster!);
+    status(`${id}: on the map.`, "ok");
+  } catch (e) {
+    refused(e, id);
+  } finally {
+    state.busy = false;
+    emit();
+  }
+}
+
+/** Computes what the twin is for (the nodes no other reads) and every step before them. */
+export async function runAll(): Promise<void> {
+  const ends = sinks(state.graph).filter((id) => state.specs[id] && state.specs[id].kind !== "shape");
+  if (!ends.length) {
+    return status(state.error ? "Fix the error first: the engine refused the twin." : "Nothing to compute yet: add a source.", "bad");
+  }
+  const show = state.selected && state.specs[state.selected]?.kind !== "shape" ? state.selected : ends[0];
+  state.busy = true;
+  status(`Computing ${ends.join(", ")}…`, "busy");
+  const started = performance.now();
+  try {
+    for (const id of ends) {
+      const r = await compute(id);
+      if (id === show) await showOnMap(id, r.raster!);
+    }
+    await computeSteps(state.graph.nodes.map((n) => n.id));
+    const r = fresh(show);
+    if (r?.raster && !ends.includes(show)) await showOnMap(show, r.raster);
+    const secs = ((performance.now() - started) / 1000).toFixed(1);
+    status(`Computed in ${secs} s. Each step shows its result; click one to see it on the map.`, "ok");
+  } catch (e) {
+    refused(e);
+  } finally {
+    state.busy = false;
+    emit();
+  }
+}
+
+/** A node of `op` after `from`, already reading it, placed to its right. */
+export function addNext(from: string, op: OpDoc, place?: Point): void {
+  const shape = givesShapeOut(state.ops.get(state.graph.nodes.find((n) => n.id === from)?.op ?? ""), state.specs[from]);
+  const done = addAfter(state.graph, from, op, shape, starting(op, new Date()));
+  if (typeof done === "string") return status(done, "bad");
+  const [graph, id] = done;
+  const at = editor.at.get(from) ?? { x: 0, y: 0 };
+  const taken = (y: number) => [...editor.at.values()].some((p) => Math.abs(p.x - (at.x + GAP_X)) < 40 && Math.abs(p.y - y) < 60);
+  let y = at.y;
+  while (taken(y)) y += 90;
+  editor.at.set(id, place ?? { x: at.x + GAP_X, y });
+  remember(editor.at);
+  change(graph, id);
+  const dates = starting(op, new Date()).start ? " Its dates are the last 30 days; change them on the right." : "";
+  status(`Added ${op.title}, reading ${from}.${dates} Run to see its result.`, "ok");
 }
 
 export function showScenario(name: string | undefined): void {
@@ -238,8 +459,10 @@ export async function tick(): Promise<void> {
   try {
     const t = await api.tick();
     Object.assign(state, { ticked: t, report: t.report });
-    const what = t.fired.map((f) => `${f.layer} → ${f.path}`).join(", ");
-    status(t.fired.length ? `Tick: wrote ${what}` : "Tick: nothing was due.", "ok");
+    const what = t.fired
+      .flatMap((f) => [f.path, ...(f.messages ?? []).map((m) => m.to)].filter(Boolean).map((to) => `${f.layer} → ${to}`))
+      .join(", ");
+    status(t.fired.length ? `Tick: ${what}` : "Tick: nothing was due.", "ok");
   } catch (e) {
     refused(e);
   } finally {
@@ -248,22 +471,44 @@ export async function tick(): Promise<void> {
   }
 }
 
-const DRAW_HELP = "Click the corners on the map; Enter or a double click ends it, Escape drops it.";
+const DRAW_HELP = "Click the corners on the map: from the third one it is the shape. Enter or a double click ends it, Escape drops it.";
 
-async function drawn(): Promise<unknown> {
+async function drawn(id?: string, onShape?: (p: unknown) => void): Promise<unknown> {
   if (!map) return undefined;
-  state.drawing = true;
+  Object.assign(state, { drawing: true, drawingFor: id });
   status(DRAW_HELP, "busy");
-  const polygon = await map.draw();
-  state.drawing = false;
+  const polygon = await map.draw(onShape);
+  Object.assign(state, { drawing: false, drawingFor: undefined });
   emit();
   return polygon;
 }
 
+/**
+ * A polygon drawn on the map into a node's field. It is there from the third corner on, and
+ * each corner after that updates it; Escape puts back what was there before (one undo step).
+ */
 export async function drawField(id: string, param: string): Promise<void> {
-  const polygon = await drawn();
-  if (!polygon) return status("Nothing drawn.");
-  change(setParam(state.graph, id, param, polygon));
+  const before = state.graph;
+  let live = false;
+  const polygon = await drawn(id, (p) => {
+    change(setParam(state.graph, id, param, p), undefined, !live);
+    live = true;
+  });
+  if (polygon) return change(setParam(state.graph, id, param, polygon), undefined, !live);
+  if (!live) return status("Nothing drawn.");
+  undo.pop();
+  change(before, undefined, false);
+  status("Drawing dropped.");
+}
+
+/** A polygon whose corners were moved, added or dropped on the map. */
+export function reshape(id: string, param: string, value: unknown): void {
+  change(setParam(state.graph, id, param, value));
+}
+
+/** Ends a drawing under way, keeping what was drawn. */
+export function endDrawing(): void {
+  map?.endDrawing();
 }
 
 /** Drops a drawing under way. */
@@ -280,22 +525,103 @@ export async function loadField(id: string, param: string, file: File): Promise<
   status(`Read ${file.name}.`);
 }
 
-/** A node of `op`, placed in the middle of the canvas; a new shape is drawn first. */
-export async function add(op: string): Promise<void> {
-  // A new shape is drawn first, so that it is never a node without its geometry.
-  let geometry: unknown;
+/**
+ * A node of `op`, placed where it was dropped (`client`, a point on the page) or in the middle of
+ * the canvas. A new shape shows at once and its drawing on the map starts; until it is drawn the
+ * engine says it needs its geometry, and the inspector offers to draw or load it.
+ */
+export async function add(op: string, client?: Point): Promise<void> {
+  const place = client ? editor.dropAt(client) : undefined;
+  const doc = state.ops.get(op);
   if (op === "core/shape@1") {
-    geometry = await drawn();
-    if (!geometry) return status("No shape drawn.");
+    let [graph, id] = addNode(state.graph, op, {});
+    // The first field is called `field`.
+    if (id === "shape" && !graph.nodes.some((n) => n.id === "field")) {
+      const named = rename(graph, id, "field");
+      if (typeof named !== "string") [graph, id] = [named, "field"];
+    }
+    editor.at.set(id, place ?? editor.centre());
+    change(graph, id);
+    return drawField(id, "geometry");
   }
-  let [graph, id] = addNode(state.graph, op);
-  if (geometry) graph = setParam(graph, id, "geometry", geometry);
-  editor.at.set(id, editor.centre());
+  // Added after what it can read: the selected node, else the only shape there is.
+  if (doc) {
+    const shapeOf = (id: string) => givesShapeOut(state.ops.get(state.graph.nodes.find((n) => n.id === id)?.op ?? ""), state.specs[id]);
+    const shapes = state.graph.nodes.filter((n) => shapeOf(n.id)).map((n) => n.id);
+    const fits = (id: string | undefined) => id !== undefined && nextOps([doc], shapeOf(id)).length > 0;
+    const from = [state.selected, shapes.length === 1 ? shapes[0] : undefined].find(fits);
+    if (from) return addNext(from, doc, place);
+  }
+  const [graph, id] = addNode(state.graph, op, doc ? starting(doc, new Date()) : {});
+  editor.at.set(id, place ?? editor.centre());
   change(graph, id);
+}
+
+/** Bytes as base64, in chunks so a large file does not overflow the call stack. */
+function base64(bytes: Uint8Array): string {
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(text);
+}
+
+/**
+ * A GeoTIFF as a new `core/input` node named after the file: the server keeps it as that node's
+ * data and says the grid it is on, which becomes the node's params. Its units start as `1`.
+ */
+export async function importRaster(file: File, client?: Point): Promise<void> {
+  const place = client ? editor.dropAt(client) : undefined;
+  // A base no node id starts with, so the band nodes (`<id>_red`…) and their files are new too.
+  const stem = file.name.replace(/\.[^.]*$/, "");
+  let id = newId(state.graph, `raster/${stem}`);
+  for (let i = 2; state.graph.nodes.some((n) => n.id.startsWith(`${id}_`)); i++) id = newId(state.graph, `raster/${stem}_${i}`);
+  status(`Reading ${file.name}…`, "busy");
+  try {
+    const data = base64(new Uint8Array(await file.arrayBuffer()));
+    const { params, nodes } = await api.importRaster(id, file.name, data);
+    // A multi-band file (an RGB orthophoto) is one input per band, each its own node.
+    const ids = nodes?.length ? nodes : [id];
+    const taken = new Set(state.graph.nodes.map((n) => n.id));
+    const clash = ids.find((n) => taken.has(n));
+    if (clash) throw new Error(`there is already a node ${clash}; rename it and import again`);
+    const from = place ?? editor.centre();
+    const added: IrNode[] = ids.map((n, i) => {
+      editor.at.set(n, { x: from.x, y: from.y + 70 * i });
+      return { id: n, op: "core/input@1", inputs: [], params: { units: "1", ...params } };
+    });
+    change({ ...state.graph, nodes: [...state.graph.nodes, ...added] }, ids[0]);
+    const what = ids.length > 1 ? `${ids.length} bands: ${ids.join(", ")}` : ids[0];
+    status(`Imported ${file.name} as ${what}. Set the units if they have any.`, "ok");
+  } catch (e) {
+    status(`${file.name}: ${e instanceof ApiError ? `${e.error.detail} (${e.error.fix.join("; ")})` : String(e)}`, "bad");
+  }
 }
 
 export function remove(id: string): void {
   change(removeNode(state.graph, id), null);
+}
+
+/** The node Ctrl+C took, as it was then; Ctrl+V adds a copy of it without its links. */
+let copied: IrNode | undefined;
+let copiedAt: Point | undefined;
+
+export function copy(id: string): void {
+  const n = state.graph.nodes.find((m) => m.id === id);
+  if (!n) return;
+  copied = structuredClone(n);
+  copiedAt = editor.at.get(id);
+  status(`Copied ${id}. Paste it with ${navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+"}V.`);
+}
+
+export function paste(): void {
+  if (!copied) return;
+  const [graph, id] = pasteNode(state.graph, copied);
+  const from = copiedAt ?? editor.centre();
+  let at = { x: from.x + 30, y: from.y + 30 };
+  while ([...editor.at.values()].some((p) => Math.abs(p.x - at.x) < 10 && Math.abs(p.y - at.y) < 10)) at = { x: at.x + 30, y: at.y + 30 };
+  editor.at.set(id, at);
+  remember(editor.at);
+  change(graph, id);
+  status(`Pasted ${id}, a copy of ${copied.id} without its inputs. Connect it to use it.`, "ok");
 }
 
 export function arrange(): void {
@@ -377,6 +703,13 @@ document.addEventListener("keydown", (e) => {
   } else if (mod && e.key.toLowerCase() === "z") {
     e.preventDefault();
     history(!e.shiftKey);
+  } else if (mod && e.key.toLowerCase() === "c" && state.selected && !state.edge) {
+    if (window.getSelection()?.toString()) return;
+    e.preventDefault();
+    copy(state.selected);
+  } else if (mod && e.key.toLowerCase() === "v" && copied) {
+    e.preventDefault();
+    paste();
   } else if (e.key === "Delete" || e.key === "Backspace") {
     if (state.edge) {
       const [to, slot] = state.edge.split(":");

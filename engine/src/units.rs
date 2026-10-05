@@ -377,6 +377,12 @@ impl Unit {
         self.dim == NONE
     }
 
+    /// True for a unit whose zero is not the quantity's zero (`Cel`, `[degF]`), where a
+    /// difference of two values is not a value in the same unit.
+    pub fn has_offset(&self) -> bool {
+        self.offset != 0.0
+    }
+
     /// Human-readable dimension, e.g. `L` for mm and `L-1 M1 T-2` for Pa. `1` if dimensionless.
     pub fn dimension(&self) -> String {
         let parts: Vec<String> = DIM_NAMES
@@ -442,6 +448,7 @@ mod tests {
     #[test]
     fn catalog_units_have_the_expected_dimension() {
         let table = [
+            ("m", "L"),
             ("mm", "L"),
             ("mm/d", "L T-1"),
             ("m/s", "L T-1"),
@@ -464,7 +471,8 @@ mod tests {
     fn the_catalog_covers_every_unit_in_the_table() {
         // Guards the test above: a new catalog unit must be added to it on purpose.
         let known = [
-            "mm", "mm/d", "m/s", "mm/m", "m2/m2", "m3/m3", "W/m2", "K", "deg", "%", "1", "{count}",
+            "m", "mm", "mm/d", "m/s", "mm/m", "m2/m2", "m3/m3", "W/m2", "K", "deg", "%", "1",
+            "{count}",
         ];
         for var in Catalog::builtin().iter() {
             assert!(

@@ -96,3 +96,37 @@ def test_a_trigger_that_cannot_work_fails_when_it_is_made(tmp_path):
 def test_next_time_is_the_engines():
     assert agrotwin.next_time("monday 07:00", "2026-07-06T07:00:00Z") == "2026-07-13T07:00:00Z"
     assert agrotwin.next_time("R/2026-08-01/P1D", "2026-07-06T07:00:00Z") == "2026-08-01T00:00:00Z"
+
+
+def test_each_morning_a_message_names_the_zones_that_hold(tmp_path):
+    tw, ndvi, dry, ndvi_parcel = grove(tmp_path)
+    low = dry.per_zone(tw["parcel"], stat="max").named("low")
+    tw.every("07:00").on(low).notify(
+        "Me@Example.com", subject="Low NDVI", message="Low NDVI in {zones} ({step})"
+    )
+    tw.on_new(ndvi).notify("tg:123456789", layer=ndvi_parcel, message="NDVI {values}")
+    assert tw.triggers[0] == {
+        "on": "low",
+        "every": "R/1970-01-01T07:00:00Z/P1D",
+        "layer": "low",
+        "notify": [
+            {
+                "to": "mailto:Me@example.com",
+                "subject": "Low NDVI",
+                "message": "Low NDVI in {zones} ({step})",
+            }
+        ],
+    }
+    with pytest.raises(TypeError):
+        tw.on(dry).on(low)
+    with pytest.raises(agrotwin.AgrotwinError) as e:
+        tw.on(dry).notify("telegram:1", message="{zone}")
+    assert e.value.where == "/triggers/2/notify/0/message"
+
+    tw.tick(scenes("2026-07-06T06:00:00Z"), now="2026-07-06T06:00:00Z")
+    fired = tw.tick(scenes("2026-07-07T07:30:00Z"), now="2026-07-07T07:30:00Z")
+    assert [m["text"] for f in fired for m in f["messages"]] == [
+        "Low NDVI in zone 1 (2026-07-06T00:00:00Z)",
+        "NDVI zone 1: 0.2, zone 2: 0.6",
+    ]
+    assert fired[0]["messages"][0]["subject"] == "Low NDVI"

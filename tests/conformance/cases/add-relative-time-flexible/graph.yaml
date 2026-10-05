@@ -1,0 +1,12 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.951], [-3.001, 37.949]]]}
+  # the last 30 days up to the run: written `now-P30D` and `now`, resolved when it runs
+  - {id: green, op: sentinel2/ndvi@1, inputs: [plot], params: {start: "30 days ago", end: " NOW "}}
+  # a short form after a minus, and a fixed end
+  - {id: green_too, op: sentinel2/ndvi@1, inputs: [plot], params: {start: "-1w", end: "2026-09-30"}}
+  # `now - <duration>` with spaces: 48 hours are written as two days
+  - {id: rain, op: openmeteo/rain@1, inputs: [plot], params: {start: "now - 48h", end: now}}

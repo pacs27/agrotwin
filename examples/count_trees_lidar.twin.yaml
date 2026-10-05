@@ -1,0 +1,37 @@
+# How many trees are in the plot? Spain's PNOA-LiDAR flights measured the height of the
+# vegetation above the ground (2.5 m pixels, whole metres); each crown is a peak of that map,
+# the spot that is the highest within a few metres and taller than a bush. The trees are those
+# peaks, counted inside the plot (a made-up plot over an olive grove near Baena, Córdoba).
+#
+# The aerial photograph counts better (`count_trees.twin.yaml`): on this plot the LiDAR finds
+# about 1400 trees and the photograph about 2000, one per crown.
+#
+# Pick `radius` near half the distance between two trees, in pixels (olives 10 to 12 m apart:
+# 2), and `min` above the bushes. At 2.5 m it separates trees of a traditional grove; trees in a
+# hedgerow, closer than about 5 m, merge into one. Your own canopy height model (a drone flight,
+# finer pixels) works the same: "Import raster (GeoTIFF)" and connect it in place of `height`.
+#
+#   just editor examples/count_trees_lidar.twin.yaml
+ir: agrotwin/1
+
+nodes:
+  # The field: draw your own with "Draw on map", or load a GeoJSON with "Load file".
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry:
+        type: Polygon
+        coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
+  - id: height
+    op: pnoa/lidar@1
+    inputs: [plot]
+    params: { product: vegetation_height }
+  # 1 at the top of each tree, 0 elsewhere.
+  - id: tree_tops
+    op: core/peaks@1
+    inputs: [height]
+    params: { radius: 2, min: 2 }
+  - id: trees
+    op: core/aggregate@1
+    inputs: [tree_tops, plot]
+    params: { dim: space, to: zones, stat: sum }

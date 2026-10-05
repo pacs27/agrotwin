@@ -1,0 +1,8 @@
+add: true
+specs:
+  red: {kind: source, variable: image_red, units: "1", crs: "EPSG:32630", resolution: 0.25m}
+  green: {kind: source, variable: image_green, units: "1", crs: "EPSG:32630", resolution: 0.25m}
+  blue: {kind: source, variable: image_blue, units: "1", crs: "EPSG:32630", resolution: 0.25m}
+normalized:
+  green: {product: green}
+  blue: {product: blue}

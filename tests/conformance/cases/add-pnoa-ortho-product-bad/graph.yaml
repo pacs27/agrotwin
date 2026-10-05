@@ -1,0 +1,8 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]}
+  # the PNOA orthophoto is red, green and blue only; the fix lists them
+  - {id: nir, op: pnoa/ortho@1, inputs: [plot], params: {product: nir}}

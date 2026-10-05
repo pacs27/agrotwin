@@ -1,0 +1,15 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.0, 37.95], [-3.001, 37.951], [-3.001, 37.949]], [[-3.0005, 37.9495], [-2.9995, 37.9495], [-2.9995, 37.9498], [-3.0005, 37.9495]]]}
+  - id: other
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.0, 37.949], [-2.998, 37.949], [-2.998, 37.951], [-3.0, 37.951], [-3.0, 37.949]]]}
+  - {id: simpler, op: core/simplify@1, inputs: [plot], params: {tolerance: "2 metres"}}
+  - {id: hull, op: core/convex_hull@1, inputs: [plot]}
+  - {id: box, op: core/envelope@1, inputs: [plot]}
+  - {id: solid, op: core/fill_holes@1, inputs: [plot]}
+  - {id: either, op: core/sym_difference@1, inputs: [plot, other]}

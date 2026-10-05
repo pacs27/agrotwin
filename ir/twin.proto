@@ -16,17 +16,52 @@ message Graph {
   repeated Node nodes = 6;
   repeated Trigger triggers = 7;                       // outputs the twin writes by itself
   map<string, google.protobuf.Struct> scenarios = 8;   // name -> {node id: number | {layer: id}}
+  Flow flow = 9;                 // optional: the twin is a flow, used by others as one node
+  repeated Endpoint endpoints = 10;                    // URLs a running twin answers
 }
 
-// Exactly one of on, every, on_new says when it fires; the engine checks what they mean.
+// A twin used as one step. The engine checks what it means.
+message Flow {
+  string op = 1;                 // the op other twins use, "acme/count_olives@1"
+  string title = 2;
+  string summary = 3;
+  string help = 4;
+  repeated string inputs = 5;    // nodes replaced by what is connected, in port order
+  map<string, FlowParam> params = 6;
+  string output = 7;             // the node whose result the flow gives
+}
+
+message FlowParam {
+  string set = 1;                // "<node>.<param>"
+  string summary = 2;
+}
+
+// One of on, every, on_new (or every and on together) says when it fires; the engine checks
+// what they mean. It writes (format, uri), sends messages (notify), or both.
 message Trigger {
-  string on = 1;                 // a layer: fires when it starts to hold
+  string on = 1;                 // a layer: fires when it starts to hold (with every: if it holds)
   string every = 2;              // a schedule, written "R/<first time>/<period>"
   string on_new = 3;             // a core/input: fires when its data change
   string layer = 4;              // the layer written
   string format = 5;             // geojson | cog | isoxml | modbus
   string uri = 6;                // file:///path, a folder ending in "/", or modbus://host:port
   google.protobuf.Struct options = 7;
+  repeated Notify notify = 8;    // messages sent when it fires
+}
+
+// Where a trigger's message goes and what it says. The engine checks it.
+message Notify {
+  string to = 1;                 // mailto:, mqtt://<broker>/<topic>, https://, telegram:<chat>
+  string subject = 2;            // an email's subject, a template
+  string message = 3;            // a template: {layer} {time} {step} {zones} {values} ...
+}
+
+// A URL path a running twin (`agrotwin run`) answers with a layer. The engine checks it.
+message Endpoint {
+  string path = 1;               // "ndvi/latest", served at /ndvi/latest
+  string layer = 2;              // the layer answered
+  string format = 3;             // png | cog | geojson | json
+  google.protobuf.Struct options = 4;
 }
 
 message Node {

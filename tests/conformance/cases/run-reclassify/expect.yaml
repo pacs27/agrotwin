@@ -1,0 +1,9 @@
+# Rows [min, max): 0.3 is in the second row; a value in no row and nodata are nodata.
+run: true
+inputs:
+  ndvi: { width: 3, height: 2, data: [0.1, 0.3, 0.59, 0.6, null, -2] }
+tiles: [1, 2, 256]
+tolerance: 1.0e-12
+outputs:
+  classes:
+    data: [1, 2, 2, 3, null, null]

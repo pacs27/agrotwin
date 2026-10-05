@@ -1,25 +1,89 @@
 // The node canvas: an SVG of the graph's nodes and edges. Drag a node to move it, drag from an
 // output (right) to an input (left) to connect, drag a connected input away to detach it, drag the
-// background to pan, wheel to zoom. A node shows only its name and a bar of its sector's colour;
-// the cursor over it shows what it does in plain words.
+// background to pan, wheel to zoom. A node is a card: its name and a bar of its sector's colour,
+// and under them what it gave the last time it was computed (a thumbnail, a shape, its range) or
+// how to get it; the cursor over it shows what it does in plain words.
 
-import type { OpDoc, Report, Spec } from "./api";
-import { portColor } from "./colors";
+import type { Geometry, OpDoc, Spec } from "./api";
+import { portColor, SHAPE_COLOR } from "./colors";
 import { nodeTip, sectorColor } from "./explain";
-import { givesShape, isShape, takesShape } from "./shapes";
+import { boundsOf, givesShape, isShape, takesShape } from "./shapes";
 import { esc } from "./html";
 import { connect, disconnect, layers, showReplacement, type Graph, type IrNode, type Replacement } from "./graph";
 import { Tip } from "./tip";
 
-const W = 168;
-const H = 40;
+const W = 184;
+/** The header (name) and the body (what it gave) of a node. */
+const H = 38;
+const BODY = 92;
 const PORT_GAP = 16;
-const GAP_X = 210;
-const GAP_Y = 34;
+export const GAP_X = 250;
+const GAP_Y = 44;
 
-/** A node's height: room for its input ports. */
+/** A node's height: its header and body, or more for many input ports. */
 function heightOf(ports: number): number {
-  return Math.max(H, ports * PORT_GAP + 8);
+  return Math.max(H + BODY, ports * PORT_GAP + 8);
+}
+
+/** What a node's body shows. */
+export type Step =
+  | { kind: "image"; href: string; range: string; stale: boolean }
+  | { kind: "computing" }
+  | { kind: "shape"; geometry: Geometry }
+  | { kind: "value"; text: string }
+  | { kind: "none" }
+  | { kind: "error"; text: string }
+  /** A shape still to be drawn: a dashed outline and what to do. */
+  | { kind: "draw"; text: string };
+
+/** A polygon's outline as an SVG path, fitted into a `w` by `h` box at (`x`, `y`). */
+export function shapePath(g: Geometry, x: number, y: number, w: number, h: number): string {
+  const [west, south, east, north] = boundsOf(g);
+  // Degrees of longitude are shorter away from the equator.
+  const k = Math.cos((((south + north) / 2) * Math.PI) / 180);
+  const gw = Math.max((east - west) * k, 1e-12);
+  const gh = Math.max(north - south, 1e-12);
+  const s = Math.min(w / gw, h / gh);
+  const ox = x + (w - gw * s) / 2;
+  const oy = y + (h - gh * s) / 2;
+  const polys = g.type === "Polygon" ? [g.coordinates as number[][][]] : (g.coordinates as number[][][][]);
+  return polys
+    .flatMap((p) => p)
+    .map((ring) => `M${ring.map(([lon, lat]) => `${(ox + (lon - west) * k * s).toFixed(1)},${(oy + (north - lat) * s).toFixed(1)}`).join("L")}Z`)
+    .join("");
+}
+
+/** The body of a node: under its header, what it gave or how to get it. */
+function body(step: Step | undefined, selected: boolean): string {
+  const top = H;
+  const mid = top + BODY / 2;
+  const cx = W / 2;
+  const line = `<line class="sep" x1="0" x2="${W}" y1="${top}" y2="${top}" />`;
+  if (!step) return "";
+  switch (step.kind) {
+    case "image":
+      return `${line}<g class="thumb${step.stale ? " stale" : ""}">
+        <rect class="thumb-bg" x="8" y="${top + 6}" width="${W - 16}" height="62" rx="6" />
+        <image href="${step.href}" x="10" y="${top + 8}" width="${W - 20}" height="58" preserveAspectRatio="xMidYMid meet" />
+        <text class="range" x="${cx}" y="${top + 84}" text-anchor="middle">${esc(step.stale ? "out of date · Run again" : step.range)}</text></g>`;
+    case "computing":
+      return `${line}<g class="computing"><rect class="bar-bg" x="24" y="${mid - 3}" width="${W - 48}" height="6" rx="3" />
+        <rect class="bar" x="24" y="${mid - 3}" width="40" height="6" rx="3">
+          <animate attributeName="x" values="24;${W - 64};24" dur="1.4s" repeatCount="indefinite" /></rect>
+        <text class="body-text" x="${cx}" y="${mid + 22}" text-anchor="middle">Computing…</text></g>`;
+    case "shape":
+      return `${line}<path class="shape-thumb" d="${shapePath(step.geometry, 16, top + 8, W - 32, BODY - 16)}" fill="${SHAPE_COLOR}" />`;
+    case "value":
+      return `${line}<text class="value" x="${cx}" y="${mid + 8}" text-anchor="middle">${esc(step.text)}</text>`;
+    case "error":
+      return `${line}<text class="body-text bad" x="${cx}" y="${mid + 4}" text-anchor="middle">${esc(step.text)}</text>`;
+    case "draw":
+      return `${line}<rect class="draw-slot" x="16" y="${top + 8}" width="${W - 32}" height="${BODY - 16}" rx="6" />
+        <text class="body-text strong" x="${cx}" y="${mid + 4}" text-anchor="middle">${esc(step.text)}</text>`;
+    case "none":
+      return `${line}<g class="run-link"><rect class="run-hit" x="30" y="${mid - 16}" width="${W - 60}" height="32" rx="16" />
+        <text class="body-text${selected ? " strong" : ""}" x="${cx}" y="${mid + 4.5}" text-anchor="middle">▶  Compute to see</text></g>`;
+  }
 }
 
 /** Where input port `i` of `count` is, down the left side; one port is level with the output. */
@@ -34,19 +98,21 @@ export interface View {
   selected?: string;
   edge?: string;
   failed?: string;
-  /** What the last run or tick computed and read from the cache, by node. */
-  report?: Report;
   /** The layers the scenario on show replaces. */
   replaced?: Record<string, Replacement>;
+  /** What each node's body shows. */
+  steps?: Record<string, Step>;
 }
 
 export interface Hooks {
   change(graph: Graph): void;
   select(id: string | undefined, edge?: string): void;
   refuse(reason: string): void;
+  /** Computes a node (its "Compute to see" was clicked). */
+  run(id: string): void;
 }
 
-type Point = { x: number; y: number };
+export type Point = { x: number; y: number };
 
 /** The input slots a node shows: one per port of its op, and one more for an open-ended op. */
 export function slots(n: IrNode, op: OpDoc | undefined): string[] {
@@ -67,11 +133,21 @@ export function shapeSlot(op: OpDoc | undefined, i: number): boolean {
   return takesShape(op, op.inputs.max === null ? op.inputs.names[0] : op.inputs.names[i]);
 }
 
+/** Whether a link from a shape (`shape`) or a layer fits input slot `i` of `op`. */
+export function fitsSlot(op: OpDoc | undefined, i: number, shape: boolean): boolean {
+  const name = op?.inputs.max === null ? op.inputs.names[0] : op?.inputs.names[i];
+  return (name !== undefined && !!op?.inputs.either?.includes(name)) || shapeSlot(op, i) === shape;
+}
+
 /** A port's dot: round for a layer with values, square for a shape. */
 function dot(x: number, y: number, r: number, fill: string, square: boolean): string {
   return square
     ? `<rect x="${x - r}" y="${y - r}" width="${2 * r}" height="${2 * r}" rx="2" fill="${fill}" />`
     : `<circle cx="${x}" cy="${y}" r="${r}" fill="${fill}" />`;
+}
+
+function clip(text: string, n: number): string {
+  return text.length > n ? `${text.slice(0, n - 1)}…` : text;
 }
 
 /** What a run did at a node (`2 computed · 3 cached`); nothing when it did not reach it. */
@@ -118,13 +194,18 @@ export class Editor {
     return this.toGraph({ x: r.left + r.width / 2 - W / 2, y: r.top + r.height / 3 });
   }
 
+  /** Where a node dropped at `client` (a point on the page) goes: its title under the pointer. */
+  dropAt(client: Point): Point {
+    return this.toGraph({ x: client.x - W / 2, y: client.y - 16 });
+  }
+
   /** Nodes without a place get one from their column and row; `all` lays every node out again. */
   place(graph: Graph, all = false): void {
     const grid = layers(graph);
     for (const n of graph.nodes) {
       if (!all && this.at.has(n.id)) continue;
       const [col, row] = grid.get(n.id) ?? [0, 0];
-      this.at.set(n.id, { x: col * GAP_X, y: row * (H + 2 * PORT_GAP + GAP_Y) });
+      this.at.set(n.id, { x: col * GAP_X, y: row * (H + BODY + GAP_Y) });
     }
     for (const id of [...this.at.keys()]) if (!graph.nodes.some((n) => n.id === id)) this.at.delete(id);
   }
@@ -142,19 +223,15 @@ export class Editor {
       const h = height.get(n.id)!;
       const spec = specs[n.id];
       const swap = view.replaced?.[n.id];
-      const ran = view.report?.[n.id];
       const cls = [
         "node",
         n.id === view.selected && "selected",
-        n.id === view.failed && "failed",
+        n.id === view.failed && view.steps?.[n.id]?.kind !== "draw" && "failed",
         !op && "unknown",
         swap !== undefined && "replaced",
       ]
         .filter(Boolean)
         .join(" ");
-      const badge = ranText(ran)
-        ? `<text class="ran${ran!.computed ? " computed" : ""}" x="4" y="-8">${esc(ranText(ran))}</text>`
-        : "";
       const replaced =
         swap !== undefined
           ? `<text class="swap" x="${W - 4}" y="-8" text-anchor="end">= ${esc(showReplacement(swap))}</text>`
@@ -170,9 +247,11 @@ export class Editor {
         .join("");
       boxes.push(`<g class="${cls}" data-node="${esc(n.id)}" transform="translate(${p.x},${p.y})">
         <rect class="box" width="${W}" height="${h}" rx="10" />
-        <rect class="stripe" x="9" y="${h / 2 - 9}" width="4" height="18" rx="2" fill="${sectorColor(op?.sector)}" />
-        <text class="id" x="22" y="${h / 2 + 4.5}">${esc(n.id)}</text>
-        ${replaced}${badge}
+        <rect class="stripe" x="10" y="8" width="4" height="${H - 14}" rx="2" fill="${sectorColor(op?.sector)}" />
+        <text class="id" x="22" y="19">${esc(clip(n.id, 22))}</text>
+        <text class="op-title" x="22" y="32">${esc(clip(op?.title ?? n.op, 28))}</text>
+        ${body(view.steps?.[n.id], n.id === view.selected)}
+        ${replaced}
         ${ports}
         <g class="port out" data-node="${esc(n.id)}">
           ${dot(W, h / 2, 6, portColor(spec), isShape(spec) || givesShape(op))}
@@ -195,9 +274,8 @@ export class Editor {
       const a = this.at.get(this.drag.from)!;
       link = `<path class="link" d="${this.curve({ x: a.x + W, y: a.y + height.get(this.drag.from)! / 2 }, this.drag.to)}" />`;
     }
-    const empty = graph.nodes.length
-      ? ""
-      : `<text class="hint" x="0" y="0">Pick something from the left to start, or open a .twin.yaml.</text>`;
+    // An empty canvas says how to start in a card of its own (`ui/Workspace.tsx`).
+    const empty = "";
     this.svg.innerHTML = `<g transform="translate(${this.pan.x},${this.pan.y}) scale(${this.zoom})">
       ${edges.join("")}${link}${boxes.join("")}${empty}</g>`;
   }
@@ -251,6 +329,11 @@ export class Editor {
     const port = target.closest(".port") as SVGGElement | null;
     const edge = target.closest(".edge") as SVGGElement | null;
     const box = target.closest(".node") as SVGGElement | null;
+    const runLink = target.closest(".run-link");
+    if (runLink && box) {
+      this.hooks.select(box.dataset.node!);
+      return this.hooks.run(box.dataset.node!);
+    }
     this.svg.setPointerCapture(e.pointerId);
     if (port?.classList.contains("out")) {
       this.drag = { kind: "link", from: port.dataset.node!, to: this.toGraph(at) };
@@ -331,8 +414,8 @@ export class Editor {
     const source = view.graph.nodes.find((m) => m.id === from);
     const shape = isShape(view.specs[from]) || givesShape(view.ops.get(source?.op ?? ""));
     const count = slots(n, op).length;
-    if (dropped !== undefined && (!op || shapeSlot(op, dropped) === shape)) return dropped;
-    const fits = Array.from({ length: count }, (_, i) => i).filter((i) => shapeSlot(op, i) === shape);
+    if (dropped !== undefined && (!op || fitsSlot(op, dropped, shape))) return dropped;
+    const fits = Array.from({ length: count }, (_, i) => i).filter((i) => fitsSlot(op, i, shape));
     return fits.find((i) => !n.inputs?.[i]) ?? fits[0] ?? dropped;
   }
 
@@ -364,7 +447,7 @@ export class Editor {
     const xs = [...this.at.values()].map((p) => p.x);
     const ys = [...this.at.values()].map((p) => p.y);
     const w = Math.max(...xs) - Math.min(...xs) + W + 80;
-    const h = Math.max(...ys) - Math.min(...ys) + H + 2 * PORT_GAP + 80;
+    const h = Math.max(...ys) - Math.min(...ys) + H + BODY + 80;
     this.zoom = Math.min(1.2, Math.max(0.25, Math.min(r.width / w, r.height / h)));
     this.pan = { x: 40 - Math.min(...xs) * this.zoom, y: 40 - Math.min(...ys) * this.zoom };
     this.render(this.view);

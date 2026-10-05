@@ -1,15 +1,29 @@
-// The palette: every op of the engine by sector, group and family, searchable; a click adds it,
-// the cursor over one says what it is for.
+// The palette: every op of the engine by sector, group and family, searchable. Each op is a card
+// that drags onto the canvas (it lands where it is dropped) or is added by a click; the cursor
+// over one says what it is for.
 
 import { Accordion, Box, CloseButton, Group, ScrollArea, Skeleton, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
-import { IconSearch } from "@tabler/icons-react";
-import { useMemo, useState } from "react";
+import { IconFileImport, IconGripVertical, IconPlus, IconSearch } from "@tabler/icons-react";
+import { useMemo, useRef, useState } from "react";
 import { opTip, sectorColor } from "../explain";
+import type { OpDoc } from "../api";
 import { sections, type Family } from "../palette";
-import { add, type State } from "../store";
+import { add, importRaster, type State } from "../store";
+import { OP_DRAG } from "./drag";
 import { Tip } from "../tip";
+import { opIcon } from "./opIcons";
 
 const tip = new Tip();
+
+function OpIcon({ op }: { op: OpDoc }) {
+  const Icon = opIcon(op);
+  const color = sectorColor(op.sector);
+  return (
+    <Box className="op-icon" style={{ color, background: `color-mix(in srgb, ${color} 16%, transparent)` }}>
+      <Icon size={15} stroke={1.8} />
+    </Box>
+  );
+}
 
 function Ops({ family, state }: { family: Family; state: State }) {
   const sectors = state.describe?.sectors ?? [];
@@ -24,19 +38,60 @@ function Ops({ family, state }: { family: Family; state: State }) {
         <UnstyledButton
           key={o.op}
           className="op"
+          draggable
+          onDragStart={(e) => {
+            tip.hide();
+            e.dataTransfer.setData(OP_DRAG, o.op);
+            e.dataTransfer.effectAllowed = "copy";
+            e.dataTransfer.setDragImage(e.currentTarget, 16, 14);
+          }}
           onClick={() => {
             tip.hide();
             void add(o.op);
           }}
           onPointerMove={(e) => tip.show(o.op, () => opTip(o, sectors.find((s) => s.key === o.sector)), e)}
           onPointerLeave={() => tip.hide()}
+          aria-label={`Add ${o.title}`}
         >
-          <Box className="op-dot" style={{ background: sectorColor(o.sector) }} />
-          <Text size="sm" truncate>
+          <IconGripVertical size={13} className="op-grip" />
+          <OpIcon op={o} />
+          <Text size="sm" truncate style={{ flex: 1 }}>
             {o.title}
           </Text>
+          <IconPlus size={14} className="op-add" />
         </UnstyledButton>
       ))}
+    </>
+  );
+}
+
+/** The first card of the raster sector: a GeoTIFF from the computer, as a new layer. */
+function ImportRaster() {
+  const file = useRef<HTMLInputElement>(null);
+  const color = sectorColor("raster");
+  return (
+    <>
+      <UnstyledButton className="op" onClick={() => file.current?.click()} aria-label="Import a raster" title="A GeoTIFF from your computer (a drone flight, a soil map, a DEM) as a new layer.">
+        <Box className="op-grip" w={13} />
+        <Box className="op-icon" style={{ color, background: `color-mix(in srgb, ${color} 16%, transparent)` }}>
+          <IconFileImport size={15} stroke={1.8} />
+        </Box>
+        <Text size="sm" truncate style={{ flex: 1 }}>
+          Import raster (GeoTIFF)
+        </Text>
+        <IconPlus size={14} className="op-add" />
+      </UnstyledButton>
+      <input
+        ref={file}
+        type="file"
+        accept=".tif,.tiff,image/tiff"
+        hidden
+        onChange={(e) => {
+          const chosen = e.currentTarget.files?.[0];
+          e.currentTarget.value = "";
+          if (chosen) void importRaster(chosen);
+        }}
+      />
     </>
   );
 }
@@ -60,6 +115,9 @@ export function Palette({ state }: { state: State }) {
           onChange={(e) => setQuery(e.currentTarget.value)}
           spellCheck={false}
         />
+        <Text size="xs" c="dimmed" mt={6}>
+          Drag a step onto the canvas, or click it to add it.
+        </Text>
       </Box>
       <ScrollArea style={{ flex: 1 }} type="hover" scrollbarSize={8} px="xs" pb="md">
         {!doc && (
@@ -86,6 +144,7 @@ export function Palette({ state }: { state: State }) {
                 </Group>
               </Accordion.Control>
               <Accordion.Panel>
+                {sector.key === "raster" && <ImportRaster />}
                 {groups.map(({ group, families }) => (
                   <Box key={group?.key ?? ""} mb={4}>
                     {group && (

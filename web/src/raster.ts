@@ -48,13 +48,24 @@ export function decode(answer: ViewAnswer): Raster {
  * percentile, so a handful of extreme pixels does not wash out the rest.
  */
 export type Scale =
-  | { kind: "classes"; classes: number[] }
-  | { kind: "ramp"; lo: number; hi: number; min: number; max: number }
+  | { kind: "classes"; classes: number[]; stops?: string[] }
+  | { kind: "ramp"; lo: number; hi: number; min: number; max: number; stops?: string[] }
   | { kind: "empty" };
 
 const MAX_CLASSES = 8;
 
-export function scaleOf(steps: Float32Array[]): Scale {
+/** The scale of a layer's values, drawn with the colour `stops` of a palette (Viridis by default). */
+export function scaleOf(steps: Float32Array[], stops?: string[], span?: [number, number]): Scale {
+  let scale = bare(steps);
+  // A palette with a fixed span (a compass) is a ramp over it, not over the values at hand.
+  if (span && scale.kind !== "empty") {
+    const [min, max] = scale.kind === "ramp" ? [scale.min, scale.max] : [Math.min(...scale.classes), Math.max(...scale.classes)];
+    scale = { kind: "ramp", lo: span[0], hi: span[1], min, max };
+  }
+  return stops && scale.kind !== "empty" ? { ...scale, stops } : scale;
+}
+
+function bare(steps: Float32Array[]): Scale {
   const values: number[] = [];
   for (const s of steps) for (const v of s) if (Number.isFinite(v)) values.push(v);
   if (!values.length) return { kind: "empty" };
@@ -73,28 +84,38 @@ export function scaleOf(steps: Float32Array[]): Scale {
   return hi > lo ? { kind: "ramp", lo, hi, min, max } : { kind: "ramp", lo: min, hi: max > min ? max : min + 1, min, max };
 }
 
-const RGB = RAMP.map((hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)));
+const rgbCache = new Map<string[], number[][]>();
 
-/** The ramp's colour at `t` in [0, 1]. */
-export function rampAt(t: number): [number, number, number] {
-  const x = Math.min(1, Math.max(0, t)) * (RGB.length - 1);
-  const i = Math.min(RGB.length - 2, Math.floor(x));
+function rgbOf(stops: string[]): number[][] {
+  let rgb = rgbCache.get(stops);
+  if (!rgb) {
+    rgb = stops.map((hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)));
+    rgbCache.set(stops, rgb);
+  }
+  return rgb;
+}
+
+/** The colour at `t` in [0, 1] of the ramp through `stops`. */
+export function rampAt(t: number, stops: string[] = RAMP): [number, number, number] {
+  const rgb = rgbOf(stops);
+  const x = Math.min(1, Math.max(0, t)) * (rgb.length - 1);
+  const i = Math.min(rgb.length - 2, Math.floor(x));
   const f = x - i;
-  return [0, 1, 2].map((c) => Math.round(RGB[i][c] + (RGB[i + 1][c] - RGB[i][c]) * f)) as [number, number, number];
+  return [0, 1, 2].map((c) => Math.round(rgb[i][c] + (rgb[i + 1][c] - rgb[i][c]) * f)) as [number, number, number];
 }
 
 /** The colour of class `k` of `n`: spread over the ramp, the first and last at its ends. */
-export function classColour(k: number, n: number): [number, number, number] {
-  return rampAt(n > 1 ? k / (n - 1) : 1);
+export function classColour(k: number, n: number, stops: string[] = RAMP): [number, number, number] {
+  return rampAt(n > 1 ? k / (n - 1) : 1, stops);
 }
 
 export function colourOf(scale: Scale, v: number): [number, number, number] | undefined {
   if (!Number.isFinite(v)) return undefined;
   if (scale.kind === "classes") {
     const k = scale.classes.indexOf(v);
-    return k < 0 ? undefined : classColour(k, scale.classes.length);
+    return k < 0 ? undefined : classColour(k, scale.classes.length, scale.stops);
   }
-  if (scale.kind === "ramp") return rampAt((v - scale.lo) / (scale.hi - scale.lo));
+  if (scale.kind === "ramp") return rampAt((v - scale.lo) / (scale.hi - scale.lo), scale.stops);
   return undefined;
 }
 
@@ -273,12 +294,26 @@ export function legendHtml(layer: string, scale: Scale, units: string): string {
   if (scale.kind === "classes") {
     const n = scale.classes.length;
     const items = scale.classes
-      .map((c, k) => `<span class="class"><i style="background:${hex(classColour(k, n))}"></i>${esc(valueText(c))}</span>`)
+      .map((c, k) => `<span class="class"><i style="background:${hex(classColour(k, n, scale.stops))}"></i>${esc(valueText(c))}</span>`)
       .join("");
     return `${name} ${items}${u ? `<span>${u}</span>` : ""}`;
   }
   const lo = `${scale.min < scale.lo ? "≤ " : ""}${valueText(scale.lo)}`;
   const hi = `${scale.max > scale.hi ? "≥ " : ""}${valueText(scale.hi)}`;
   const title = `values from ${valueText(scale.min)} to ${valueText(scale.max)}; the colours span the middle 96 %`;
-  return `${name} <span>${esc(lo)}</span><i class="ramp" title="${esc(title)}" style="background:linear-gradient(90deg,${RAMP.join(",")})"></i><span>${esc(hi)}${u}</span>`;
+  return `${name} <span>${esc(lo)}</span><i class="ramp" title="${esc(title)}" style="background:linear-gradient(90deg,${(scale.stops ?? RAMP).join(",")})"></i><span>${esc(hi)}${u}</span>`;
+}
+
+/** The range of a layer in a few words, as its colours span it: `0.15 – 0.63 mm`, `0 · 1`, `no data`. */
+export function rangeText(scale: Scale, units: string): string {
+  const u = units ? ` ${units}` : "";
+  if (scale.kind === "empty") return "no data";
+  if (scale.kind === "classes") return `${scale.classes.map(valueText).join(" · ")}${u}`;
+  // The values the colours span, as the legend says them.
+  return scale.min === scale.max ? `${valueText(scale.min)}${u}` : `${valueText(scale.lo)} – ${valueText(scale.hi)}${u}`;
+}
+
+/** The whole raster at step `k` as RGBA, for a thumbnail. */
+export function paintAll(r: Raster, k: number, scale: Scale): Uint8ClampedArray<ArrayBuffer> {
+  return paint(r, k, { x: 0, y: 0, width: r.width, height: r.height, corners: [] }, scale);
 }

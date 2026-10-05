@@ -67,6 +67,19 @@ export function addNode(graph: Graph, op: string, params: Record<string, unknown
 }
 
 /**
+ * A copy of `copied` (from this graph or another): same op and params, no inputs, a fresh id
+ * from its own (`ndvi` → `ndvi_2`).
+ */
+export function pasteNode(graph: Graph, copied: IrNode): [Graph, string] {
+  const base = copied.id.replace(/_\d+$/, "");
+  const taken = new Set(graph.nodes.map((n) => n.id));
+  let id = base;
+  for (let i = 2; taken.has(id); i++) id = `${base}_${i}`;
+  const params = structuredClone(copied.params ?? {});
+  return [replace(graph, [...graph.nodes, { id, op: copied.op, inputs: [], params }]), id];
+}
+
+/**
  * Without the node, without it among the inputs of the others, and without the replacements of it
  * or by it. A trigger that names it stays, for the engine to say so.
  */
@@ -315,4 +328,46 @@ export function layers(graph: Graph): Map<string, [number, number]> {
     out.set(n.id, [col, row]);
   }
   return out;
+}
+
+/** `id` and every node it reads, directly or not, inputs first (the order the engine adds them). */
+/** The flow node a step inside it belongs to (`trees__cover` → `trees`), if `id` is one. */
+export function flowOf(graph: Graph, id: string): string | undefined {
+  const at = id.indexOf("__");
+  return at > 0 && node(graph, id.slice(0, at)) ? id.slice(0, at) : undefined;
+}
+
+export function upstream(graph: Graph, id: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const visit = (at: string) => {
+    if (seen.has(at)) return;
+    seen.add(at);
+    for (const i of node(graph, at)?.inputs ?? []) visit(i);
+    if (node(graph, at)) out.push(at);
+  };
+  visit(id);
+  return out;
+}
+
+/** The nodes no other node reads: what a twin is for, and what Run computes. */
+export function sinks(graph: Graph): string[] {
+  const read = new Set(graph.nodes.flatMap((n) => n.inputs ?? []));
+  return graph.nodes.filter((n) => !read.has(n.id)).map((n) => n.id);
+}
+
+/**
+ * What a node's values depend on: it and every node it reads (op, inputs, params), and the
+ * scenario on show. A result computed under another signature is out of date.
+ */
+export function signature(graph: Graph, id: string, scenario?: string): string {
+  // A step inside a flow node (`<node>__<step>`) changes when the node does.
+  const outer = node(graph, id) ? undefined : flowOf(graph, id);
+  if (outer) return JSON.stringify([signature(graph, outer, scenario), id]);
+  const nodes = upstream(graph, id).map((i) => {
+    const n = node(graph, i)!;
+    return [n.id, n.op, n.inputs ?? [], n.params ?? {}];
+  });
+  const swaps = scenario ? (graph.scenarios?.[scenario] ?? {}) : {};
+  return JSON.stringify([nodes, scenario ?? null, swaps]);
 }

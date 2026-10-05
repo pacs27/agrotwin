@@ -1,0 +1,14 @@
+# A plane rising 1 m per 10 m pixel to the east: slope atan(0.1) = 5.7106°, facing west (270°),
+# ruggedness sqrt(6) (three neighbours 1 m higher, three 1 m lower); the edge pixels are nodata.
+run: true
+inputs:
+  dem: { width: 3, height: 3, data: [100, 101, 102, 100, 101, 102, 100, 101, 102] }
+tiles: [1, 2, 256]
+tolerance: 1.0e-6
+outputs:
+  steep:
+    data: [null, null, null, null, 5.710593, null, null, null, null]
+  facing:
+    data: [null, null, null, null, 270, null, null, null, null]
+  rough:
+    data: [null, null, null, null, 2.449490, null, null, null, null]

@@ -1,0 +1,8 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.951], [-3.001, 37.949]]]}
+  # NDVI is optical: radar has no such product; the fix lists vv, vh, vh_vv and rvi
+  - {id: green, op: sentinel1/rtc@1, inputs: [plot], params: {product: ndvi, start: "2026-09-01", end: "2026-09-30"}}

@@ -14,8 +14,6 @@ const SECTOR_COLORS: Record<string, string> = {
   sources: "#4fa3e0",
   vector: SHAPE_COLOR,
   raster: "#a585e0",
-  time: "#4fc2b5",
-  zones: "#e07a9a",
   plugins: "#8a9bb3",
 };
 
@@ -106,10 +104,10 @@ export function nodeTip({ node: n, op, spec, failed }: NodeTip): string {
 export function opTip(op: OpDoc, sector: Sector | undefined): string {
   return `<div class="tip-head"><i style="background:${sectorColor(op.sector)}"></i><b>${esc(op.title)}</b>
       <span>${esc(sector?.title ?? op.sector)}</span></div>
-    <p>${prose(op.help || op.summary)}</p><small>Click to add it.</small>`;
+    <p>${prose(op.help || op.summary)}</p>${op.qgis ? `<p class="tip-qgis">In QGIS: ${esc(op.qgis)}</p>` : ""}<small>Drag it onto the canvas, or click to add it.</small>`;
 }
 
-/** The ops a palette lists: the newest version of each, in the engine's order. */
+/** The ops a palette lists: the newest version of each, in the engine's order, but none the engine says another replaced. */
 export function newest(ops: OpDoc[]): OpDoc[] {
   const version = (o: OpDoc) => Number(o.op.split("@")[1] ?? 0);
   const best = new Map<string, OpDoc>();
@@ -118,5 +116,5 @@ export function newest(ops: OpDoc[]): OpDoc[] {
     const was = best.get(name);
     if (!was || version(o) > version(was)) best.set(name, o);
   }
-  return ops.filter((o) => best.get(o.op.split("@")[0]) === o);
+  return ops.filter((o) => best.get(o.op.split("@")[0]) === o && !o.replaced_by);
 }

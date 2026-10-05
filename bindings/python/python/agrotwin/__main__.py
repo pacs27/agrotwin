@@ -4,9 +4,15 @@ from __future__ import annotations
 
 import argparse
 import sys
+import threading
+from pathlib import Path
 
 from . import _native
+from .runner import CHECK, Runner, token_from_env
 from .serve import Server
+
+# Where flows installed for every twin live.
+FLOWS = Path.home() / ".agrotwin" / "flows"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -20,7 +26,39 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--cache", help="folder where results are kept between runs")
     serve.add_argument("--outputs", help="folder for written layers (a temporary one by default)")
     serve.add_argument("--web", help="folder of the web editor, served at /")
+    serve.add_argument(
+        "--flows",
+        action="append",
+        default=[],
+        help=f"folder of flows to use as steps (repeatable; {FLOWS} is always read)",
+    )
+    run = commands.add_parser(
+        "run", help="run a twin as a service: answer its endpoints, tick its triggers"
+    )
+    run.add_argument("twin", help="the .twin.yaml file to run")
+    run.add_argument("--host", default="127.0.0.1", help="address to listen on (127.0.0.1)")
+    run.add_argument("--port", type=int, default=8766, help="port (8766; 0 takes a free one)")
+    run.add_argument(
+        "--token",
+        help="a token every request must carry (default: $AGROTWIN_TOKEN); "
+        "needed to listen on an address other computers reach",
+    )
+    run.add_argument("--cache", help="folder where results are kept (~/.cache/agrotwin)")
+    run.add_argument("--state", help="file where the triggers' state is kept between restarts")
+    run.add_argument(
+        "--check",
+        default=CHECK,
+        help=f"how often triggers are checked besides their schedules ({CHECK})",
+    )
+    run.add_argument(
+        "--flows",
+        action="append",
+        default=[],
+        help=f"folder of flows to use as steps (repeatable; {FLOWS} is always read)",
+    )
     args = parser.parse_args(argv)
+    if args.command == "run":
+        return _run(args)
 
     server = Server(
         host=args.host,
@@ -29,7 +67,10 @@ def main(argv: list[str] | None = None) -> int:
         cache=args.cache,
         outputs=args.outputs,
         web=args.web,
+        flows=[FLOWS, *args.flows],
     )
+    for path, why in server.flow_errors:
+        print(f"skipped flow {path}: {why}", file=sys.stderr)
     print(f"agrotwin {_native.version()} serving at {server.url} (Ctrl-C stops)", flush=True)
     try:
         server.serve_forever()
@@ -37,6 +78,46 @@ def main(argv: list[str] | None = None) -> int:
         pass
     finally:
         server.server_close()
+    return 0
+
+
+def _run(args) -> int:
+    try:
+        runner = Runner(
+            args.twin,
+            host=args.host,
+            port=args.port,
+            token=args.token or token_from_env(),
+            cache=args.cache,
+            state=args.state,
+            check=args.check,
+            flows=[FLOWS, *args.flows],
+        )
+        graph = runner.graph()
+    except (ValueError, OSError, _native.AgrotwinError) as e:
+        fix = "; ".join(getattr(e, "fix", None) or [])
+        print(
+            f"agrotwin run: {getattr(e, 'detail', e)}" + (f" ({fix})" if fix else ""),
+            file=sys.stderr,
+        )
+        return 2
+    for path, why in runner.flow_errors:
+        print(f"skipped flow {path}: {why}", file=sys.stderr)
+    endpoints, triggers = graph.get("endpoints", []), graph.get("triggers", [])
+    print(
+        f"agrotwin {_native.version()} running {runner.twin.name} at {runner.url}: "
+        f"{len(endpoints)} endpoints, {len(triggers)} triggers (Ctrl-C stops)",
+        flush=True,
+    )
+    for e in endpoints:
+        print(f"  {runner.url}/{e['path']}  ({e['layer']}, {e['format']})", flush=True)
+    threading.Thread(target=runner.tick_forever, daemon=True).start()
+    try:
+        runner.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        runner.server_close()
     return 0
 
 

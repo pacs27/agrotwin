@@ -1,0 +1,10 @@
+add: true
+specs:
+  canopy: {kind: source, variable: canopy_height, units: m, crs: "EPSG:32630", resolution: 2.5m}
+  chm: {kind: source, variable: canopy_height, units: m, crs: "EPSG:32630", resolution: 2.5m}
+  roofs: {kind: source, variable: building_height, units: m, crs: "EPSG:32630", resolution: 2.5m}
+  surface: {kind: source, variable: elevation, units: m, crs: "EPSG:32630", resolution: 2.5m}
+normalized:
+  chm: {product: vegetation_height}
+  roofs: {product: building_height}
+  surface: {product: surface}
