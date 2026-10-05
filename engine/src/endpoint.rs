@@ -19,6 +19,7 @@
 //! | `cog` | a grid as a Cloud Optimized GeoTIFF | |
 //! | `geojson` | a grid as one point per cell, a per-zone layer as one feature per zone, a points layer as one feature per point | `property` (default: the layer id) |
 //! | `json` | the value at a point, of each zone, or a grid's statistics | |
+//! | `map` | a page with the layer on a map: a grid with its value under the pointer, or points; one with a `shape` lets the page draw another plot ([`crate::map_page`]) | `palette`, `min`, `max` |
 //!
 //! `tif`, `tiff` and `geotiff` are read as `cog`.
 //!
@@ -45,6 +46,9 @@
 //! - `zone`: a zone number, for a per-zone layer: that zone alone.
 //! - `bbox`: `west,south,east,north` in WGS 84, for an endpoint with a `shape`: the layer over
 //!   that rectangle.
+//! - `as`: another format of the same layer (`png`, `cog`, `geojson`, `json`), with the
+//!   endpoint's options that format takes: what a `map` page asks. A PNG's corners come with it
+//!   ([`Answer::corners`]).
 //!
 //! Every answer says the time of the step it holds (`time` in JSON, [`Answer::time`]).
 
@@ -63,7 +67,7 @@ use crate::plugin::Registry;
 use crate::sink;
 use crate::time::{format_time, When, WHEN_HELP};
 
-const FORMATS: [&str; 4] = ["png", "cog", "geojson", "json"];
+const FORMATS: [&str; 5] = ["png", "cog", "geojson", "json", "map"];
 
 /// The options each format takes, and how each is written (for errors and `describe`).
 const OPTIONS: &[(&str, &[(&str, &str)])] = &[
@@ -78,10 +82,18 @@ const OPTIONS: &[(&str, &[(&str, &str)])] = &[
     ("cog", &[]),
     ("geojson", &[("property", "text")]),
     ("json", &[]),
+    (
+        "map",
+        &[
+            ("palette", "one of the palettes"),
+            ("min", "a number"),
+            ("max", "a number"),
+        ],
+    ),
 ];
 
 /// Colour ramps for `png`, from low to high values (the web editor's, `web/src/colors.ts`).
-const PALETTES: &[(&str, &[u32])] = &[
+pub(crate) const PALETTES: &[(&str, &[u32])] = &[
     (
         "viridis",
         &[0x440154, 0x3b528b, 0x21918c, 0x5ec962, 0xfde725],
@@ -104,13 +116,17 @@ const PALETTES: &[(&str, &[u32])] = &[
 ];
 
 /// What a request may say, and how each is written (for errors and `describe`).
-const QUERY: [(&str, &str); 4] = [
+const QUERY: [(&str, &str); 5] = [
     ("at", WHEN_HELP),
     ("point", "`lon,lat` in WGS 84 degrees, for `json` on a grid"),
     ("zone", "a zone number, for a per-zone layer"),
     (
         "bbox",
         "`west,south,east,north` in WGS 84 degrees, for an endpoint with a `shape`",
+    ),
+    (
+        "as",
+        "another format of the same layer (`png`, `cog`, `geojson`, `json`), with the endpoint's options; what a `map` page asks",
     ),
 ];
 
@@ -274,10 +290,7 @@ fn endpoint(
         ));
     }
     let written = text("format")?;
-    let format = match written.to_ascii_lowercase().as_str() {
-        "tif" | "tiff" | "geotiff" => "cog".to_string(),
-        f => f.to_string(),
-    };
+    let format = format_word(&written);
     if !FORMATS.contains(&format.as_str()) {
         return Err(error(
             Code::InvalidParam,
@@ -287,8 +300,6 @@ fn endpoint(
         ));
     }
     let spec = &specs[&layer];
-    let zones = spec.kind == Kind::Reduce;
-    let grid = spec.points.is_none() && spec.crs.is_some() && spec.bbox.is_some();
     if spec.kind == Kind::Shape {
         return Err(error(
             Code::InvalidParam,
@@ -297,24 +308,11 @@ fn endpoint(
             "answer a layer with values, e.g. one the shape is connected to",
         ));
     }
-    let fits = match format.as_str() {
-        "png" | "cog" => grid && !zones,
-        "geojson" => grid || zones || spec.points.is_some(),
-        _ => true,
-    };
-    if !fits {
-        let fix = if zones {
-            "answer it as `json` or `geojson`, or the grid the zones were taken from"
-        } else {
-            "answer it as `json`, or give its inputs a `crs`, `bbox` and `resolution`"
-        };
+    if let Err((detail, fix)) = fits(&format, &layer, spec) {
         return Err(error(
             Code::InvalidParam,
             &format!("{at}/format"),
-            format!(
-                "`{layer}` is {}, and `{format}` holds a grid",
-                if zones { "per zone" } else { "not on a grid" }
-            ),
+            detail,
             fix,
         ));
     }
@@ -330,6 +328,51 @@ fn endpoint(
         options,
         shape,
     })
+}
+
+/// A format in its one spelling: lower case, `tif`, `tiff` and `geotiff` read as `cog`.
+fn format_word(text: &str) -> String {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "tif" | "tiff" | "geotiff" => "cog".to_string(),
+        f => f.to_string(),
+    }
+}
+
+/// Whether `format` can hold the layer `layer` of `spec`; `Err` is `(detail, fix)`.
+fn fits(format: &str, layer: &str, spec: &Spec) -> Result<(), (String, String)> {
+    let zones = spec.kind == Kind::Reduce;
+    let grid = spec.points.is_none() && spec.crs.is_some() && spec.bbox.is_some();
+    let ok = match format {
+        "png" | "cog" => grid && !zones,
+        "geojson" => grid || zones || spec.points.is_some(),
+        // Zones are written with no geometry (their place is the grid they were taken from).
+        "map" => (grid && !zones) || spec.points.is_some(),
+        _ => true,
+    };
+    if ok {
+        return Ok(());
+    }
+    let fix = if zones && format == "map" {
+        "answer the grid the zones were taken from as a `map`, and the zones as `json`"
+    } else if zones {
+        "answer it as `json` or `geojson`, or the grid the zones were taken from"
+    } else {
+        "answer it as `json`, or give its inputs a `crs`, `bbox` and `resolution`"
+    };
+    let holds = if format == "map" { "a place" } else { "a grid" };
+    Err((
+        format!(
+            "`{layer}` is {}, and `{format}` holds {holds}",
+            if zones {
+                "per zone"
+            } else if grid {
+                "on a grid"
+            } else {
+                "not on a grid"
+            }
+        ),
+        fix.to_string(),
+    ))
 }
 
 /// The `shape` of an endpoint: a `core/shape@1` node its layer is computed from.
@@ -474,6 +517,9 @@ pub struct Answer {
     pub content_type: &'static str,
     pub body: Vec<u8>,
     pub time: Option<i64>,
+    /// For a `png`: where its corners are, `[lon, lat]` in WGS 84 from the top left, clockwise
+    /// (what a map pins the image at).
+    pub corners: Option<[[f64; 2]; 4]>,
 }
 
 fn bad(detail: String, fix: impl Into<String>) -> exec::Error {
@@ -485,12 +531,13 @@ fn bad(detail: String, fix: impl Into<String>) -> exec::Error {
 }
 
 /// What a request said, read: `at`, `point`, `zone` and `bbox` (see the module docs).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct Query {
     at: Option<When>,
     point: Option<[f64; 2]>,
     zone: Option<f64>,
     bbox: Option<[f64; 4]>,
+    format: Option<&'static str>,
 }
 
 fn query(given: &BTreeMap<String, String>) -> Result<Query, exec::Error> {
@@ -545,6 +592,16 @@ fn query(given: &BTreeMap<String, String>) -> Result<Query, exec::Error> {
                 }
                 q.bbox = Some([w, s, e, n]);
             }
+            "as" => {
+                let f = format_word(v);
+                let Some(f) = FORMATS.iter().copied().find(|x| *x == f && *x != "map") else {
+                    return Err(bad(
+                        format!("`as` is `{v}`"),
+                        "write `as` as one of png, cog, geojson, json",
+                    ));
+                };
+                q.format = Some(f);
+            }
             "zone" => {
                 let z = v.trim().parse::<f64>().ok().filter(|z| z.is_finite());
                 q.zone = Some(z.ok_or_else(|| {
@@ -593,10 +650,10 @@ pub fn answer(
             },
         });
     };
-    let q = self::query(query)?;
+    let mut q = self::query(query)?;
     let clock = options.now.unwrap_or_else(crate::time::now);
     let at = q.at.map_or(clock, |w| w.at(clock));
-    let given = match (q.bbox, body) {
+    let given = match (q.bbox, body.filter(|b| !b.is_null())) {
         (Some(_), Some(_)) => {
             return Err(bad(
                 "the request gives a `bbox` and a shape in its body".into(),
@@ -609,6 +666,7 @@ pub fn answer(
         })),
         (None, body) => body.cloned(),
     };
+    let drawn = given.clone();
     let asked;
     let graph = match (given, &e.shape) {
         (None, _) => graph,
@@ -627,6 +685,42 @@ pub fn answer(
         .with_plugins(options.plugins.clone())
         .add_graph(&graph::normalize_graph(graph)?)?;
     let spec = &specs[&e.layer];
+    let other;
+    let e = match q.format.take() {
+        None => e,
+        Some(f) => {
+            fits(f, &e.layer, spec).map_err(|(detail, fix)| bad(detail, fix))?;
+            let allowed = OPTIONS
+                .iter()
+                .find(|(x, _)| *x == f)
+                .map_or(&[][..], |(_, o)| *o);
+            let options = e
+                .options
+                .iter()
+                .filter(|(k, _)| allowed.iter().any(|(n, _)| n == k))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            other = Endpoint {
+                format: f.to_string(),
+                options,
+                ..e.clone()
+            };
+            &other
+        }
+    };
+    if e.format == "map" {
+        let shape = e
+            .shape
+            .as_ref()
+            .map(|id| drawn.clone().or_else(|| specs[id].shape.clone()));
+        let page = crate::map_page::page(e, spec, shape.flatten(), query.get("at"));
+        return Ok(Answer {
+            content_type: "text/html; charset=utf-8",
+            body: page.into_bytes(),
+            time: None,
+            corners: None,
+        });
+    }
     let zones = spec.kind == Kind::Reduce;
     if q.point.is_some() && (e.format != "json" || zones || spec.points.is_some()) {
         return Err(bad(
@@ -772,16 +866,28 @@ pub fn answer(
                 .and_then(Value::as_str)
                 .unwrap_or("viridis");
             let body = png(raster, palette, number("min"), number("max"));
+            let (w, h) = (raster.width as f64 * g.res, raster.height as f64 * g.res);
+            let mut corners = [
+                [g.xmin, g.ymax],
+                [g.xmin + w, g.ymax],
+                [g.xmin + w, g.ymax - h],
+                [g.xmin, g.ymax - h],
+            ];
+            if epsg(&crs).as_deref() != Some("EPSG:4326") {
+                to_wgs84(&crs, &mut corners)?;
+            }
             Ok(Answer {
                 content_type: "image/png",
                 body,
                 time,
+                corners: Some(corners),
             })
         }
         "cog" => Ok(Answer {
             content_type: "image/tiff; application=geotiff; profile=cloud-optimized",
             body: cog(raster, &georef)?,
             time,
+            corners: None,
         }),
         "geojson" => {
             let collection = sink::geojson_cells(raster, &georef, property)?;
@@ -869,6 +975,7 @@ fn json_answer(value: &Value, content_type: &'static str, time: Option<i64>) -> 
         content_type,
         body: value.to_string().into_bytes(),
         time,
+        corners: None,
     }
 }
 
@@ -963,12 +1070,22 @@ fn cog(raster: &Raster, georef: &Georef) -> Result<Vec<u8>, exec::Error> {
 }
 
 #[cfg(feature = "gdal")]
-fn from_wgs84(crs: &str, points: &mut [[f64; 2]]) -> Result<(), exec::Error> {
+pub(crate) fn from_wgs84(crs: &str, points: &mut [[f64; 2]]) -> Result<(), exec::Error> {
     agrotwin_gdal::transform("EPSG:4326", crs, points).map_err(|e| bad(e.detail, e.fix))
 }
 
+#[cfg(feature = "gdal")]
+fn to_wgs84(crs: &str, points: &mut [[f64; 2]]) -> Result<(), exec::Error> {
+    agrotwin_gdal::transform(crs, "EPSG:4326", points).map_err(|e| bad(e.detail, e.fix))
+}
+
 #[cfg(not(feature = "gdal"))]
-fn from_wgs84(crs: &str, _: &mut [[f64; 2]]) -> Result<(), exec::Error> {
+fn to_wgs84(crs: &str, points: &mut [[f64; 2]]) -> Result<(), exec::Error> {
+    from_wgs84(crs, points)
+}
+
+#[cfg(not(feature = "gdal"))]
+pub(crate) fn from_wgs84(crs: &str, _: &mut [[f64; 2]]) -> Result<(), exec::Error> {
     Err(bad(
         format!("finding a point on `{crs}` needs PROJ"),
         "build with `--features gdal`, or give the layer in EPSG:4326",

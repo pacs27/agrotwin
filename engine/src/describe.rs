@@ -1675,6 +1675,8 @@ pub fn describe(catalog: &Catalog, plugins: &Arc<Registry>) -> Value {
         "units": {"atoms": atoms, "prefixes": prefixes},
         "triggers": trigger::describe(),
         "endpoints": crate::endpoint::describe(),
+        "debug": crate::debug::describe(),
+        "inject": crate::inject::describe(),
         "live": crate::live::describe(),
     })
 }

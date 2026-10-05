@@ -7,6 +7,8 @@ ticks its `triggers:` on their schedules by itself, remembering between restarts
                                   (`agrotwin_engine::endpoint`); the time of the step answered
                                   is in the `X-Agrotwin-Time` header
     GET  /<path>?bbox=w,s,e,n     an endpoint with a `shape`, over that rectangle instead
+    GET  /<path>?as=png           the same layer in another format (what a `map` page asks); a
+                                  PNG's corners are in the `X-Agrotwin-Corners` header
     POST /<path>                  a message for an `http/webhook@1` node of the twin, read by
                                   the engine (`agrotwin_engine::live`) and kept with its readings;
                                   or, to an endpoint with a `shape`, a GeoJSON shape to answer
@@ -125,6 +127,7 @@ class Runner(ThreadingHTTPServer):
         self._poke = threading.Lock()
         self._poked = False
         self.subscribers: dict[str, Subscriber] = {}
+        self._said: dict[str, str] = {}
         super().__init__((host, port), _Handler)
 
     @property
@@ -161,7 +164,7 @@ class Runner(ThreadingHTTPServer):
     # --- what a request asks ----------------------------------------------------------------
 
     def answer(self, path: str, query: dict[str, str], shape=None):
-        """`(content_type, body, time, report)` for a request to `/<path>`; `shape` the GeoJSON
+        """`(content_type, body, time, report, corners)` for a request to `/<path>`; `shape` the GeoJSON
         a `POST` brought, for an endpoint with a `shape`."""
         graph = self.graph()
         now = self.clock.now()
@@ -193,6 +196,27 @@ class Runner(ThreadingHTTPServer):
                 return s["id"]
         return None
 
+    def debug(self, now: str | None = None) -> list[dict]:
+        """What each of the twin's `debug:` entries shows at `now` (default: the clock's)."""
+        graph = self.graph()
+        if not graph.get("debug"):
+            return []
+        now = now or self.clock.now()
+        return _native.debug_report(
+            graph,
+            kept_inputs(graph, self.data, now=now),
+            self.plugins,
+            now=now,
+            cache=self.cache,
+        )
+
+    def inject(self, index: int) -> tuple[str, list[dict]]:
+        """Sends the twin's inject `index`, as if its message had just arrived; ticks soon after.
+        Returns the node and the readings kept."""
+        node, readings = _native.inject(self.graph(), index, str(self.data), now=self.clock.now())
+        self.poke()
+        return node, readings
+
     def index(self) -> dict:
         graph = self.graph()
         now = self.clock.now()
@@ -208,12 +232,15 @@ class Runner(ThreadingHTTPServer):
         inputs = [
             {**s, "url": f"/{s['path']}"} if "path" in s else s for s in _native.live_sources(graph)
         ]
+        injects = [{**i, "url": f"/api/inject/{k}"} for k, i in enumerate(graph.get("inject", []))]
         return {
             "twin": self.twin.name,
             "now": now,
             "endpoints": endpoints,
             "triggers": triggers,
             "inputs": inputs,
+            "inject": injects,
+            "debug": graph.get("debug", []),
         }
 
     # --- what runs by itself ----------------------------------------------------------------
@@ -301,6 +328,34 @@ class Runner(ThreadingHTTPServer):
         except Exception as e:  # noqa: BLE001 - reported, the runner goes on
             fix = "; ".join(getattr(e, "fix", None) or [])
             print(f"{now} tick failed: {getattr(e, 'detail', e)} {fix}", file=sys.stderr)
+        self._say_debug(now)
+
+    def _say_debug(self, now: str) -> None:
+        """Prints the debug lines that changed since the last tick, and keeps them in
+        `data/debug.jsonl`, like Node-RED's debug sidebar: a line that says the same is not
+        said again."""
+        try:
+            lines = self.debug(now)
+        except Exception as e:  # noqa: BLE001 - a twin being edited
+            print(f"{now} debug failed: {getattr(e, 'detail', e)}", file=sys.stderr)
+            return
+        changed = []
+        for line in lines:
+            key = json.dumps({k: line.get(k) for k in ("node", "as", "point")}, sort_keys=True)
+            text = line.get("text") or line.get("error", {}).get("detail", "")
+            if self._said.get(key) != text:
+                self._said[key] = text
+                changed.append(line)
+        if not changed:
+            return
+        self.data.mkdir(parents=True, exist_ok=True)
+        with open(self.data / "debug.jsonl", "a") as f:
+            for line in changed:
+                f.write(json.dumps({"at": now, **line}, allow_nan=False) + "\n")
+                if "error" in line:
+                    print(f"{now} debug {line['node']}: {line['error']['detail']}", file=sys.stderr)
+                else:
+                    print(f"{now} debug {line['node']}: {line['text']}", flush=True)
 
     def poke(self) -> None:
         """Ticks soon, on a thread of its own: once for however many messages arrive while a
@@ -419,6 +474,8 @@ class _Handler(BaseHTTPRequestHandler):
                 _error("BadInput", None, f"a message of {size} bytes", ["send smaller messages"]),
             )
         payload = self.rfile.read(size)
+        if path.startswith("/api/inject/"):
+            return self._inject(path.removeprefix("/api/inject/"))
         try:
             node = self.server.webhook(path)
             if node is None and self._endpoint(path):
@@ -449,6 +506,24 @@ class _Handler(BaseHTTPRequestHandler):
             )
         self._json(HTTPStatus.OK, {"node": node, "readings": readings})
 
+    def _inject(self, which: str) -> None:
+        if not which.isdigit():
+            return self._json(
+                HTTPStatus.NOT_FOUND,
+                _error("UnknownOutput", None, f"no inject `{which}`", ["post to /api/inject/<n>"]),
+            )
+        try:
+            node, readings = self.server.inject(int(which))
+        except _native.AgrotwinError as e:
+            fix = e.fix if isinstance(e.fix, list) else [e.fix]
+            status = (
+                HTTPStatus.NOT_FOUND
+                if e.code == "UnknownOutput"
+                else HTTPStatus.UNPROCESSABLE_ENTITY
+            )
+            return self._json(status, _error(e.code, e.where, e.detail, fix))
+        self._json(HTTPStatus.OK, {"node": node, "readings": readings})
+
     def _endpoint(self, path: str) -> bool:
         wanted = path.strip("/").lower()
         return any(e.get("path") == wanted for e in self.server.graph().get("endpoints", []))
@@ -465,6 +540,14 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json(
                     HTTPStatus.INTERNAL_SERVER_ERROR,
                     _error("Failed", None, f"{type(e).__name__}: {e}", ["see the runner's output"]),
+                )
+        if path == "/api/debug":
+            try:
+                return self._json(HTTPStatus.OK, self.server.debug())
+            except _native.AgrotwinError as e:
+                fix = e.fix if isinstance(e.fix, list) else [e.fix]
+                return self._json(
+                    HTTPStatus.UNPROCESSABLE_ENTITY, _error(e.code, e.where, e.detail, fix)
                 )
         self._answer(path, query, None)
 
@@ -485,7 +568,7 @@ class _Handler(BaseHTTPRequestHandler):
                             ["post a GeoJSON geometry, Feature or FeatureCollection"],
                         ),
                     )
-            kind, body, time, _ = self.server.answer(path, query, shape)
+            kind, body, time, _, corners = self.server.answer(path, query, shape)
         except _native.AgrotwinError as e:
             fix = e.fix if isinstance(e.fix, list) else [e.fix]
             status = (
@@ -500,6 +583,8 @@ class _Handler(BaseHTTPRequestHandler):
                 _error("Failed", None, f"{type(e).__name__}: {e}", ["see the runner's output"]),
             )
         headers = {"X-Agrotwin-Time": time} if time else {}
+        if corners:
+            headers["X-Agrotwin-Corners"] = json.dumps(corners)
         self._send(HTTPStatus.OK, body, kind, headers)
 
     def _json(self, status: HTTPStatus, value, headers: dict | None = None) -> None:

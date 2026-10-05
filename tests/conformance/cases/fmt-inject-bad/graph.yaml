@@ -1,0 +1,6 @@
+# A test message the node would refuse (it has no `/moisture`) is refused where it is written.
+ir: agrotwin/1
+nodes:
+  - {id: probe, op: http/webhook@1, params: {units: '%', value: /moisture}}
+inject:
+  - {node: probe, message: {temperature: 30}}

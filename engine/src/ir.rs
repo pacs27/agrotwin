@@ -37,6 +37,14 @@ pub struct Graph {
     /// [`crate::endpoint::endpoints`] checks them against the graph.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub endpoints: Vec<Value>,
+    /// The layers a running twin shows as it computes them (`{node, as, point}`), as written;
+    /// [`crate::debug::watches`] checks them against the graph.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub debug: Vec<Value>,
+    /// Test messages for the live inputs (`{node, message, topic}`), as written;
+    /// [`crate::inject::injects`] checks them against the graph.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inject: Vec<Value>,
     /// Named scenarios, each the layers it replaces (`{<id>: <number> | {layer: <id>}}`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub scenarios: BTreeMap<String, Map<String, Value>>,
@@ -218,6 +226,23 @@ fn check_schema(value: &Value) -> Result<(), GraphError> {
             .enumerate()
             .try_for_each(|(i, e)| check_endpoint(i, e))?;
     }
+    for (name, check) in [
+        (
+            "debug",
+            check_debug as fn(usize, &Value) -> Result<(), GraphError>,
+        ),
+        ("inject", check_inject),
+    ] {
+        if let Some(items) = root.get(name) {
+            let Some(items) = items.as_array() else {
+                return Err(schema_error(&format!("/{name}"), "must be an array"));
+            };
+            items
+                .iter()
+                .enumerate()
+                .try_for_each(|(i, e)| check(i, e))?;
+        }
+    }
     if let Some(scenarios) = root.get("scenarios") {
         let Some(scenarios) = scenarios.as_object() else {
             return Err(schema_error("/scenarios", "must be an object"));
@@ -229,7 +254,7 @@ fn check_schema(value: &Value) -> Result<(), GraphError> {
     Ok(())
 }
 
-const TOP_LEVEL: [&str; 10] = [
+const TOP_LEVEL: [&str; 12] = [
     "ir",
     "catalog",
     "area",
@@ -239,6 +264,8 @@ const TOP_LEVEL: [&str; 10] = [
     "nodes",
     "triggers",
     "endpoints",
+    "debug",
+    "inject",
     "scenarios",
 ];
 
@@ -356,6 +383,63 @@ fn check_endpoint(i: usize, value: &Value) -> Result<(), GraphError> {
             "options" => v.is_object(),
             "layer" | "shape" => v.as_str().is_some_and(is_node_id),
             k if ENDPOINT_KEYS.contains(&k) => v.is_string(),
+            _ => return Err(schema_error(&at, format!("unexpected property {key:?}"))),
+        };
+        if !fits {
+            return Err(schema_error(&format!("{at}/{key}"), "invalid value"));
+        }
+    }
+    Ok(())
+}
+
+/// The fields of a debug entry, in the order [`dump`] writes them.
+const DEBUG_KEYS: [&str; 3] = ["node", "as", "point"];
+
+/// The fields of a debug entry and their types; what they mean is [`crate::debug`]'s to check.
+fn check_debug(i: usize, value: &Value) -> Result<(), GraphError> {
+    let at = format!("/debug/{i}");
+    let Some(entry) = value.as_object() else {
+        return Err(schema_error(&at, "debug entry must be an object"));
+    };
+    if !entry.contains_key("node") {
+        return Err(schema_error(&at, "missing required property \"node\""));
+    }
+    for (key, v) in entry {
+        let fits = match key.as_str() {
+            "node" => v.as_str().is_some_and(is_node_id),
+            "as" => v.is_string(),
+            "point" => v.is_string() || v.is_array(),
+            _ => return Err(schema_error(&at, format!("unexpected property {key:?}"))),
+        };
+        if !fits {
+            return Err(schema_error(&format!("{at}/{key}"), "invalid value"));
+        }
+    }
+    Ok(())
+}
+
+/// The fields of an inject, in the order [`dump`] writes them.
+const INJECT_KEYS: [&str; 3] = ["node", "message", "topic"];
+
+/// The fields of an inject and their types; what they mean is [`crate::inject`]'s to check.
+fn check_inject(i: usize, value: &Value) -> Result<(), GraphError> {
+    let at = format!("/inject/{i}");
+    let Some(entry) = value.as_object() else {
+        return Err(schema_error(&at, "inject must be an object"));
+    };
+    for key in ["node", "message"] {
+        if !entry.contains_key(key) {
+            return Err(schema_error(
+                &at,
+                format!("missing required property {key:?}"),
+            ));
+        }
+    }
+    for (key, v) in entry {
+        let fits = match key.as_str() {
+            "node" => v.as_str().is_some_and(is_node_id),
+            "message" => true,
+            "topic" => v.is_string(),
             _ => return Err(schema_error(&at, format!("unexpected property {key:?}"))),
         };
         if !fits {
@@ -616,6 +700,8 @@ pub fn dump(graph: &Graph) -> String {
     for (name, items, keys) in [
         ("triggers", &graph.triggers, &TRIGGER_KEYS[..]),
         ("endpoints", &graph.endpoints, &ENDPOINT_KEYS[..]),
+        ("debug", &graph.debug, &DEBUG_KEYS[..]),
+        ("inject", &graph.inject, &INJECT_KEYS[..]),
     ] {
         if !items.is_empty() {
             out += &format!("\n{name}:\n");

@@ -24,6 +24,16 @@
       "type": "array",
       "items": { "$ref": "#/$defs/Endpoint" }
     },
+    "debug": {
+      "description": "Layers a running twin shows as it computes them, as text and JSON. What they mean is checked by the engine.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/Debug" }
+    },
+    "inject": {
+      "description": "Test messages for the twin's live inputs, sent by hand. What they mean is checked by the engine.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/Inject" }
+    },
     "scenarios": {
       "description": "Named scenarios: the layers each replaces, by node id.",
       "type": "object",
@@ -127,6 +137,31 @@
           "description": "A core/shape@1 node the layer is computed from, which a request may give instead (`?bbox=` or a GeoJSON body).",
           "$ref": "#/$defs/NodeId"
         }
+      }
+    },
+    "Debug": {
+      "description": "A layer shown as text and JSON (checked by the engine).",
+      "type": "object",
+      "required": ["node"],
+      "additionalProperties": false,
+      "properties": {
+        "node": { "$ref": "#/$defs/NodeId" },
+        "as": { "type": "string" },
+        "point": {
+          "description": "`[lon, lat]` in WGS 84, for `as: point` (also read as `\"lon,lat\"`).",
+          "oneOf": [{ "type": "string" }, { "type": "array", "items": { "type": "number" } }]
+        }
+      }
+    },
+    "Inject": {
+      "description": "A test message for a live input, read as the node would read it (checked by the engine).",
+      "type": "object",
+      "required": ["node", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "node": { "$ref": "#/$defs/NodeId" },
+        "message": { "description": "The JSON the node receives." },
+        "topic": { "type": "string" }
       }
     },
     "Replacement": {

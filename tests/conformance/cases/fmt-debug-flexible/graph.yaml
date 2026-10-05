@@ -1,0 +1,13 @@
+# `debug:` names the layers a running twin shows as text; `as` is trimmed and lower-cased
+# (`statistics` is `stats`), a point is read as `"lon,lat"` and written `[lon, lat]`. `inject:`
+# keeps a test message for a live input, read as the node reads its messages.
+ir: agrotwin/1
+nodes:
+  - {id: ndvi, op: core/input@1, params: {units: '1', crs: 'EPSG:4326', resolution: 0.5deg, bbox: [0, 0, 1, 0.5]}}
+  - {id: probe, op: http/webhook@1, params: {units: '%', value: /moisture}}
+debug:
+  - {node: ndvi}
+  - {node: ndvi, as: ' Statistics '}
+  - {as: Point, node: ndvi, point: '0.25, 0.25'}
+inject:
+  - {message: {moisture: 12}, node: probe}

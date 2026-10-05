@@ -268,6 +268,8 @@ pub fn scenario(
         nodes,
         triggers: vec![],
         endpoints: vec![],
+        debug: vec![],
+        inject: vec![],
         scenarios: BTreeMap::new(),
         ..graph.clone()
     });

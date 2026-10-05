@@ -32,6 +32,8 @@ pub fn canonical(graph: &Graph, plugins: Arc<Registry>) -> Result<Graph, Error> 
         flow: None,
         triggers: vec![],
         endpoints: vec![],
+        debug: vec![],
+        inject: vec![],
         scenarios: BTreeMap::new(),
         ..out.clone()
     };
@@ -49,6 +51,14 @@ pub fn canonical(graph: &Graph, plugins: Arc<Registry>) -> Result<Graph, Error> 
             .iter()
             .map(crate::endpoint::Endpoint::to_value)
             .collect();
+    }
+    if !out.debug.is_empty() {
+        let list = crate::debug::watches(&base, &Value::Array(out.debug.clone()), plugins.clone())?;
+        out.debug = list.iter().map(crate::debug::Watch::to_value).collect();
+    }
+    if !out.inject.is_empty() {
+        let list = crate::inject::injects(&base, &Value::Array(out.inject.clone()))?;
+        out.inject = list.iter().map(crate::inject::Inject::to_value).collect();
     }
     for (name, replace) in out.scenarios.iter_mut() {
         let at = format!("/scenarios/{name}");

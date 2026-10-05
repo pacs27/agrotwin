@@ -280,6 +280,25 @@ class Server(ThreadingHTTPServer):
         after = [_native.next_time(t["every"], now) if "every" in t else None for t in canonical]
         return {"now": now, "fired": fired, "report": report, "next": after}
 
+    def debug(self, body) -> dict:
+        """What the graph's `debug:` entries show now, from the data kept next to the twin."""
+        graph = _field(body, "graph")
+        lines = _native.debug_report(
+            graph, self._inputs(body, graph), self.plugins, cache=self.cache
+        )
+        return {"lines": lines}
+
+    def inject(self, body) -> dict:
+        """Sends the graph's inject `index`: its message kept with the node's readings in the
+        data folder, as if it had just arrived."""
+        graph, index = _field(body, "graph"), _field(body, "index")
+        if not isinstance(index, int) or isinstance(index, bool):
+            raise BadRequest(
+                f"`{index}` is not an inject", "send its position in `inject:`, 0 first"
+            )
+        node, readings = _native.inject(graph, index, str(self.data))
+        return {"node": node, "readings": readings}
+
     @property
     def data(self) -> Path:
         """Where `/api/import` keeps the files of `core/input` nodes."""
@@ -344,6 +363,8 @@ _ROUTES = {
     ("PUT", "/api/twin"): Server.put_twin,
     ("POST", "/api/tick"): Server.tick,
     ("POST", "/api/import"): Server.import_,
+    ("POST", "/api/debug"): Server.debug,
+    ("POST", "/api/inject"): Server.inject,
 }
 
 

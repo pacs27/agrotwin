@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com; img-src 'self' data: blob: https://server.arcgisonline.com; connect-src 'self' blob: https://server.arcgisonline.com; worker-src blob:; child-src blob:">
+<title>{{TITLE}}</title>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
+<script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
+<style>
+  :root { --bg: #ffffff; --fg: #1d2125; --muted: #5f6b76; --line: #d9dee3; --accent: #2f7d4a; --bad: #b42318; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #1f2328; --fg: #e8ecef; --muted: #9aa5b1; --line: #3a424a; --accent: #6cc28c; --bad: #ff8a80; } }
+  html, body { margin: 0; height: 100%; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); }
+  #map { position: absolute; inset: 0; }
+  .panel { position: absolute; top: 12px; left: 12px; max-width: min(360px, calc(100vw - 48px)); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; box-shadow: 0 4px 16px rgb(0 0 0 / 0.18); }
+  h1 { font-size: 16px; margin: 0 0 2px; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+  button, input { font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
+  button { cursor: pointer; }
+  button.on { border-color: var(--accent); color: var(--accent); }
+  .ramp { height: 10px; border-radius: 3px; margin-top: 8px; }
+  .scale { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+  #value { font-variant-numeric: tabular-nums; }
+  #error { color: var(--bad); white-space: pre-wrap; }
+  #error:empty, #value:empty { display: none; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="panel">
+  <h1 id="title"></h1>
+  <div class="muted" id="what"></div>
+  <div class="ramp" id="ramp"></div>
+  <div class="scale"><span id="lo"></span><span id="hi"></span></div>
+  <div class="row">
+    <label class="muted" for="at">At</label>
+    <input id="at" type="date">
+    <button id="latest" type="button">Latest</button>
+  </div>
+  <div class="row" id="drawing" hidden>
+    <button id="draw" type="button">Draw a plot</button>
+    <button id="reset" type="button">Reset</button>
+  </div>
+  <div class="muted" id="hint"></div>
+  <div class="row muted" id="value"></div>
+  <div class="row" id="error"></div>
+</div>
+<script id="config" type="application/json">{{CONFIG}}</script>
+<script>
+"use strict";
+// A page the engine writes for an endpoint of format `map` (engine/src/map_page.rs). It asks
+// the same URL for the layer (`as=png`, `as=geojson`, `as=json`), so every number on it is the
+// engine's; nothing here computes a value.
+const C = JSON.parse(document.getElementById("config").textContent);
+const $ = (id) => document.getElementById(id);
+const base = location.pathname;
+const token = new URLSearchParams(location.search).get("token");
+let shape = C.shape;          // the plot asked over, GeoJSON in WGS 84 (null: the endpoint's own)
+let at = C.at || "";
+let drawing = null;           // the vertices clicked while drawing
+let fitted = false;
+
+$("title").textContent = C.layer;
+$("what").textContent = [C.variable, C.units && C.units !== "1" ? C.units : null].filter(Boolean).join(" · ");
+$("ramp").style.background = `linear-gradient(to right, ${C.stops.join(", ")})`;
+$("drawing").hidden = !C.shape;
+if (/^\d{4}-\d{2}-\d{2}/.test(at)) $("at").value = at.slice(0, 10);
+
+const map = new maplibregl.Map({
+  container: "map",
+  style: {
+    version: 8,
+    sources: { sat: { type: "raster", tileSize: 256, maxzoom: 19, attribution: "Imagery © Esri",
+      tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"] } },
+    layers: [{ id: "sat", type: "raster", source: "sat" }],
+  },
+  center: [0, 20], zoom: 2,
+});
+map.addControl(new maplibregl.NavigationControl({ showCompass: false }));
+if (shape) {
+  const c = [];
+  const walk = (x) => (typeof x[0] === "number" ? c.push(x) : x.forEach(walk));
+  walk((shape.geometry || shape.features?.[0]?.geometry || shape).coordinates || []);
+  fit(c);
+}
+
+function url(params) {
+  const q = new URLSearchParams(params);
+  if (at) q.set("at", at);
+  if (token) q.set("token", token);
+  return `${base}?${q}`;
+}
+
+/** Asks the endpoint as `params` say, over the plot drawn (a POST of it) or its own. */
+async function ask(params) {
+  const init = shape ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(shape) } : {};
+  const r = await fetch(url(params), init);
+  if (!r.ok) {
+    let e;
+    try { e = (await r.json()).error; } catch { e = { detail: r.statusText, fix: [] }; }
+    throw new Error([e.detail, ...(e.fix || [])].join("\n"));
+  }
+  return r;
+}
+
+const fmt = (v) => v == null ? "no data" : Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 1 ? v.toFixed(2) : v.toPrecision(3);
+const unit = () => (C.units && C.units !== "1" ? ` ${C.units}` : "");
+
+function scale(lo, hi) {
+  $("lo").textContent = lo == null ? "" : fmt(lo) + unit();
+  $("hi").textContent = hi == null ? "" : fmt(hi) + unit();
+}
+
+function drop(ids) {
+  for (const id of ids) {
+    if (map.getLayer(id)) map.removeLayer(id);
+    if (map.getSource(id)) map.removeSource(id);
+  }
+}
+
+function fit(coords) {
+  if (fitted || !coords.length) return;
+  const b = new maplibregl.LngLatBounds(coords[0], coords[0]);
+  for (const c of coords) b.extend(c);
+  map.fitBounds(b, { padding: 60, duration: 0 });
+  fitted = true;
+}
+
+function outline() {
+  drop(["plot"]);
+  if (!shape) return;
+  map.addSource("plot", { type: "geojson", data: shape });
+  map.addLayer({ id: "plot", type: "line", source: "plot", paint: { "line-color": "#ffffff", "line-width": 2, "line-dasharray": [2, 1] } });
+}
+
+async function load() {
+  $("error").textContent = "";
+  $("hint").textContent = "Computing… a new plot or time downloads its data first.";
+  try {
+    if (C.kind === "grid") await grid(); else await features();
+    outline();
+    $("hint").textContent = C.shape ? "Point at the map for a value. Draw a plot to ask over it." : "Point at the map for a value.";
+  } catch (e) {
+    $("hint").textContent = "";
+    $("error").textContent = e.message;
+  }
+}
+
+async function grid() {
+  const r = await ask({ as: "png" });
+  const corners = JSON.parse(r.headers.get("X-Agrotwin-Corners") || "null");
+  stepTime(r);
+  const src = URL.createObjectURL(await r.blob());
+  drop(["layer"]);
+  map.addSource("layer", { type: "image", url: src, coordinates: corners });
+  map.addLayer({ id: "layer", type: "raster", source: "layer", paint: { "raster-resampling": "nearest", "raster-fade-duration": 0 } });
+  fit(corners);
+  if (C.min != null && C.max != null) return scale(C.min, C.max);
+  const s = (await (await ask({ as: "json" })).json()).stats || {};
+  scale(C.min ?? s.min, C.max ?? s.max);
+}
+
+async function features() {
+  const r = await ask({ as: "geojson" });
+  stepTime(r);
+  const data = await r.json();
+  const values = data.features.map((f) => f.properties[C.layer]).filter((v) => typeof v === "number");
+  const lo = C.min ?? Math.min(...values), hi = C.max ?? Math.max(...values);
+  scale(values.length ? lo : null, values.length ? hi : null);
+  const n = C.stops.length - 1;
+  const color = hi > lo
+    ? ["interpolate", ["linear"], ["to-number", ["get", C.layer], lo], ...C.stops.flatMap((s, i) => [lo + ((hi - lo) * i) / n, s])]
+    : C.stops[Math.floor(n / 2)];
+  const paint = ["case", ["==", ["typeof", ["get", C.layer]], "number"], color, "rgba(0,0,0,0)"];
+  drop(["layer"]);
+  map.addSource("layer", { type: "geojson", data });
+  if (C.kind === "points") {
+    map.addLayer({ id: "layer", type: "circle", source: "layer", paint: { "circle-radius": 6, "circle-color": paint, "circle-stroke-color": "#fff", "circle-stroke-width": 1 } });
+  } else {
+    map.addLayer({ id: "layer", type: "fill", source: "layer", paint: { "fill-color": paint, "fill-opacity": 0.75, "fill-outline-color": "#ffffff" } });
+  }
+  const coords = [];
+  const walk = (c) => (typeof c[0] === "number" ? coords.push(c) : c.forEach(walk));
+  data.features.forEach((f) => f.geometry && walk(f.geometry.coordinates));
+  fit(coords);
+}
+
+function stepTime(r) {
+  const t = r.headers.get("X-Agrotwin-Time");
+  $("what").textContent = [C.variable, C.units && C.units !== "1" ? C.units : null, t ? `step of ${t.slice(0, 10)}` : null].filter(Boolean).join(" · ");
+}
+
+// --- the value under the pointer -----------------------------------------------------------
+
+let pending = null, asking = false;
+map.on("mousemove", (ev) => {
+  if (drawing) return;
+  if (C.kind !== "grid") {
+    const f = map.queryRenderedFeatures(ev.point, { layers: ["layer"] })[0];
+    const p = f && f.properties;
+    $("value").textContent = p ? Object.entries(p).map(([k, v]) => `${k} ${typeof v === "number" ? fmt(v) : v}`).join(" · ") + unit() : "";
+    return;
+  }
+  pending = ev.lngLat;
+  if (!asking) next();
+});
+
+async function next() {
+  if (!pending) return;
+  const { lng, lat } = pending;
+  pending = null;
+  asking = true;
+  try {
+    const v = (await (await ask({ as: "json", point: `${lng.toFixed(6)},${lat.toFixed(6)}` })).json()).value;
+    $("value").textContent = `${lng.toFixed(5)}, ${lat.toFixed(5)} → ${fmt(v)}${v == null ? "" : unit()}`;
+  } catch {
+    $("value").textContent = "";
+  }
+  asking = false;
+  next();
+}
+
+// --- drawing a plot ---------------------------------------------------------------------------
+
+function sketch() {
+  drop(["sketch"]);
+  if (!drawing || !drawing.length) return;
+  map.addSource("sketch", { type: "geojson", data: { type: "LineString", coordinates: drawing } });
+  map.addLayer({ id: "sketch", type: "line", source: "sketch", paint: { "line-color": "#ffd400", "line-width": 2 } });
+}
+
+$("draw").onclick = () => {
+  if (drawing) return finish();
+  drawing = [];
+  map.doubleClickZoom.disable();
+  map.getCanvas().style.cursor = "crosshair";
+  $("draw").classList.add("on");
+  $("draw").textContent = "Finish";
+  $("hint").textContent = "Click the corners of the plot; double-click or press Finish to close it.";
+};
+
+function finish() {
+  const ring = drawing;
+  drawing = null;
+  sketch();
+  map.getCanvas().style.cursor = "";
+  map.doubleClickZoom.enable();
+  $("draw").classList.remove("on");
+  $("draw").textContent = "Draw a plot";
+  if (ring.length < 3) return void ($("hint").textContent = "A plot needs three corners or more.");
+  shape = { type: "Polygon", coordinates: [[...ring, ring[0]]] };
+  load();
+}
+
+map.on("click", (ev) => {
+  if (!drawing) return;
+  drawing.push([ev.lngLat.lng, ev.lngLat.lat]);
+  sketch();
+});
+map.on("dblclick", (ev) => {
+  if (!drawing) return;
+  ev.preventDefault();
+  finish();
+});
+
+$("reset").onclick = () => { shape = C.shape; load(); };
+$("at").onchange = () => { at = $("at").value; load(); };
+$("latest").onclick = () => { at = ""; $("at").value = ""; load(); };
+
+// Not "load": that waits for every basemap tile, and one slow tile would hold the layer back.
+map.once("style.load", load);
+</script>
+</body>
+</html>

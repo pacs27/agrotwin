@@ -1,4 +1,4 @@
-//! Endpoints: a twin answers its layers at a path, as an image, a GeoTIFF, GeoJSON or JSON, at
+//! Endpoints: a twin answers its layers at a path, as an image, a GeoTIFF, GeoJSON, JSON or a map page, at
 //! the time asked for, and refuses with a fix what it does not answer.
 
 use std::collections::{BTreeMap, HashMap};
@@ -24,7 +24,8 @@ const GRAPH: &str = "ir: agrotwin/1\nnodes:\n\
     - {path: ndvi.tif, layer: ndvi, format: tif}\n\
     - {path: irrigation, layer: water, format: json}\n\
     - {path: parcels, layer: ndvi_parcel, format: json}\n\
-    - {path: parcels.geojson, layer: ndvi_parcel, format: geojson}\n";
+    - {path: parcels.geojson, layer: ndvi_parcel, format: geojson}\n\
+    - {path: ndvi/map, layer: ndvi, format: Map, options: {palette: vegetation, min: 0, max: 1}}\n";
 
 /// Two days of NDVI, two pixels each; two parcels, one per pixel.
 fn bound() -> HashMap<String, Series> {
@@ -322,4 +323,55 @@ fn an_endpoint_shape_is_a_drawn_shape_its_layer_reads() {
     let e = check("tops");
     assert_eq!(e.r#where, "/endpoints/0/shape");
     assert!(e.fix[0].contains("plot"), "{:?}", e.fix);
+}
+
+#[test]
+fn a_map_is_a_page_that_asks_the_same_url_as_other_formats() {
+    let now = "2026-09-03";
+    let page = ask("ndvi/map", &[("at", "2026-09-01")], now).unwrap();
+    assert_eq!(page.content_type, "text/html; charset=utf-8");
+    let html = String::from_utf8(page.body).unwrap();
+    assert!(html.contains("maplibre-gl@5"), "MapLibre is loaded");
+    let config = html
+        .split(r#"<script id="config" type="application/json">"#)
+        .nth(1)
+        .and_then(|s| s.split("</script>").next())
+        .unwrap();
+    let config: Value = serde_json::from_str(config).unwrap();
+    assert_eq!(config["kind"], "grid");
+    assert_eq!(config["layer"], "ndvi");
+    assert_eq!(config["at"], "2026-09-01");
+    assert_eq!(config["stops"][0], "#a50026", "the vegetation ramp");
+    assert_eq!(
+        (config["min"].clone(), config["max"].clone()),
+        (json!(0), json!(1))
+    );
+    // As a PNG, with where its corners are: here the grid's own, in WGS 84.
+    let png = ask("ndvi/map", &[("as", "PNG")], now).unwrap();
+    assert_eq!(png.content_type, "image/png");
+    assert_eq!(
+        png.corners,
+        Some([[0.0, 0.5], [1.0, 0.5], [1.0, 0.0], [0.0, 0.0]])
+    );
+    // As JSON at a point (the value under the pointer), with the step it holds.
+    let v = body(&ask("ndvi/map", &[("as", "json"), ("point", "0.25,0.25")], now).unwrap());
+    assert_eq!(v["value"], json!(0.5));
+    // Zones have no geometry to draw: a map of them is refused with what to ask, as is a PNG.
+    let graph = ir::load(GRAPH).unwrap();
+    let e = endpoints(
+        &graph,
+        &json!([{"path": "m", "layer": "ndvi_parcel", "format": "map"}]),
+        Arc::new(Registry::new()),
+    )
+    .unwrap_err();
+    assert_eq!(e.r#where, "/endpoints/0/format");
+    assert!(
+        e.fix[0].contains("grid the zones were taken from"),
+        "{:?}",
+        e.fix
+    );
+    let e = ask("parcels", &[("as", "png")], now).unwrap_err();
+    assert_eq!(e.code, ExecCode::BadInput);
+    let e = ask("ndvi/map", &[("as", "xlsx")], now).unwrap_err();
+    assert!(e.fix.contains("png, cog, geojson, json"), "{}", e.fix);
 }

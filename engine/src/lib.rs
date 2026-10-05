@@ -5,6 +5,7 @@ pub mod cache;
 pub mod catalog;
 pub mod connector;
 pub mod connectors;
+pub mod debug;
 #[cfg(feature = "gdal")]
 pub mod dem;
 pub mod describe;
@@ -18,6 +19,7 @@ pub mod grid;
 #[cfg(feature = "gdal")]
 pub mod hls;
 pub mod hub;
+pub mod inject;
 pub mod ir;
 pub mod isoxml;
 pub mod key;
@@ -26,6 +28,7 @@ pub mod kriging;
 pub mod landsat;
 pub mod live;
 pub mod logic;
+pub mod map_page;
 pub mod modbus;
 pub mod model;
 pub mod nasapower;

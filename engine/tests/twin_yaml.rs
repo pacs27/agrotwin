@@ -108,6 +108,8 @@ fn strings_yaml_would_read_as_something_else_are_quoted() {
         flow: None,
         triggers: vec![],
         endpoints: vec![],
+        debug: vec![],
+        inject: vec![],
         scenarios: Default::default(),
         nodes: vec![
             Node {

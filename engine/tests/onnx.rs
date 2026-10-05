@@ -55,6 +55,8 @@ fn graph(nodes: Vec<Node>) -> Graph {
         flow: None,
         triggers: vec![],
         endpoints: vec![],
+        debug: vec![],
+        inject: vec![],
         scenarios: Default::default(),
         nodes,
     }

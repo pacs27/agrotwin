@@ -1040,10 +1040,11 @@ fn view<'py>(
 }
 
 /// Answers a request to an endpoint of `graph` (`agrotwin_engine::endpoint`): `path` as asked,
-/// `query` its words (`at`, `point`, `zone`, `bbox`), `body` the GeoJSON shape a `POST` brings (if
+/// `query` its words (`at`, `point`, `zone`, `bbox`, `as`), `body` the GeoJSON shape a `POST` brings (if
 /// any), `now` the time it is (ISO 8601; default the clock).
-/// Returns `(content_type, body, time, report)`, `time` the step answered (`None` for a layer
-/// with no time). A path the twin does not answer raises `AgrotwinError` with code
+/// Returns `(content_type, body, time, report, corners)`, `time` the step answered (`None` for a
+/// layer with no time), `corners` where a PNG's corners are (`[lon, lat]` from the top left,
+/// clockwise; `None` for other formats). A path the twin does not answer raises `AgrotwinError` with code
 /// `UnknownOutput`.
 #[pyfunction]
 #[pyo3(signature = (graph, path, query=None, inputs=None, plugins=None, now=None, tile=256, cache=None, body=None))]
@@ -1088,7 +1089,8 @@ fn answer<'py>(
     )?;
     let body = pyo3::types::PyBytes::new(py, &a.body);
     let time = a.time.map(time::format_time);
-    Ok((a.content_type, body, time, counts)
+    let corners = a.corners.map(|c| c.map(|p| p.to_vec()).to_vec());
+    Ok((a.content_type, body, time, counts, corners)
         .into_pyobject(py)?
         .into_any())
 }
@@ -1164,6 +1166,65 @@ fn live_inputs<'py>(
         out.set_item(id, (w, h, values, times))?;
     }
     Ok(out)
+}
+
+/// What each of the twin's `debug:` entries shows at `now` (ISO 8601; default the clock)
+/// (`agrotwin_engine::debug::report`): one dict per entry, `{node, as, time?, variable?, units,
+/// text, value}` or `{node, as, error: {detail, fix}}`; `text` is one line for a console.
+#[pyfunction]
+#[pyo3(signature = (graph, inputs=None, plugins=None, now=None, tile=256, cache=None))]
+fn debug_report<'py>(
+    py: Python<'py>,
+    graph: &Bound<'py, PyAny>,
+    inputs: Option<HashMap<String, RasterIn>>,
+    plugins: Option<&Bound<'py, Plugins>>,
+    now: Option<&str>,
+    tile: usize,
+    cache: Option<&Bound<'py, PyCache>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let graph = graph_of(py, graph)?;
+    let mut series = HashMap::new();
+    for (id, input) in inputs.unwrap_or_default() {
+        let s = series_in(py, &id, input)?;
+        series.insert(id, s);
+    }
+    let options = exec::Options {
+        tile,
+        plugins: registry_of(plugins),
+        cache: cache.map(|c| c.borrow().inner.clone() as Arc<dyn cache::Cache>),
+        now: now.map(|t| instant(py, t)).transpose()?,
+        ..exec::Options::default()
+    };
+    let lines = py
+        .detach(|| agrotwin_engine::debug::report(&graph, &series, options))
+        .map_err(|e| exec_error(py, &e))?;
+    from_json(py, &Value::Array(lines))
+}
+
+/// Sends the twin's inject `index` (`agrotwin_engine::inject::send`): its message read by its
+/// live node as if it had arrived at `now` (ISO 8601; default the clock), kept in `folder`.
+/// Returns `(node, readings)`.
+#[pyfunction]
+#[pyo3(signature = (graph, index, folder, now=None))]
+fn inject<'py>(
+    py: Python<'py>,
+    graph: &Bound<'py, PyAny>,
+    index: usize,
+    folder: &str,
+    now: Option<&str>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let graph = graph_of(py, graph)?;
+    let now = match now {
+        Some(t) => instant(py, t)?,
+        None => time::now(),
+    };
+    let (node, readings) =
+        agrotwin_engine::inject::send(&graph, index, std::path::Path::new(folder), now)
+            .map_err(|e| exec_error(py, &e))?;
+    let list: Vec<Value> = readings.iter().map(|r| r.to_value()).collect();
+    Ok((node, from_json(py, &Value::Array(list))?)
+        .into_pyobject(py)?
+        .into_any())
 }
 
 /// The connectors built into the engine that this build has (none without GDAL): sources that
@@ -1340,6 +1401,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(live_sources, m)?)?;
     m.add_function(wrap_pyfunction!(receive, m)?)?;
     m.add_function(wrap_pyfunction!(live_inputs, m)?)?;
+    m.add_function(wrap_pyfunction!(debug_report, m)?)?;
+    m.add_function(wrap_pyfunction!(inject, m)?)?;
     m.add_function(wrap_pyfunction!(explain, m)?)?;
     m.add_class::<Plugins>()?;
     m.add_class::<PyCache>()?;

@@ -18,6 +18,8 @@ message Graph {
   map<string, google.protobuf.Struct> scenarios = 8;   // name -> {node id: number | {layer: id}}
   Flow flow = 9;                 // optional: the twin is a flow, used by others as one node
   repeated Endpoint endpoints = 10;                    // URLs a running twin answers
+  repeated Debug debug = 11;                           // layers a running twin shows as text
+  repeated Inject inject = 12;                         // test messages for its live inputs
 }
 
 // A twin used as one step. The engine checks what it means.
@@ -63,6 +65,20 @@ message Endpoint {
   string format = 3;             // png | cog | geojson | json
   google.protobuf.Struct options = 4;
   string shape = 5;              // a core/shape@1 node a request may give (?bbox= or a GeoJSON body)
+}
+
+// A layer a running twin shows as it computes it. The engine checks it.
+message Debug {
+  string node = 1;               // the layer shown
+  string as = 2;                 // summary | stats | zones | point
+  repeated double point = 3;     // [lon, lat] in WGS 84, for `as: point`
+}
+
+// A test message for a live input, sent by hand. The engine reads it as the node would.
+message Inject {
+  string node = 1;               // an http/webhook@1 or mqtt/subscribe@1 node
+  google.protobuf.Value message = 2;  // the JSON the node receives
+  string topic = 3;              // the MQTT topic it comes on
 }
 
 message Node {

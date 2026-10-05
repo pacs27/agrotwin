@@ -1,0 +1,6 @@
+# A layer that is not per zone cannot be shown zone by zone: refused at `as`, with what to write.
+ir: agrotwin/1
+nodes:
+  - {id: ndvi, op: core/input@1, params: {units: '1', crs: 'EPSG:4326', resolution: 0.5deg, bbox: [0, 0, 1, 0.5]}}
+debug:
+  - {node: ndvi, as: zones}

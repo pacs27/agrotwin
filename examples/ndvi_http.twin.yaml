@@ -4,7 +4,11 @@
 #
 #   uv run --project bindings/python agrotwin run examples/ndvi_http.twin.yaml
 #
-# then open in the browser (west,south,east,north in degrees):
+# then open in the browser the map, where you can point at a value or draw another plot:
+#
+#   http://127.0.0.1:8766/ndvi/map
+#
+# or ask for the data itself (west,south,east,north in degrees):
 #
 #   http://127.0.0.1:8766/ndvi?bbox=-4.345,37.655,-4.34,37.658        the image
 #   http://127.0.0.1:8766/ndvi/stats?bbox=-4.345,37.655,-4.34,37.658  min, max and mean
@@ -32,6 +36,7 @@ nodes:
     params: { start: now-P30D, end: now, cloud_max: 20 }
 
 endpoints:
+  - { path: ndvi/map, layer: ndvi, format: map, options: { palette: vegetation, min: 0, max: 1 }, shape: plot }
   - { path: ndvi, layer: ndvi, format: png, options: { palette: vegetation, min: 0, max: 1 }, shape: plot }
   - { path: ndvi/stats, layer: ndvi, format: json, shape: plot }
   - { path: ndvi.tif, layer: ndvi, format: cog, shape: plot }

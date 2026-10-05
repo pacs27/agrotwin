@@ -1,0 +1,17 @@
+fmt: true
+text: |
+  ir: agrotwin/1
+
+  nodes:
+    - id: ndvi
+      op: core/input@1
+      params: { bbox: [0.0, 0.0, 1.0, 0.5], crs: "EPSG:4326", resolution: "0.5deg", units: "1" }
+    - { id: probe, op: http/webhook@1, params: { units: "%", value: "/moisture" } }
+
+  debug:
+    - { node: ndvi, as: summary }
+    - { node: ndvi, as: stats }
+    - { node: ndvi, as: point, point: [0.25, 0.25] }
+
+  inject:
+    - { node: probe, message: { moisture: 12 } }
