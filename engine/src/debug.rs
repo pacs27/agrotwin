@@ -1,6 +1,6 @@
 //! Debug: what a twin says about its own layers while it runs, as text for a console and JSON
-//! for anything else (the editor's Debug tab, a `debug.jsonl` file). Like Node-RED's debug node
-//! it changes nothing the twin computes: it names a layer and how to show it.
+//! for anything else (the editor's Debug tab, a `debug.jsonl` file). It changes
+//! nothing the twin computes: it names a layer and how to show it.
 //!
 //! ```yaml
 //! debug:

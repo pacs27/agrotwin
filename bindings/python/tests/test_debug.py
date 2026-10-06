@@ -1,4 +1,4 @@
-"""Debug and inject, like Node-RED's: a running twin says what its layers hold (console,
+"""Debug and inject: a running twin says what its layers hold (console,
 `data/debug.jsonl`, `GET /api/debug`), and keeps test messages for its live inputs that are sent
 by hand (`POST /api/inject/<n>`), read as the inputs would read them."""
 

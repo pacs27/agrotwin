@@ -1,5 +1,4 @@
-//! Flows: a whole twin used as one step, like a subflow in Node-RED or a model of QGIS's model
-//! designer.
+//! Flows: a whole twin used as one step, like a model of QGIS's model designer.
 //!
 //! A `.twin.yaml` becomes a flow with a `flow:` block that names its op, says which of its nodes
 //! are its inputs (each becomes a port: the node is replaced by what is connected to it), which

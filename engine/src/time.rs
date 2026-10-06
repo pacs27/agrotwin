@@ -1,4 +1,4 @@
-//! Timestamps and frequencies, in the engine's one language (CLAUDE.md invariant 5). Times are
+//! Timestamps and frequencies, in the engine's one language (design invariant 5, one language). Times are
 //! seconds since the Unix epoch (UTC). Many spellings are read; exactly one is written:
 //!
 //! - an instant is `YYYY-MM-DDTHH:MM:SSZ` (always UTC, always with seconds);

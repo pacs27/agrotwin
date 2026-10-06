@@ -409,7 +409,7 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
     ("core/fill_holes@1", "vector_geometry", "Delete holes",
      "The shape with its holes filled in, for example the plot with its pond and its trees included."),
     ("code/python@1", "functions", "Python",
-     "Your own Python on any data, as a function node in Node-RED: maps come as numpy arrays, points (sensors, samples) as their values with their places, shapes (a plot, a zone) as GeoJSON and a mask over the map. numpy, math and scipy.ndimage are ready. It is saved in the twin and runs sealed off from your computer, so twins with code can be shared."),
+     "Your own Python on any data: maps come as numpy arrays, points (sensors, samples) as their values with their places, shapes (a plot, a zone) as GeoJSON and a mask over the map. numpy, math and scipy.ndimage are ready. It is saved in the twin and runs sealed off from your computer, so twins with code can be shared."),
     ("core/reclassify@1", "raster_calculator", "Reclassify",
      "Ranges of values become classes by a table: NDVI below 0.3 is 1, from 0.3 to 0.6 is 2, above is 3."),
     ("core/focal@1", "raster_analysis", "Neighbourhood statistics",

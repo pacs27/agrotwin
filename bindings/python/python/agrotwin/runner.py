@@ -348,8 +348,7 @@ class Runner(ThreadingHTTPServer):
 
     def _say_debug(self, now: str) -> None:
         """Prints the debug lines that changed since the last tick, and keeps them in
-        `data/debug.jsonl`, like Node-RED's debug sidebar: a line that says the same is not
-        said again."""
+        `data/debug.jsonl`: a line that says the same is not said again."""
         try:
             lines = self.debug(now)
         except Exception as e:  # noqa: BLE001 - a twin being edited

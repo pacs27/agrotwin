@@ -1,4 +1,4 @@
-//! Inject: test messages a twin keeps for its live inputs, like Node-RED's inject node. Sent by
+//! Inject: test messages a twin keeps for its live inputs. Sent by
 //! hand (the editor's ▶, `POST /api/inject/<i>` of `agrotwin run`), each is a message as a
 //! webhook or an MQTT broker would bring it, read by the same code and kept with the readings,
 //! so an alarm can be tried without the sensor.

@@ -31,7 +31,7 @@
 //! the binding sends it.
 //!
 //! A schedule is read in many spellings and written as one, an ISO 8601 repeating interval with
-//! no end, `R/<first time>/<period>` (CLAUDE.md invariant 5):
+//! no end, `R/<first time>/<period>` (design invariant 5, one language):
 //!
 //! | written | canonical |
 //! |---|---|

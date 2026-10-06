@@ -1,5 +1,5 @@
-//! `code/python@1`: a step whose Python is written in the twin, as a function node in Node-RED,
-//! and which can be shared, because it only ever runs in the sandbox ([`crate::sandbox`]): no
+//! `code/python@1`: a step whose Python is written in the twin, and which
+//! can be shared, because it only ever runs in the sandbox ([`crate::sandbox`]): no
 //! network, no files written, no home folder or environment read, no program started.
 //!
 //! ```yaml

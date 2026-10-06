@@ -2,7 +2,7 @@
 //! device (a PLC, an irrigation controller), with function 16, Write Multiple Registers.
 //!
 //! A device is written `modbus://<host>:<port>`; `<host>:<port>` and `<host>` (port 502) are
-//! read too (CLAUDE.md invariant 5). Its options:
+//! read too (design invariant 5, one language). Its options:
 //!
 //! - `register`: the address of the first register, 0 to 65535 (default 0). The values go to
 //!   consecutive registers: one per zone in the order of the zones, one per cell row by row, or

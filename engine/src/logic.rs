@@ -18,7 +18,7 @@
 //!   off at 0.20 or more). It starts off; a nodata step is nodata and keeps the state.
 //! - `core/changed@1`: 1 where the value differs by at least `by` (default: any change) from the
 //!   value it last counted (the first one, or the last that counted as a change), so a slow drift
-//!   counts once it adds up to `by`, as Node-RED's dead band does; 0 at the first step.
+//!   counts once it adds up to `by` (a dead band); 0 at the first step.
 //!
 //! `set` and `reset` are not `on` and `off`: YAML 1.1 readers (PyYAML) read those words as booleans.
 

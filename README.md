@@ -767,7 +767,7 @@ nodes:
 
 Each node is `{id, op@version, inputs, params}`; the `spec` (units, resolution, frequency…) is returned by the engine and is not written. Text formulas (`core/expr`) are the same ones written in Python (`tw.etc = tw.kc * tw.aemet.et0`): the SDKs and the editor build these nodes with `graph.add`, and that is why they produce the same file. Another complete example, case 11.1, is in [`ir/examples/water_balance.twin.yaml`](ir/examples/water_balance.twin.yaml).
 
-### 9.5 Visual editor (Node-RED style for GIS)
+### 9.5 Visual editor (flows on a map)
 
 - Each node is a connector, a rule, a model or an output.
 - Each port has the **color of its variable**: `ndvi` only connects to a port that accepts `ndvi`.

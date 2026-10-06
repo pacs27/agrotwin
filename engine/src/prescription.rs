@@ -23,7 +23,7 @@
 //!   (asked 4.8 and got 4.1 is `0.854`, also written `85.4%`). The rate written is the one wanted
 //!   divided by it, so the machine applies the one wanted.
 //!
-//! Options are read in many spellings and written in one (CLAUDE.md invariant 5):
+//! Options are read in many spellings and written in one (design invariant 5, one language):
 //!
 //! | option | written | canonical |
 //! |---|---|---|

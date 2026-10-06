@@ -770,7 +770,7 @@ pub struct Rewrite {
     pub to: String,
 }
 
-/// The engine reads many spellings and writes one (CLAUDE.md invariant 5): frequencies become ISO
+/// The engine reads many spellings and writes one (design invariant 5, one language): frequencies become ISO
 /// 8601 durations (`12min` → `PT12M`), CRS become `EPSG:<code>`, enum words are trimmed and
 /// lowercased. Returns the node with canonical params and what changed. A value it cannot read is
 /// an `InvalidParam`; nothing is guessed.
