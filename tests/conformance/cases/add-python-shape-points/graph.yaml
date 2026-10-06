@@ -1,0 +1,16 @@
+ir: agrotwin/1
+nodes:
+  - {id: ndvi, op: core/input@1, params: {units: '1', crs: 'EPSG:4326', resolution: 0.5deg, bbox: [0, 0, 1.5, 1]}}
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]}
+  - id: inside
+    op: code/python@1
+    inputs: [plot, ndvi]
+    params: {code: 'return np.where(plot.mask, ndvi, np.nan)'}
+  - {id: probes, op: core/input@1, params: {units: m3/m3, crs: 25830, points: [[500000, 4600000], [500040, 4600000]]}}
+  - id: wet
+    op: code/python@1
+    inputs: [probes]
+    params: {code: 'return probes > 0.3', units: '1'}

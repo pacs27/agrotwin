@@ -33,6 +33,11 @@ use crate::sandbox::{self, Failure};
 
 pub const OP: &str = "code/python@1";
 
+/// Params the executor's lowering sets on a code node with shape inputs ([`crate::shape::lower`]):
+/// every input name in the order the function takes them, and each shape's geometry by name.
+pub const ARGS: &str = "__args";
+pub const SHAPES: &str = "__shapes";
+
 /// The longest code a node may hold.
 const MAX: usize = 64 * 1024;
 /// How long one run may take.
@@ -79,10 +84,54 @@ fn failed(f: Failure) -> Error {
     invalid("/params/code", detail, f.fix)
 }
 
+/// The function's argument names: the inputs, or as lowered with its shapes, [`ARGS`].
+fn args(node: &Node) -> Vec<String> {
+    match node.params.get(ARGS) {
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
+        _ => node.inputs.clone(),
+    }
+}
+
+/// [`ARGS`] and [`SHAPES`], when there: every input among the args, the rest shapes (GeoJSON
+/// geometries) by name.
+pub fn check_lowered(node: &Node) -> Result<(), Error> {
+    let (args_v, shapes) = (node.params.get(ARGS), node.params.get(SHAPES));
+    if args_v.is_none() && shapes.is_none() {
+        return Ok(());
+    }
+    let bad = || {
+        invalid(
+            &format!("/params/{ARGS}"),
+            "the shapes of a code node are its connected inputs",
+            "connect the shapes as inputs, and remove `__args` and `__shapes`",
+        )
+    };
+    let (Some(Value::Array(_)), Some(Value::Object(shapes))) = (args_v, shapes) else {
+        return Err(bad());
+    };
+    let all = args(node);
+    let fits = node.inputs.iter().all(|i| all.contains(i))
+        && all
+            .iter()
+            .all(|a| node.inputs.contains(a) != shapes.contains_key(a))
+        && shapes
+            .values()
+            .all(|g| crate::field::Boundary::read(g).is_ok());
+    if fits {
+        Ok(())
+    } else {
+        Err(bad())
+    }
+}
+
 /// Checks the node's input names and code (in the sandbox; the answer is kept by code and names,
 /// so a graph adds again without starting Python).
 pub fn check(node: &Node) -> Result<(), Error> {
-    for (j, name) in node.inputs.iter().enumerate() {
+    let names = args(node);
+    for (j, name) in names.iter().enumerate() {
         if TAKEN.contains(&name.as_str()) {
             return Err(invalid(
                 &format!("/inputs/{j}"),
@@ -100,12 +149,12 @@ pub fn check(node: &Node) -> Result<(), Error> {
         ));
     }
     static CHECKED: OnceLock<Mutex<HashMap<String, Result<(), Failure>>>> = OnceLock::new();
-    let key = json!([code, node.inputs]).to_string();
+    let key = json!([code, names]).to_string();
     let memo = CHECKED.get_or_init(Default::default);
     if let Some(known) = memo.lock().expect("not poisoned").get(&key) {
         return known.clone().map_err(failed);
     }
-    let header = json!({"mode": "check", "code": code, "names": node.inputs, "seconds": 10});
+    let header = json!({"mode": "check", "code": code, "names": names, "seconds": 10});
     let answer = sandbox::call(&header, &[], 10).map(|_| ());
     // A sandbox that could not start says nothing about the code: asked again next time.
     if answer.as_ref().err().is_none_or(|f| f.from_code) {
@@ -116,8 +165,9 @@ pub fn check(node: &Node) -> Result<(), Error> {
     answer.map_err(failed)
 }
 
-/// The values of the node over its whole grid (`width` x `height`), from its inputs' values in
-/// the same order as `node.inputs`.
+/// The values of the node over its whole grid (`width` x `height`) or all its points (`width`
+/// of them), from its layers' values in the order of `node.inputs`; `node` is as lowered, its
+/// shapes in [`SHAPES`].
 pub fn run(
     node: &Node,
     inputs: &[&[f64]],
@@ -126,18 +176,64 @@ pub fn run(
     spec: &Spec,
 ) -> Result<Vec<f64>, exec::Error> {
     let code = text(node).map_err(|e| exec_error(&node.id, e.detail, e.fix.join("; ")))?;
-    let grid = match (&spec.bbox, spec.resolution.as_deref()) {
-        (Some(b), Some(_)) => {
-            let res = (b[2] - b[0]) / width.max(1) as f64;
+    let fail = |detail: String, fix: &str| exec_error(&node.id, detail, fix.to_string());
+    let on_grid = match (&spec.bbox, spec.resolution.as_deref(), &spec.points) {
+        (Some(b), Some(r), None) => Some((
+            *b,
+            crate::grid::Grid::new(b, r)
+                .map_err(|e| fail(e, "give the layer a whole-pixel bbox"))?
+                .res,
+        )),
+        _ => None,
+    };
+    let grid = match (&on_grid, &spec.points) {
+        (Some((b, res)), _) => {
             json!({"crs": spec.crs, "transform": [b[0], res, 0.0, b[3], 0.0, -res], "resolution": res})
         }
+        (None, Some(points)) => json!({"crs": spec.crs, "xy": points}),
         _ => json!({"crs": spec.crs}),
     };
+    // Shapes: each one's GeoJSON, and over a grid a mask (1 inside, NaN outside) sent after the
+    // layers.
+    let mut shapes = Vec::new();
+    let mut masks: Vec<Vec<f64>> = Vec::new();
+    if let Some(Value::Object(geometries)) = node.params.get(SHAPES) {
+        for (name, geometry) in geometries {
+            let mask = match (&on_grid, spec.crs.as_deref()) {
+                (Some((b, res)), Some(crs)) => {
+                    let (boundary, _) = crate::field::Boundary::read(geometry)
+                        .map_err(|e| fail(format!("the shape `{name}`: {e}"), "draw it again"))?;
+                    let projected = boundary
+                        .to_crs(crs)
+                        .map_err(|(d, f)| fail(format!("the shape `{name}`: {d}"), &f))?;
+                    let mut values = vec![1.0; width * height];
+                    let all = crate::plugin::Window {
+                        x: 0,
+                        y: 0,
+                        width,
+                        height,
+                    };
+                    crate::field::mask(&mut values, &projected, b, *res, all);
+                    masks.push(values);
+                    true
+                }
+                _ => false,
+            };
+            shapes.push(json!({"name": name, "geojson": geometry, "mask": mask}));
+        }
+    }
+    let args = args(node);
     let header = json!({
-        "mode": "run", "code": code, "names": node.inputs, "width": width, "height": height,
-        "grid": grid, "seconds": SECONDS,
+        "mode": "run", "code": code, "names": args, "arrays": node.inputs, "shapes": shapes,
+        "points": spec.points.is_some(), "width": width, "height": height, "grid": grid,
+        "seconds": SECONDS,
     });
-    let (_, values) = sandbox::call(&header, inputs, SECONDS).map_err(|f| {
+    let data: Vec<&[f64]> = inputs
+        .iter()
+        .copied()
+        .chain(masks.iter().map(Vec::as_slice))
+        .collect();
+    let (_, values) = sandbox::call(&header, &data, SECONDS).map_err(|f| {
         let detail = match f.line {
             Some(line) => format!("line {line}: {}", f.detail),
             None => f.detail,
@@ -147,11 +243,8 @@ pub fn run(
     if values.len() != width * height {
         return Err(exec_error(
             &node.id,
-            format!(
-                "the code gave {} values for {width}x{height} pixels",
-                values.len()
-            ),
-            "return one value per pixel".to_string(),
+            format!("the code gave {} values for {width}x{height}", values.len()),
+            "return one value per pixel or point".to_string(),
         ));
     }
     Ok(values)

@@ -60,7 +60,7 @@ pub fn takes_shape(op: &str, j: usize) -> bool {
 /// Whether input `j` of `op` takes a shape or a layer alike: the zones of a per-zone aggregate
 /// (a label layer, or one shape as a single zone).
 pub fn takes_either(op: &str, j: usize) -> bool {
-    op == "core/aggregate@1" && j == 1
+    op == "core/aggregate@1" && j == 1 || crate::code::is_code(op)
 }
 
 /// The ops with a `boundary` param that a shape input stands for.
@@ -389,6 +389,27 @@ pub fn lower(graph: &Graph, specs: &HashMap<String, Spec>) -> Graph {
     let mut out = graph.clone();
     out.nodes.retain(|n| !is_shape(&n.id));
     for node in &mut out.nodes {
+        if crate::code::is_code(&node.op) {
+            // Code reads every shape by its name: kept in `args` (the order its function takes
+            // them) and `shapes` (each geometry), and gone from the inputs to compute.
+            let args = node.inputs.clone();
+            let mut shapes = serde_json::Map::new();
+            node.inputs.retain(|i| {
+                let shape = is_shape(i);
+                if shape {
+                    let geometry = specs[i].shape.clone().expect("a shape has its geometry");
+                    shapes.insert(i.clone(), geometry);
+                }
+                !shape
+            });
+            if !shapes.is_empty() {
+                node.params
+                    .insert(crate::code::ARGS.to_string(), args.into());
+                node.params
+                    .insert(crate::code::SHAPES.to_string(), shapes.into());
+            }
+            continue;
+        }
         let Some(j) = node.inputs.iter().position(|i| is_shape(i)) else {
             continue;
         };

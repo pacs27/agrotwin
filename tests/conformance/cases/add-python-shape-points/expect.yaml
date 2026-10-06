@@ -1,0 +1,6 @@
+# Python takes any data: a shape (where) with a map gives a map on the map's grid; points give
+# points.
+add: true
+specs:
+  inside: {kind: global, units: "1", crs: "EPSG:4326", resolution: 0.5deg}
+  wet: {kind: global, units: "1", crs: "EPSG:25830"}

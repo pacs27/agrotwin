@@ -161,7 +161,7 @@ pub const SECTORS: &[(&str, &str, &str)] = &[
     (
         "functions",
         "Functions",
-        "Your own Python functions (GDAL, numpy, scipy...), installed on this computer in ~/.agrotwin/functions. A shared twin only names them; their code never travels with it.",
+        "Your own code on maps, points and shapes: Python written in the twin (it runs sealed off from your computer, so it can be shared), and your own functions installed in ~/.agrotwin/functions (GDAL and anything else; a shared twin only names them).",
     ),
     ("plugins", "Plugins", "Ops added by a plugin."),
 ];
@@ -393,8 +393,8 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
      "The rectangle, north up, that holds the shape."),
     ("core/fill_holes@1", "vector_geometry", "Delete holes",
      "The shape with its holes filled in, for example the plot with its pond and its trees included."),
-    ("code/python@1", "raster_calculator", "Python",
-     "Your own Python on the maps, as a function node in Node-RED: numpy, math and scipy.ndimage over the inputs. It is saved in the twin and runs sealed off from your computer, so twins with code can be shared."),
+    ("code/python@1", "functions", "Python",
+     "Your own Python on any data, as a function node in Node-RED: maps come as numpy arrays, points (sensors, samples) as their values with their places, shapes (a plot, a zone) as GeoJSON and a mask over the map. numpy, math and scipy.ndimage are ready. It is saved in the twin and runs sealed off from your computer, so twins with code can be shared."),
     ("core/reclassify@1", "raster_calculator", "Reclassify",
      "Ranges of values become classes by a table: NDVI below 0.3 is 1, from 0.3 to 0.6 is 2, above is 3."),
     ("core/focal@1", "raster_analysis", "Neighbourhood statistics",
@@ -972,9 +972,9 @@ fn build() -> Vec<Op> {
         ),
         op(
             "code/python@1",
-            "Python written in the twin, run in the operating system's sandbox (no network, no files written, no home folder or environment read, no program started) once over the whole grid: the body of a function whose arguments are the inputs, 2-D numpy arrays named by their node ids, and `grid` (`crs`, `transform`, `resolution`, `width`, `height`), with `np`, `math` and `ndimage` (scipy's) ready; it returns one value per pixel. It may import only numpy, math and scipy.ndimage.",
+            "Python written in the twin, run in the operating system's sandbox (no network, no files written, no home folder or environment read, no program started): the body of a function whose arguments are the inputs, named by their node ids, and `grid`. A layer on a grid is a 2-D numpy array (rows from the north, NaN for nodata) and `grid` has `crs`, `transform`, `resolution`, `width`, `height`; a points layer is a 1-D array of its values and `grid.xy` their places (N x 2, in `grid.crs`); a shape is an object with `geojson` (WGS 84) and `mask` (True inside, over the grid; None for points). `np`, `math` and `ndimage` (scipy's) are ready. It runs once over the whole grid (or every point) and returns one value per pixel (or point), the result on the same grid (or points). It may import only numpy, math and scipy.ndimage.",
             &[Global],
-            inputs(1, None, &["layer"]),
+            inputs(1, None, &["input"]),
             vec![
                 param(
                     "code",

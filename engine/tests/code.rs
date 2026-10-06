@@ -136,3 +136,83 @@ nodes:
     assert_eq!(e.r#where, "/nodes/1/inputs/0");
     assert!(e.fix[0].contains("rename"), "{:?}", e.fix);
 }
+
+#[test]
+fn a_shape_comes_as_its_geojson_and_a_mask_over_the_map() {
+    if !ready() {
+        return;
+    }
+    // A plot over the two west columns of a 3 x 2 map in EPSG:4326 (0.5 degree pixels).
+    let text = r#"ir: agrotwin/1
+nodes:
+  - {id: ndvi, op: core/input@1, params: {units: '1', crs: 'EPSG:4326', resolution: 0.5deg, bbox: [0, 0, 1.5, 1]}}
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]}
+  - id: inside
+    op: code/python@1
+    inputs: [plot, ndvi]
+    params:
+      code: |
+        assert plot.geojson["type"] == "Polygon"
+        return np.where(plot.mask, ndvi, -1)
+"#;
+    let graph = ir::load(text).unwrap();
+    let specs = Session::builtin().add_graph(&graph).unwrap();
+    assert_eq!(specs["inside"].bbox, Some([0.0, 0.0, 1.5, 1.0]));
+    let inputs = HashMap::from([(
+        "ndvi".to_string(),
+        Raster::new(3, 2, vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6]).unwrap(),
+    )]);
+    let out = execute(&graph, &inputs, &["inside"], Options::default()).unwrap();
+    assert_eq!(out["inside"].data, [0.1, 0.2, -1.0, 0.4, 0.5, -1.0]);
+}
+
+#[test]
+fn points_come_as_their_values_and_places_and_the_result_is_points() {
+    if !ready() {
+        return;
+    }
+    let text = r#"ir: agrotwin/1
+nodes:
+  - {id: probes, op: core/input@1, params: {units: m3/m3, crs: 25830, points: [[500000, 4600000], [500040, 4600000], [500020, 4600040]]}}
+  - id: north
+    op: code/python@1
+    inputs: [probes]
+    params:
+      code: |
+        # The probes north of 4600010 m, as they are; the rest nodata.
+        return np.where(grid.xy[:, 1] > 4600010, probes, np.nan)
+"#;
+    let graph = ir::load(text).unwrap();
+    let specs = Session::builtin().add_graph(&graph).unwrap();
+    assert_eq!(specs["north"].points.as_ref().map(Vec::len), Some(3));
+    let inputs = HashMap::from([(
+        "probes".to_string(),
+        Raster::new(3, 1, vec![0.1, 0.2, 0.3]).unwrap(),
+    )]);
+    let out = execute(&graph, &inputs, &["north"], Options::default()).unwrap();
+    let v = &out["north"].data;
+    assert!(v[0].is_nan() && v[1].is_nan() && v[2] == 0.3, "{v:?}");
+}
+
+#[test]
+fn shapes_alone_or_a_per_zone_result_are_refused_with_a_fix() {
+    let text = r#"ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]}
+  - {id: out, op: code/python@1, inputs: [plot], params: {code: 'return 1'}}
+"#;
+    let e = Session::builtin()
+        .add_graph(&ir::load(text).unwrap())
+        .unwrap_err();
+    assert_eq!(
+        (e.code, e.r#where.as_str()),
+        (Code::WrongArity, "/nodes/1/inputs")
+    );
+    assert!(e.fix[0].contains("map or a points layer"), "{:?}", e.fix);
+}

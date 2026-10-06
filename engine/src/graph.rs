@@ -322,7 +322,7 @@ impl Session {
             inputs.push(spec);
         }
         // A param the op does not have is the first thing to fix, whatever is connected.
-        if describe::builtin(&node.op).is_some() {
+        if describe::builtin(&node.op).is_some() && !crate::code::is_code(&node.op) {
             check_params(node)?;
         }
         for (j, spec) in inputs.iter().enumerate() {
@@ -2418,20 +2418,46 @@ pub(crate) fn zone_count(node: &Node) -> Result<usize, Error> {
 }
 
 /// `core/management_zones@1`: labels 1 to `n` on the grid its inputs share (see `zones.rs`).
-/// `code/python@1` ([`crate::code`]): grid inputs on one grid, the code checked in the sandbox;
-/// the result is in `units` (default the first input's), computed once over the whole grid.
+/// `code/python@1` ([`crate::code`]): its layers (maps on one grid, or the same points) and any
+/// shapes, the code checked in the sandbox; the result is on the layers' grid or points, in
+/// `units` (default the first layer's), computed once over all of it.
 fn infer_code(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
-    check_params(node)?;
+    // The executor's lowering moves shapes into two params of its own; they must say the same
+    // as connected shapes would.
+    let mut allowed = describe::builtin(&node.op).expect("built in").param_names();
+    allowed.extend([crate::code::ARGS, crate::code::SHAPES]);
+    check_names(node, &allowed)?;
+    crate::code::check_lowered(node)?;
+    let mut layers = Vec::new();
     for (j, spec) in inputs.iter().enumerate() {
-        needs_grid(spec, &format!("/inputs/{j}"), crate::code::OP)?;
+        match spec.kind {
+            Kind::Shape => continue,
+            Kind::Reduce => {
+                return Err(error(
+                    Code::InvalidParam,
+                    &format!("/inputs/{j}"),
+                    "a per-zone result has no pixels or points to compute on",
+                    "put it back on its zones' grid with core/on@2, or summarise after the code",
+                ))
+            }
+            _ => layers.push(*spec),
+        }
     }
-    let shared = unify_inputs(inputs)?;
+    if layers.is_empty() {
+        return Err(error(
+            Code::WrongArity,
+            "/inputs",
+            "the code has shapes but no layer to compute on: shapes say where, and have no values",
+            "connect a map or a points layer too; its pixels or points are where the result is",
+        ));
+    }
+    let shared = unify_inputs(&layers)?;
     let units = match optional_str(node, "units")? {
         Some(u) => {
             Unit::parse(u).map_err(|e| unit_error("/params/units", e))?;
             u.to_string()
         }
-        None => inputs[0].units.clone(),
+        None => layers[0].units.clone(),
     };
     crate::code::check(node)?;
     Ok(Spec {
@@ -2442,7 +2468,7 @@ fn infer_code(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
         crs: shared.crs,
         resolution: shared.resolution,
         bbox: shared.bbox,
-        points: None,
+        points: shared.points,
         shape: None,
     })
 }

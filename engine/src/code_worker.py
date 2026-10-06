@@ -6,8 +6,13 @@ errors early; the sandbox is what keeps the computer safe.
 Protocol, over stdin and stdout: one JSON line, then for a run each input's values as float64
 little-endian; the answer is one JSON line, then for a run the result's values the same way.
 
-    {"mode": "check" | "run", "code": str, "names": [str], "width": int, "height": int,
-     "grid": {"crs": str, "transform": [6 floats], "resolution": float}, "seconds": int}
+    {"mode": "check" | "run", "code": str, "names": [str], "seconds": int,
+     "arrays": [str], "shapes": [{"name", "geojson", "mask": bool}], "points": bool,
+     "width": int, "height": int,
+     "grid": {"crs": str, "transform": [6 floats], "resolution": float} | {"crs": str, "xy": [[x, y]]}}
+
+`names` are the function's arguments in order; `arrays` the layers among them, whose values come
+first, then a mask (1 inside, NaN outside) for each shape with `mask: true`.
     {"ok": true, "print": [str]}  |  {"ok": false, "line": int | null, "detail": str, "fix": str}
 """
 
@@ -112,6 +117,18 @@ def check(code: str, names: list) -> ast.Module:
     return tree
 
 
+class Shape:
+    """A shape the code reads: `geojson` (WGS 84) and `mask` (True inside, on the grid; None
+    when the code works on points)."""
+
+    def __init__(self, geojson, mask):
+        self.geojson = geojson
+        self.mask = mask
+
+    def __repr__(self):
+        return f"Shape({self.geojson.get('type')})"
+
+
 def _import(name, globals=None, locals=None, fromlist=(), level=0):
     if level or name not in MODULES:
         raise ImportError(f"`{name}` cannot be imported here")
@@ -128,10 +145,16 @@ def run(header: dict, data: bytes) -> tuple[bytes, list]:
     names, w, h = header["names"], header["width"], header["height"]
     tree = check(header["code"], names)
     size = w * h * 8
-    arrays = [
-        np.frombuffer(data[k * size : (k + 1) * size], dtype="<f8").reshape(h, w).copy()
-        for k in range(len(names))
-    ]
+    shape = (w,) if header.get("points") else (h, w)
+    blocks = iter(
+        np.frombuffer(data[k * size : (k + 1) * size], dtype="<f8").reshape(shape).copy()
+        for k in range(len(data) // size if size else 0)
+    )
+    values = {name: next(blocks) for name in header.get("arrays", names)}
+    for s in header.get("shapes", []):
+        mask = ~np.isnan(next(blocks)) if s.get("mask") else None
+        values[s["name"]] = Shape(s["geojson"], mask)
+    arrays = [values[name] for name in names]
     printed: list = []
 
     def say(*args, **_):
@@ -146,6 +169,7 @@ def run(header: dict, data: bytes) -> tuple[bytes, list]:
             "crs": g.get("crs", ""),
             "transform": tuple(g.get("transform") or (0.0, 1.0, 0.0, 0.0, 0.0, -1.0)),
             "resolution": g.get("resolution"),
+            "xy": np.asarray(g["xy"], dtype=float) if "xy" in g else None,
             "width": w,
             "height": h,
             "__repr__": lambda self: f"Grid({w}x{h}, {self.crs})",
@@ -170,12 +194,12 @@ def run(header: dict, data: bytes) -> tuple[bytes, list]:
         raise Refused(line, f"{type(e).__name__}: {e}", "fix the code at that line") from None
     out = np.asarray(out, dtype="<f8")
     if out.shape == ():
-        out = np.full((h, w), float(out))
-    if out.shape != (h, w):
+        out = np.full(shape, float(out))
+    if out.shape != shape:
         raise Refused(
             None,
-            f"the code returned an array of shape {out.shape}, not ({h}, {w})",
-            "return one value per pixel of the inputs (NaN for nodata)",
+            f"the code returned an array of shape {out.shape}, not {shape}",
+            "return one value per pixel (or point) of the inputs (NaN for nodata)",
         )
     return out.tobytes(), printed
 
