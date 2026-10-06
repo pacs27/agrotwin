@@ -14,6 +14,7 @@ import {
   type Spec,
   type Ticked,
   type TriggerDoc,
+  type TwinFiles,
 } from "./api";
 import { Editor, GAP_X, type Point, type Step } from "./editor";
 import { unitsWords } from "./explain";
@@ -65,6 +66,8 @@ export interface Result {
   raster?: Raster;
   thumb?: string;
   range?: string;
+  /** A step of one value per zone (a count, a mean over a field): the values in words. */
+  value?: string;
   why?: string;
 }
 
@@ -85,6 +88,10 @@ export const state = {
   failed: undefined as string | undefined,
   busy: false,
   twinFile: false,
+  /** The file open (a file of the server's folder, or one from this computer), if any. */
+  file: undefined as string | undefined,
+  /** The server's folder of twin files, and the one Save writes to. */
+  twins: undefined as TwinFiles | undefined,
   dirty: false,
   /** The scenario on show: runs and the canvas are of it. */
   scenario: undefined as string | undefined,
@@ -130,17 +137,20 @@ export function useStore(): State {
 
 // --- positions -----------------------------------------------------------------------------
 
+// Kept per twin: two twins often have nodes of the same id (`plot`, `ndvi`) in other places.
 const POSITIONS = "agrotwin.positions";
+const positionsKey = (twin = state.twinFile ? state.twins?.current : undefined) =>
+  twin ? `${POSITIONS}:${twin}` : POSITIONS;
 function remembered(): Record<string, { x: number; y: number }> {
   try {
-    return JSON.parse(localStorage.getItem(POSITIONS) ?? "{}");
+    return JSON.parse(localStorage.getItem(positionsKey()) ?? "{}");
   } catch {
     return {};
   }
 }
 function remember(at: Map<string, { x: number; y: number }>): void {
   try {
-    localStorage.setItem(POSITIONS, JSON.stringify({ ...remembered(), ...Object.fromEntries(at) }));
+    localStorage.setItem(positionsKey(), JSON.stringify({ ...remembered(), ...Object.fromEntries(at) }));
   } catch {
     // Private windows and blocked storage: positions are only a convenience.
   }
@@ -263,6 +273,7 @@ export function steps(): Record<string, Step> {
       const units = spec.units && spec.units !== "1" ? ` ${unitsWords(spec.units)}` : "";
       out[id] = { kind: "value", text: `${show(n.params.value)}${units}` };
     } else if (ok?.why) out[id] = { kind: "error", text: "No map for this step" };
+    else if (r?.value !== undefined) out[id] = ok ? { kind: "value", text: r.value } : { kind: "none" };
     else if (r?.thumb) out[id] = { kind: "image", href: r.thumb, range: r.range ?? "", stale: !ok };
     else out[id] = { kind: "none" };
   }
@@ -290,6 +301,12 @@ async function compute(id: string): Promise<Result> {
   state.computing.add(id);
   emit();
   try {
+    if (state.specs[id]?.kind === "reduce") {
+      const value = await zoneValues(id);
+      const r: Result = { sig, value };
+      state.results = { ...state.results, [id]: r };
+      return r;
+    }
     const answer = await api.view(toIr(state.graph), id, state.scenario);
     const raster = decode(answer);
     const r: Result = { sig, raster, ...thumbnail(raster, id) };
@@ -300,6 +317,21 @@ async function compute(id: string): Promise<Result> {
     state.computing.delete(id);
     emit();
   }
+}
+
+/** A step of one value per zone, written as GeoJSON by the engine: its values in words. */
+async function zoneValues(id: string): Promise<string> {
+  const { files, report } = await api.output(toIr(state.graph), id, "geojson", false, state.scenario);
+  state.report = { ...state.report, ...report };
+  const res = await fetch(files[0]);
+  const fc = (await res.json()) as { features: { properties: Record<string, unknown> }[] };
+  const values = fc.features.map((f) => f.properties[id]).filter((v): v is number => typeof v === "number");
+  const units = state.specs[id]?.units;
+  const tail = units && units !== "1" ? ` ${unitsWords(units) ?? units}` : "";
+  const fmt = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits: Math.abs(v) >= 100 ? 0 : 3 });
+  if (!values.length) return "No value";
+  if (values.length === 1) return `${fmt(values[0])}${tail}`;
+  return `${values.length} zones: ${fmt(Math.min(...values))} – ${fmt(Math.max(...values))}${tail}`;
 }
 
 /** The steps before `ids` that are not computed yet, each from the engine's cache, quietly. */
@@ -393,11 +425,13 @@ export async function run(id: string): Promise<void> {
   const started = performance.now();
   try {
     const r = await compute(id);
-    const raster = r.raster!;
-    if (state.selected === id || !state.selected) await showOnMap(id, raster);
+    const raster = r.raster;
+    if (raster && (state.selected === id || !state.selected)) await showOnMap(id, raster);
     const secs = ((performance.now() - started) / 1000).toFixed(1);
     status(
-      `${id}${of}: ${raster.width}×${raster.height} pixels, ${raster.steps.length} time${raster.steps.length === 1 ? "" : "s"} in ${secs} s. Click any step to see it on the map.`,
+      raster
+        ? `${id}${of}: ${raster.width}×${raster.height} pixels, ${raster.steps.length} time${raster.steps.length === 1 ? "" : "s"} in ${secs} s. Click any step to see it on the map.`
+        : `${id}${of}: ${r.value} in ${secs} s.`,
       "ok",
     );
     state.busy = false;
@@ -418,9 +452,9 @@ export async function showStep(id: string): Promise<void> {
   status(`Computing ${id}…`, "busy");
   try {
     const had = fresh(id);
-    const r = had?.raster ? had : await compute(id);
-    await showOnMap(id, r.raster!);
-    status(`${id}: on the map.`, "ok");
+    const r = had?.raster || had?.value !== undefined ? had : await compute(id);
+    if (r.raster) await showOnMap(id, r.raster);
+    status(r.raster ? `${id}: on the map.` : `${id}: ${r.value}.`, "ok");
   } catch (e) {
     refused(e, id);
   } finally {
@@ -442,7 +476,7 @@ export async function runAll(): Promise<void> {
   try {
     for (const id of ends) {
       const r = await compute(id);
-      if (id === show) await showOnMap(id, r.raster!);
+      if (id === show && r.raster) await showOnMap(id, r.raster);
     }
     await computeSteps(state.graph.nodes.map((n) => n.id));
     const r = fresh(show);
@@ -589,6 +623,28 @@ export async function add(op: string, client?: Point): Promise<void> {
   const [graph, id] = addNode(state.graph, op, doc ? starting(doc, new Date()) : {});
   editor.at.set(id, place ?? editor.centre());
   change(graph, id);
+}
+
+/**
+ * Adds a shared model by its link (`https://huggingface.co/owner/repo` or `hf://owner/repo`): the
+ * server fetches its card and weights, pins the commit and keeps it for every twin; it then shows
+ * in the palette's Models and a node of it lands on the canvas. Saving pins it in the twin's `uses:`.
+ */
+export async function addModel(ref: string): Promise<boolean> {
+  status("Downloading the model…", "busy");
+  try {
+    const { op } = await api.addModel(ref);
+    const doc = await api.describe();
+    state.describe = doc;
+    state.ops = new Map(doc.ops.map((o) => [o.op, o]));
+    emit();
+    await add(op);
+    status(`Added ${state.ops.get(op)?.title ?? op}: it stays in Models for every twin.`, "ok");
+    return true;
+  } catch (e) {
+    status(e instanceof ApiError ? `${e.error.code}: ${e.error.detail} (${e.error.fix[0] ?? ""})` : String(e), "bad");
+    return false;
+  }
 }
 
 /** Bytes as base64, in chunks so a large file does not overflow the call stack. */
@@ -947,7 +1003,7 @@ export function history(back: boolean): void {
 export async function save(): Promise<boolean> {
   try {
     if (state.twinFile) {
-      await api.saveTwin(toIr(state.graph));
+      twinStamp = (await api.saveTwin(toIr(state.graph))).stamp;
       status("Saved, written canonically by the engine.", "ok");
     } else {
       const { text } = await api.dump(toIr(state.graph));
@@ -967,7 +1023,18 @@ export async function save(): Promise<boolean> {
   }
 }
 
-function open(graph: Graph, what: string): void {
+// The twin open is in the address (`?twin=ndvi`): the link opens it again, and a reload keeps it.
+const TWIN_EXT = /\.twin\.ya?ml$/;
+function showInUrl(file: string | undefined): void {
+  const url = new URL(location.href);
+  if (file) url.searchParams.set("twin", file.replace(TWIN_EXT, ""));
+  else url.searchParams.delete("twin");
+  if (url.href !== location.href) window.history.replaceState(null, "", url);
+}
+
+function open(graph: Graph, what: string, file?: string): void {
+  state.file = file;
+  showInUrl(state.twinFile ? file : undefined);
   const saved = remembered();
   editor.at.clear();
   for (const n of graph.nodes) if (saved[n.id]) editor.at.set(n.id, saved[n.id]);
@@ -983,16 +1050,112 @@ function open(graph: Graph, what: string): void {
   status(`Opened ${what}.`);
 }
 
+/** A twin from this computer: the server cannot write it back, so Save downloads it. */
 export async function openFile(file: File): Promise<void> {
   try {
-    open(await api.load(await file.text()), file.name);
+    const graph = await api.load(await file.text());
+    state.twinFile = false;
+    open(graph, `${file.name} (Save downloads it)`, file.name);
   } catch (err) {
     status(err instanceof ApiError ? `${err.error.code}: ${err.error.detail}` : String(err), "bad");
   }
 }
 
+/** The twin files in the server's folder, for Open. */
+export async function listTwins(): Promise<void> {
+  try {
+    state.twins = await api.twins();
+    emit();
+  } catch {
+    state.twins = undefined;
+  }
+}
+
+/** Opens `name` of the server's folder: from now on Save writes to it. */
+export async function openTwin(name: string): Promise<void> {
+  try {
+    const { graph, stamp } = await api.openTwin(name);
+    twinStamp = stamp;
+    state.twinFile = true;
+    if (state.twins) state.twins = { ...state.twins, current: name };
+    open(graph, name, name);
+  } catch (e) {
+    status(e instanceof ApiError ? `${e.error.code}: ${e.error.detail}` : String(e), "bad");
+  }
+}
+
+/** Renames `from` (default: the twin open) in the server's folder; the twin open follows its file. */
+export async function renameTwin(to: string, from?: string): Promise<boolean> {
+  try {
+    const { name, ...twins } = await api.renameTwin(to, from);
+    try {
+      const kept = localStorage.getItem(positionsKey(from ?? state.twins?.current));
+      if (kept) localStorage.setItem(positionsKey(name), kept);
+    } catch {
+      // Positions are only a convenience.
+    }
+    if (state.twinFile && (from ?? state.file) === state.file) {
+      state.file = name;
+      showInUrl(name);
+    }
+    state.twins = twins;
+    status(`Renamed to ${name}.`, "ok");
+    emit();
+    return true;
+  } catch (e) {
+    status(e instanceof ApiError ? `${e.error.code}: ${e.error.detail}` : String(e), "bad");
+    return false;
+  }
+}
+
+/** A new, empty twin `name` in the server's folder: the first Save writes it. */
+export async function newTwin(name: string): Promise<void> {
+  try {
+    state.twins = await api.newTwin(name);
+    twinStamp = null;
+    state.twinFile = true;
+    open(emptyGraph(), `${state.twins.current} (Save writes it)`, state.twins.current);
+  } catch (e) {
+    status(e instanceof ApiError ? `${e.error.code}: ${e.error.detail}` : String(e), "bad");
+  }
+}
+
 export function openEmpty(): void {
   open(emptyGraph(), "an empty twin");
+}
+
+// When the twin file last changed, as this page wrote or read it.
+let twinStamp: number | null = null;
+let twinWarned: number | null = null;
+
+/** Reads the twin file again when another program (an assistant in the console) changed it: as one
+ * more change, so Undo goes back, unless this page has changes of its own it would lose. */
+async function followTwin(): Promise<void> {
+  if (!state.twinFile) return;
+  let stamp: number | null;
+  try {
+    stamp = (await api.twinStamp()).stamp;
+  } catch {
+    return;
+  }
+  if (stamp === null || stamp === twinStamp) return;
+  if (state.dirty && state.graph.nodes.length) {
+    if (twinWarned !== stamp) status("The twin file changed on disk: Save keeps your version, reload the page to take its.", "bad");
+    twinWarned = stamp;
+    return;
+  }
+  try {
+    const graph = await api.twin();
+    twinStamp = stamp;
+    change(graph);
+    state.dirty = false;
+    emit();
+    status("The twin file changed on disk: read again (Undo goes back).", "ok");
+  } catch (e) {
+    // Half written, or not a twin yet: the next look tries again, and says why.
+    if (twinWarned !== stamp) status(e instanceof ApiError ? `The twin file: ${e.error.code}: ${e.error.detail}` : String(e), "bad");
+    twinWarned = stamp;
+  }
 }
 
 // --- keys ----------------------------------------------------------------------------------
@@ -1044,9 +1207,17 @@ export async function start(): Promise<void> {
     return status(e instanceof ApiError ? `${e.error.detail}: ${e.error.fix[0]}` : String(e), "bad");
   }
   try {
+    twinStamp = (await api.twinStamp()).stamp;
     const graph = await api.twin();
     state.twinFile = true;
-    open(graph, "the twin file of the server");
+    await listTwins();
+    // A link to another twin of the folder (`?twin=ndvi`) opens that one.
+    const asked = new URL(location.href).searchParams.get("twin")?.trim();
+    const file = asked && state.twins?.files.find((f) => f.replace(TWIN_EXT, "") === asked.replace(TWIN_EXT, ""));
+    if (file && file !== state.twins?.current) await openTwin(file);
+    else open(graph, state.twins?.current ?? "the twin file of the server", state.twins?.current);
+    if (asked && !file) status(`No twin ${asked} in ${state.twins?.folder ?? "the server's folder"}: opened ${state.twins?.current}.`, "bad");
+    setInterval(() => void followTwin(), 1500);
   } catch (e) {
     if (!(e instanceof ApiError && e.status === 404)) throw e;
     status("No twin file: start with `agrotwin serve field.twin.yaml` to save to one, or Download.");

@@ -1,6 +1,6 @@
 // The middle of the page: the node canvas over the map, split by a bar that drags.
 
-import { ActionIcon, Box, Button, Card, FileButton, Group, Paper, Stack, Text, ThemeIcon, Title, Tooltip } from "@mantine/core";
+import { ActionIcon, Box, Button, Card, FileButton, Group, Paper, Stack, Tabs, Text, ThemeIcon, Title, Tooltip } from "@mantine/core";
 import {
   IconArrowBackUp,
   IconArrowForwardUp,
@@ -10,15 +10,19 @@ import {
   IconPlus,
   IconFolderOpen,
   IconPencil,
+  IconMap,
+  IconTerminal2,
 } from "@tabler/icons-react";
 import { useEffect, useRef, useState } from "react";
 import { scenarioAt, triggerAt } from "../graph";
 import { add, arrange, debugLines, editor, history, openFile, steps, type State } from "../store";
 import { OP_DRAG } from "./drag";
+import { Console } from "./Console";
 import { MapPane } from "./MapPane";
 import { EngineAlert } from "./Prose";
 
 const SPLIT = "agrotwin.split";
+const BELOW = "agrotwin.below";
 
 function storedSplit(): number {
   try {
@@ -138,6 +142,47 @@ function Welcome() {
   );
 }
 
+/** Under the canvas: the map, or the console where an assistant can build the twin. Both stay mounted
+ * once opened, so the map keeps its view and the shell its screen. */
+function Below({ state }: { state: State }) {
+  const [tab, setTab] = useState<string>(() => {
+    try {
+      return localStorage.getItem(BELOW) === "console" ? "console" : "map";
+    } catch {
+      return "map";
+    }
+  });
+  const [opened, setOpened] = useState(tab === "console");
+  const pick = (t: string | null) => {
+    if (!t) return;
+    setTab(t);
+    if (t === "console") setOpened(true);
+    try {
+      localStorage.setItem(BELOW, t);
+    } catch {
+      // Only a convenience.
+    }
+  };
+  return (
+    <Tabs value={tab} onChange={pick} className="below" keepMounted>
+      <Tabs.List className="below-tabs">
+        <Tabs.Tab value="map" leftSection={<IconMap size={14} />}>
+          Map
+        </Tabs.Tab>
+        <Tabs.Tab value="console" leftSection={<IconTerminal2 size={14} />}>
+          Console
+        </Tabs.Tab>
+      </Tabs.List>
+      <Tabs.Panel value="map" className="below-panel">
+        <MapPane state={state} />
+      </Tabs.Panel>
+      <Tabs.Panel value="console" className="below-panel">
+        {opened && <Console shown={tab === "console"} />}
+      </Tabs.Panel>
+    </Tabs>
+  );
+}
+
 export function Workspace({ state }: { state: State }) {
   const [split, setSplit] = useState(storedSplit);
   const box = useRef<HTMLDivElement>(null);
@@ -166,7 +211,7 @@ export function Workspace({ state }: { state: State }) {
     <Box ref={box} className="workspace" style={{ gridTemplateRows: `${split}fr 7px ${1 - split}fr` }}>
       <Canvas state={state} />
       <div className="splitter" onPointerDown={drag} role="separator" aria-orientation="horizontal" title="Drag to resize" />
-      <MapPane state={state} />
+      <Below state={state} />
     </Box>
   );
 }

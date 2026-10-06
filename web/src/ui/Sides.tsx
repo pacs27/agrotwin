@@ -11,6 +11,7 @@ import { change, clearDebug, editLoose, editOutput, refreshDebug, respellSchedul
 import { CommitArea, CommitInput } from "./fields";
 import { CardHead } from "./Http";
 import { EngineAlert } from "./Prose";
+import { InfoLine } from "./Info";
 
 /** The entry and field an error is about (`/debug/0/point` → `[0, "point"]`). */
 function blockAt(where: string | null | undefined, key: string): [number, string | undefined] | undefined {
@@ -140,7 +141,6 @@ function InjectPanel({ side, state }: { side: Side; state: State }) {
       <Wired what="Sends to" id={side.wired} />
       <CommitArea
         label="Message"
-        description="The JSON the sensor would send: a number, a mapping, a list of readings."
         value={message === undefined ? "" : JSON.stringify(message, null, 1)}
         error={(bad && at?.[1] === "message") || undefined}
         commit={(v) => {
@@ -158,16 +158,12 @@ function InjectPanel({ side, state }: { side: Side; state: State }) {
       <Button size="xs" leftSection={<IconPlayerPlay size={14} />} disabled={!saved || !!state.error} onClick={() => void sendInject(side.id)}>
         Send it now
       </Button>
-      <Text size="xs" c="dimmed">
-        Kept with the readings of {side.wired ?? "its input"} next to the twin file, as if the sensor had sent it; the debug nodes then say what changed.
-      </Text>
     </Stack>
   );
 }
 
 function SchedulePanel({ side, state }: { side: Side; state: State }) {
   const canonical = state.canonical.find((_, i) => state.graph.triggers?.[i]?.every === side.every)?.every;
-  const spellings = state.doc?.schedule.spellings ?? [];
   return (
     <Stack gap="sm">
       <CommitInput label="When" placeholder="daily, monday 07:00, 1h" value={side.every ?? ""} commit={(v) => respellSchedule(side.id, v)} />
@@ -179,15 +175,6 @@ function SchedulePanel({ side, state }: { side: Side; state: State }) {
       <Text size="sm" c="dimmed">
         Fires {side.fires?.length ? side.fires.map((f) => <Code key={f} style={{ cursor: "pointer", marginRight: 4 }} onClick={() => select(f)}>{f}</Code>) : "nothing yet: wire its dot into the bottom dot of an output"}
       </Text>
-      {spellings.length > 0 && (
-        <Text size="xs" c="dimmed">
-          Also read: {spellings.slice(0, 6).map((s) => (
-            <span key={s.from}>
-              <Code>{s.from}</Code>{" "}
-            </span>
-          ))}
-        </Text>
-      )}
     </Stack>
   );
 }
@@ -321,7 +308,7 @@ function OutputPanel({ side, state }: { side: Side; state: State }) {
       {at?.[0] === i && i !== undefined && state.error && <EngineAlert error={state.error} />}
       {side.loose && (
         <Text size="xs" c="dimmed">
-          Not saved yet: it is saved when it has a layer to write, something that fires it and somewhere to write or send.
+          Not saved yet.
         </Text>
       )}
       {(next || fired.length > 0) && (
@@ -356,7 +343,7 @@ function OutputPanel({ side, state }: { side: Side; state: State }) {
   );
 }
 
-/** The Debug tab: what every debug node said, newest first, as Node-RED's debug sidebar. */
+/** The Debug tab: what every debug node said, newest first. */
 export function DebugTab({ state }: { state: State }) {
   const debugs = (state.graph.debug as unknown[] | undefined)?.length ?? 0;
   return (
@@ -382,6 +369,45 @@ export function DebugTab({ state }: { state: State }) {
   );
 }
 
+/** What a side node does, for its ⓘ. */
+function SideInfo({ side, state }: { side: Side; state: State }) {
+  const spellings = state.doc?.schedule.spellings ?? [];
+  switch (side.kind) {
+    case "debug":
+      return <InfoLine>Shows what the step wired into it holds, here and in the Debug tab. It speaks after a Run, an inject or a tick, or when asked.</InfoLine>;
+    case "inject":
+      return (
+        <>
+          <InfoLine>Sends a message to a live input as if the sensor had sent it: the JSON the sensor would send, a number, a mapping or a list of readings.</InfoLine>
+          <InfoLine>It is kept with the readings of {side.wired ?? "its input"} next to the twin file; the debug nodes then say what changed.</InfoLine>
+        </>
+      );
+    case "schedule":
+      return (
+        <>
+          <InfoLine>Fires the outputs its dot is wired into, at the times it says.</InfoLine>
+          {spellings.length > 0 && (
+            <InfoLine>
+              Also read:{" "}
+              {spellings.slice(0, 6).map((s) => (
+                <span key={s.from}>
+                  <Code>{s.from}</Code>{" "}
+                </span>
+              ))}
+            </InfoLine>
+          )}
+        </>
+      );
+    case "output":
+      return (
+        <>
+          <InfoLine>Writes or sends the step wired into it when something fires it: a condition, a live input or a schedule wired into its bottom dot.</InfoLine>
+          <InfoLine>It is saved when it has a layer, something that fires it and somewhere to write or send. Messages are sent by <Code>agrotwin run</Code>.</InfoLine>
+        </>
+      );
+  }
+}
+
 const TITLES: Record<Side["kind"], string> = { debug: "Debug", inject: "Inject", schedule: "Schedule", output: "Output" };
 
 /** The panel of side node `id`. */
@@ -392,7 +418,7 @@ export function SidePanel({ id, state }: { id: string; state: State }) {
   const title = side.kind === "output" ? outputWord(t).replace(/^./, (c) => c.toUpperCase()) : TITLES[side.kind];
   return (
     <Stack gap="md" p="md">
-      <CardHead id={id} title={title} />
+      <CardHead id={id} title={title} info={<SideInfo side={side} state={state} />} />
       {side.kind === "debug" && <DebugPanel side={side} state={state} />}
       {side.kind === "inject" && <InjectPanel side={side} state={state} />}
       {side.kind === "schedule" && <SchedulePanel side={side} state={state} />}

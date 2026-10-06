@@ -20,6 +20,16 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
     POST /api/dump     {graph}    a graph as canonical `.twin.yaml` text
     GET  /api/twin                the twin file the server was started with, as a graph
     PUT  /api/twin     {graph}    writes that file, canonically
+    GET  /api/twins               the `.twin.yaml` files in the twin file's folder (the workspace
+                                  with a console), and which one is open
+    POST /api/twins/open  {name}  makes `name`, a file of that folder, the twin file
+    POST /api/twins/rename  {from?, to}
+                                  renames a file of that folder (default: the one open), which
+                                  stays open; `olive grove` names `olive grove.twin.yaml`
+    POST /api/twins/new  {name}   opens a new, empty twin `name` of that folder, written by the
+                                  first `PUT /api/twin`
+    GET  /api/twin/stamp          when that file last changed (`null` while there is none), so
+                                  the editor reloads it after another program edits it
     POST /api/tick     {now?}     ticks the triggers saved in that file once, at `now` (default:
                                   the time it is), and says what fired and when each fires next
     POST /api/import   {id, filename, data}
@@ -29,6 +39,10 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
                                   or one per band of a multi-band file (`id_red`, `id_green`,
                                   `id_nir`, or `id_b4` where GDAL does not name the band), each
                                   kept as its own one-band file
+    GET  /api/console             the console's output as server-sent events (`data:` is
+                                  base64 of the terminal's bytes), from what it keeps
+    POST /api/console  {cols, rows}               starts the console's shell, or sizes it
+    POST /api/console/input  {data}               types `data` into it
     GET  /files/<path>            a file written by /api/output
     GET  /<path>                  the web editor (`web`), when there is one
 
@@ -39,7 +53,9 @@ file, or under the outputs when there is none. Errors answer `{"error": {code, w
 422 for what the engine refused, 400 for a body that is not what the route reads, 404 for a path
 it does not serve. The server listens on 127.0.0.1 by default and writes only under its folder of
 outputs, its folder of data and its twin file, and where the triggers saved in that file write: `/api/tick` takes
-no graph, so a request cannot choose a path or a device.
+no graph, so a request cannot choose a path or a device. The console (`console=`, a workspace
+folder) is a shell of the user's: it is offered only on a loopback address, and every route of it,
+`GET` too, needs the token.
 """
 
 from __future__ import annotations
@@ -47,6 +63,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import math
 import mimetypes
@@ -55,6 +72,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from datetime import UTC, datetime
@@ -65,6 +83,8 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from . import _native, hub
+from . import models as models_
+from .console import Console, workspace
 
 # What `/api/output` writes, and the extension of its files (trigger outputs say the same).
 _FILES = {"cog": "tif", "geojson": "geojson", "isoxml": "zip", "shp": "zip", "kml": "kml"}
@@ -141,11 +161,24 @@ class Server(ThreadingHTTPServer):
         web: str | Path | None = None,
         plugins: _native.Plugins | None = None,
         flows: list[str | Path] | None = None,
+        console: str | Path | None = None,
         store=None,
+        models: str | Path | None = None,
     ):
         # Made at launch: every request that changes or runs something carries it (`_has_token`).
         self.token = secrets.token_urlsafe(32)
+        if console is not None and not _loopback(host):
+            raise ValueError(f"the console is a shell of yours: serve it on 127.0.0.1, not {host}")
         super().__init__((host, port), _Handler)
+        self.console = None
+        if console is not None:
+            folder = workspace(console)
+            twin = twin if twin is not None else folder / "field.twin.yaml"
+            # `agrotwin` of this same interpreter first, so `agrotwin check` works there.
+            bin_ = str(Path(sys.executable).parent)
+            path = f"{bin_}{os.pathsep}{os.environ.get('PATH', '')}"
+            env = {"PATH": path, "AGROTWIN_URL": self.url, "AGROTWIN_TOKEN": self.token}
+            self.console = Console(folder, env)
         self.twin = Path(twin) if twin is not None else None
         self.cache = (
             cache if cache is None or isinstance(cache, _native.Cache) else _native.Cache(cache)
@@ -160,6 +193,9 @@ class Server(ThreadingHTTPServer):
         # Where the shared models of `uses:` come from (`agrotwin.hub`); HuggingFace when `None`.
         self.store = store
         self.flow_errors = load_flows(self.plugins, flows or [], store)
+        # The user's models (`agrotwin.models`), in the palette of every twin; none when `None`.
+        self.models = Path(models) if models is not None else None
+        self.model_errors = models_.load(self.plugins, self.models, store) if self.models else []
         # The triggers last ticked and what they remember between ticks; new triggers start over.
         self._ticks: tuple[list, list] = ([], [])
         self._tick_lock = threading.Lock()
@@ -176,6 +212,8 @@ class Server(ThreadingHTTPServer):
 
     def server_close(self) -> None:
         super().server_close()
+        if self.console is not None:
+            self.console.close()
         if hasattr(self, "_tmp"):
             self._tmp.cleanup()
 
@@ -268,7 +306,13 @@ class Server(ThreadingHTTPServer):
         return _native.loads(_field(body, "text"))
 
     def dump(self, body) -> dict:
-        return {"text": _native.dump(_field(body, "graph"), self.plugins)}
+        return {"text": _native.dump(self._pinned(_field(body, "graph")), self.plugins)}
+
+    def _pinned(self, graph):
+        """The graph with the library's models it uses pinned in `uses:` (`agrotwin.models`)."""
+        if self.models is None or not isinstance(graph, dict):
+            return graph
+        return models_.pin(graph, models_.read(self.models))
 
     def get_twin(self, _body) -> dict:
         path = self._twin_file()
@@ -278,9 +322,139 @@ class Server(ThreadingHTTPServer):
 
     def put_twin(self, body) -> dict:
         path = self._twin_file()
-        text = _native.dump(_field(body, "graph"), self.plugins)
+        text = _native.dump(self._pinned(_field(body, "graph")), self.plugins)
         path.write_text(text)
-        return {"text": text}
+        return {"text": text, "stamp": path.stat().st_mtime_ns}
+
+    def twins(self, _body) -> dict:
+        path = self._twin_file()
+        folder = path.parent
+        # The one open is listed before its first save writes it.
+        files = {p.name for p in folder.glob("*.twin.yaml") if p.is_file()} | {path.name}
+        files = sorted(files)
+        home = Path.home()
+        shown = f"~/{folder.relative_to(home)}" if folder.is_relative_to(home) else str(folder)
+        return {"folder": shown, "files": files, "current": path.name}
+
+    def open_twin(self, body) -> dict:
+        """Only a file of the same folder: the folder of data and where triggers write stay put."""
+        folder = self._twin_file().parent
+        name = _field(body, "name")
+        if not isinstance(name, str) or Path(name).name != name or not name.endswith(".twin.yaml"):
+            raise BadRequest(
+                f"`{name}` is not a twin file of {folder}",
+                "send the name of a `.twin.yaml` file in that folder, as `GET /api/twins` lists it",
+            )
+        path = folder / name
+        if not path.is_file():
+            raise BadRequest(
+                f"there is no {name} in {folder}",
+                "send a name `GET /api/twins` lists",
+                HTTPStatus.NOT_FOUND,
+            )
+        graph = _native.loads(path.read_text())
+        with self._tick_lock:
+            self.twin = path
+            self._ticks = ([], [])
+        return {"graph": graph, "stamp": path.stat().st_mtime_ns}
+
+    def rename_twin(self, body) -> dict:
+        """Renames `from` (default: the twin open) to `to`, both files of the twin file's folder;
+        the twin open follows its file."""
+        folder = self._twin_file().parent
+        old = folder / _twin_name(body.get("from") or self._twin_file().name, folder)
+        new = folder / _twin_name(_field(body, "to"), folder)
+        if not old.is_file() and old != self._twin_file():
+            raise BadRequest(
+                f"there is no {old.name} in {folder}",
+                "send a name `GET /api/twins` lists",
+                HTTPStatus.NOT_FOUND,
+            )
+        if new.exists() and new != old:
+            raise BadRequest(
+                f"{new.name} is already a twin of {folder}",
+                "choose a name `GET /api/twins` does not list",
+                HTTPStatus.CONFLICT,
+            )
+        if old.is_file():
+            old.rename(new)
+        with self._tick_lock:
+            if self.twin is not None and self.twin.name == old.name:
+                self.twin = new
+        return {**self.twins(None), "name": new.name}
+
+    def new_twin(self, body) -> dict:
+        """Makes `name`, a twin not yet in the twin file's folder, the twin file: empty until
+        the first `PUT /api/twin` writes it (the engine writes no twin without nodes)."""
+        folder = self._twin_file().parent
+        path = folder / _twin_name(_field(body, "name"), folder)
+        if path.exists():
+            raise BadRequest(
+                f"{path.name} is already a twin of {folder}",
+                "open it, or choose a name `GET /api/twins` does not list",
+                HTTPStatus.CONFLICT,
+            )
+        with self._tick_lock:
+            self.twin = path
+            self._ticks = ([], [])
+        return self.twins(None)
+
+    def list_models(self, _body) -> dict:
+        """The models added on this computer, and those that could not be loaded, with why."""
+        library = models_.read(self.models) if self.models else {}
+        return {
+            "models": [{"op": op, "ref": ref} for op, ref in library.items()],
+            "errors": self.model_errors,
+        }
+
+    def add_model(self, body) -> dict:
+        """Adds a model by its link (`https://huggingface.co/owner/repo`, `hf://owner/repo@rev`)
+        to the library, registered at once: its op is in the next `GET /api/describe`."""
+        if self.models is None:
+            raise BadRequest(
+                "this server keeps no models",
+                "start it with `agrotwin serve` (it keeps them in ~/.agrotwin/models.yaml)",
+            )
+        ref = _field(body, "ref")
+        if not isinstance(ref, str) or not ref.strip():
+            raise BadRequest("`ref` is not a link", "send a link as HuggingFace shows it")
+        try:
+            return models_.add(ref.strip(), self.plugins, self.models, self.store)
+        except ImportError as e:
+            raise BadRequest(
+                "this editor cannot reach HuggingFace", "start it with `just editor`, or " + str(e)
+            ) from e
+
+    def remove_model(self, body) -> dict:
+        if self.models is None:
+            raise BadRequest("this server keeps no models", "start it with `agrotwin serve`")
+        models_.remove(_field(body, "op"), self.models)
+        return self.list_models(None)
+
+    def twin_stamp(self, _body) -> dict:
+        path = self._twin_file()
+        return {"stamp": path.stat().st_mtime_ns if path.exists() else None}
+
+    def console_start(self, body) -> dict:
+        size = body if isinstance(body, dict) else {}
+        self._console().start(_int(size.get("cols"), 80), _int(size.get("rows"), 24))
+        return {"folder": str(self.console.folder)}
+
+    def console_input(self, body) -> dict:
+        data = _field(body, "data")
+        if not isinstance(data, str):
+            raise BadRequest("`data` is not text", "send what was typed, as a string")
+        self._console().write(data)
+        return {}
+
+    def _console(self) -> Console:
+        if self.console is None:
+            raise BadRequest(
+                "the server was started without a console",
+                "start it with one: `agrotwin serve --console ~/agrotwin`",
+                HTTPStatus.NOT_FOUND,
+            )
+        return self.console
 
     def tick(self, body) -> dict:
         now = body.get("now") if isinstance(body, dict) else None
@@ -385,8 +559,18 @@ _ROUTES = {
     ("POST", "/api/dump"): Server.dump,
     ("GET", "/api/twin"): Server.get_twin,
     ("PUT", "/api/twin"): Server.put_twin,
+    ("GET", "/api/twin/stamp"): Server.twin_stamp,
+    ("GET", "/api/twins"): Server.twins,
+    ("POST", "/api/twins/open"): Server.open_twin,
+    ("POST", "/api/twins/rename"): Server.rename_twin,
+    ("POST", "/api/twins/new"): Server.new_twin,
+    ("POST", "/api/console"): Server.console_start,
+    ("POST", "/api/console/input"): Server.console_input,
     ("POST", "/api/tick"): Server.tick,
     ("POST", "/api/import"): Server.import_,
+    ("GET", "/api/models"): Server.list_models,
+    ("POST", "/api/models"): Server.add_model,
+    ("POST", "/api/models/remove"): Server.remove_model,
     ("POST", "/api/debug"): Server.debug,
     ("POST", "/api/inject"): Server.inject,
 }
@@ -480,6 +664,37 @@ def _field(body, name: str):
     return body[name]
 
 
+_TWIN = ".twin.yaml"
+
+
+def _twin_name(name, folder: Path) -> str:
+    """A twin file's name as `name` says it: `olive grove`, `olive grove.twin.yaml` (and
+    `olive grove.yaml`) all name `olive grove.twin.yaml`; never a path."""
+    stem = name.strip() if isinstance(name, str) else ""
+    for ext in (_TWIN, ".yaml", ".yml"):
+        if stem.lower().endswith(ext):
+            stem = stem[: -len(ext)].strip()
+            break
+    if not stem or stem.startswith(".") or any(c in stem for c in "/\\:\0") or len(stem) > 120:
+        raise BadRequest(
+            f"`{name}` is not a twin name of {folder}",
+            "write a name without `/`, `\\` or `:` that does not start with `.`, "
+            "such as `olive grove`; `.twin.yaml` is added",
+        )
+    return stem + _TWIN
+
+
+def _loopback(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
+
+
+def _int(value, default: int) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else default
+
+
 def _inputs(body) -> dict:
     inputs = body.get("inputs") or {}
     if not isinstance(inputs, dict):
@@ -488,8 +703,14 @@ def _inputs(body) -> dict:
 
 
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
-# The cookie that holds a server's token in the editor's browser.
+# The cookie that holds a server's token in the editor's browser, `agrotwin_token_<port>`: a
+# browser keeps cookies by host, not port, so two editors of this computer (8765 and another)
+# would otherwise each take the other's token with every `GET`, and its saves be refused.
 COOKIE = "agrotwin_token"
+
+
+def cookie_name(port: int) -> str:
+    return f"{COOKIE}_{port}"
 
 
 def refused_origin(headers, bound: str, method: str = "GET") -> str | None:
@@ -541,7 +762,8 @@ class _Handler(BaseHTTPRequestHandler):
         if why:
             fix = "open the editor at http://127.0.0.1:<port>/ itself; other sites may not use it"
             return self._json(HTTPStatus.FORBIDDEN, _error("Forbidden", None, why, [fix]))
-        if method != "GET" and not self._has_token():
+        console = path == "/api/console"
+        if (method != "GET" or console) and not self._has_token():
             return self._json(
                 HTTPStatus.UNAUTHORIZED,
                 _error(
@@ -562,7 +784,9 @@ class _Handler(BaseHTTPRequestHandler):
             graph = body.get("graph") if isinstance(body, dict) else None
             if isinstance(graph, dict) and graph.get("uses"):
                 hub.use(graph, self.server.plugins, self.server.store)
-            if route is not None:
+            if console and method == "GET":
+                self._stream(self.server._console())
+            elif route is not None:
                 self._json(HTTPStatus.OK, route(self.server, body))
             elif method == "GET" and path.startswith("/files/"):
                 self._file(self.server.outputs, path.removeprefix("/files/"))
@@ -589,6 +813,23 @@ class _Handler(BaseHTTPRequestHandler):
                 _error("BadRequest", None, f"{type(e).__name__}: {e}", ["see `agrotwin.serve`"]),
             )
 
+    def _stream(self, console: Console) -> None:
+        """The console's output as server-sent events while the page listens: what it keeps
+        first, then each new piece; a comment every few seconds finds a page that left."""
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        since = None
+        try:
+            while True:
+                since, data, _alive = console.read(since, 15)
+                event = f"data: {base64.b64encode(data).decode()}\n\n" if data else ":\n\n"
+                self.wfile.write(event.encode())
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
     def _has_token(self) -> bool:
         """Whether the request carries the token made when the server started: the cookie its
         page set, or `Authorization: Bearer`. Other programs of this computer and pages of
@@ -596,7 +837,8 @@ class _Handler(BaseHTTPRequestHandler):
         token = self.server.token.encode()
         bearer = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
         cookies = SimpleCookie(self.headers.get("Cookie") or "")
-        sent = [bearer, cookies[COOKIE].value if COOKIE in cookies else ""]
+        name = cookie_name(self.server.server_address[1])
+        sent = [bearer, cookies[name].value if name in cookies else ""]
         return any(s and hmac.compare_digest(s.encode(), token) for s in sent)
 
     def _body(self, method: str):
@@ -621,7 +863,9 @@ class _Handler(BaseHTTPRequestHandler):
             # `GET /api/describe` (also through `pnpm dev`'s proxy); `SameSite=Strict` means the
             # browser sends it only from this site's own pages, never from another site's.
             self.send_header(
-                "Set-Cookie", f"{COOKIE}={self.server.token}; HttpOnly; SameSite=Strict; Path=/"
+                "Set-Cookie",
+                f"{cookie_name(self.server.server_address[1])}={self.server.token}; "
+                "HttpOnly; SameSite=Strict; Path=/",
             )
         self.end_headers()
         self.wfile.write(data)

@@ -1,9 +1,9 @@
 // The page: a top bar, the palette on the left, the canvas over the map in the middle, a sidebar
-// on the right with the selected node (Info) and what the debug nodes said (Debug), as in
-// Node-RED, and a status line at the bottom.
+// on the right with the selected node (Info) and what the debug nodes said (Debug), and a
+// status line at the bottom.
 
 import { AppShell, Badge, ScrollArea, Tabs } from "@mantine/core";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useDisclosure } from "@mantine/hooks";
 import { useStore } from "../store";
 import { Inspector } from "./Inspector";
@@ -18,6 +18,11 @@ export function App() {
   const [palette, togglePalette] = useDisclosure(false);
   const [inspector, toggleInspector] = useDisclosure(false);
   const [tab, setTab] = useState<string | null>("info");
+  // The browser tab says what is open: `ndvi · agrotwin`.
+  const open = state.file?.replace(/\.twin\.ya?ml$|\.ya?ml$/, "");
+  useEffect(() => {
+    document.title = open ? `${open}${state.dirty ? " •" : ""} · agrotwin` : "agrotwin editor";
+  }, [open, state.dirty]);
   return (
     <AppShell
       header={{ height: 56 }}

@@ -135,6 +135,13 @@ export interface Added {
   scenarios: Record<string, Record<string, Replacement>>;
 }
 
+/** The twin files the server may open: those in the folder of the one it saves to. */
+export interface TwinFiles {
+  folder: string;
+  files: string[];
+  current: string;
+}
+
 /** A tick of the saved twin: what fired (`trigger` is its index), and when each fires next. */
 export interface Ticked {
   now: string;
@@ -201,7 +208,20 @@ export const api = {
   load: (text: string) => call<Graph>("POST", "/api/load", { text }),
   dump: (graph: Graph) => call<{ text: string }>("POST", "/api/dump", { graph }),
   twin: () => call<Graph>("GET", "/api/twin"),
-  saveTwin: (graph: Graph) => call<{ text: string }>("PUT", "/api/twin", { graph }),
+  saveTwin: (graph: Graph) => call<{ text: string; stamp: number }>("PUT", "/api/twin", { graph }),
+  /** The `.twin.yaml` files in the twin file's folder, and the one open. */
+  twins: () => call<TwinFiles>("GET", "/api/twins"),
+  /** Makes `name`, a file of that folder, the twin file the server saves to. */
+  openTwin: (name: string) => call<{ graph: Graph; stamp: number }>("POST", "/api/twins/open", { name }),
+  /** Renames `from` (default: the twin open) to `to` in that folder; `olive grove` is enough. */
+  renameTwin: (to: string, from?: string) => call<TwinFiles & { name: string }>("POST", "/api/twins/rename", { to, from }),
+  /** Opens a new, empty twin `name` of that folder; the first Save writes it. */
+  newTwin: (name: string) => call<TwinFiles>("POST", "/api/twins/new", { name }),
+  /** When the twin file last changed (`null` while there is none). */
+  twinStamp: () => call<{ stamp: number | null }>("GET", "/api/twin/stamp"),
+  /** Starts the console's shell (or sizes it); 404 when the server has no console. */
+  consoleStart: (cols: number, rows: number) => call<{ folder: string }>("POST", "/api/console", { cols, rows }),
+  consoleInput: (data: string) => call<object>("POST", "/api/console/input", { data }),
   /** What the graph's debug entries show now, from the data kept next to the twin. */
   debug: (graph: Graph) => call<{ lines: DebugLine[] }>("POST", "/api/debug", { graph }),
   /** Sends inject `index` of the graph to its live input, kept with its readings. */
@@ -209,4 +229,8 @@ export const api = {
   /** Keeps a GeoTIFF as the data of input node `id`; answers the params that place it. */
   importRaster: (id: string, filename: string, data: string) =>
     call<{ params: Record<string, unknown>; file: string; nodes?: string[] }>("POST", "/api/import", { id, filename, data }),
+  /** The models added on this computer (`~/.agrotwin/models.yaml`), and those that did not load. */
+  models: () => call<{ models: { op: string; ref: string }[]; errors: { op: string; ref: string; detail: string }[] }>("GET", "/api/models"),
+  /** Adds a model by its HuggingFace link: fetched, pinned to its commit and kept for every twin. */
+  addModel: (ref: string) => call<{ op: string; ref: string }>("POST", "/api/models", { ref }),
 };

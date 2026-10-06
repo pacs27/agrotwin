@@ -1,4 +1,4 @@
-// HTTP, as in Node-RED: a route you can read at a glance (`POST /rain`, `GET /ndvi`), the URL it
+// HTTP: a route you can read at a glance (`POST /rain`, `GET /ndvi`), the URL it
 // has while the twin runs (`agrotwin run`) and a request to try it with.
 // HTTP readings is an `http/webhook@1` node; its message is mapped by clicking the fields of an
 // example. HTTP in and HTTP out are cards on the canvas (`graph.ts`, `httpCards`): HTTP out an
@@ -15,6 +15,7 @@ import { read, show } from "../params";
 import { answerAt, change, remove, select, setLooseCard, type State } from "../store";
 import { CommitInput } from "./fields";
 import { EngineAlert } from "./Prose";
+import { Info, InfoLine } from "./Info";
 
 /** Where `agrotwin run` listens unless given `--port`. */
 const RUN_PORT = 8766;
@@ -161,9 +162,15 @@ function Sensors({ n, state, bad, suggest }: { n: IrNode; state: State; bad: str
   };
   return (
     <Stack gap={4}>
-      <Text size="sm" fw={500}>
-        Where each sensor is
-      </Text>
+      <Group justify="space-between" wrap="nowrap">
+        <Text size="sm" fw={500}>
+          Where each sensor is
+        </Text>
+        <Info label="About sensors">
+          <InfoLine>A new sensor starts in the middle of your field; write where it really is.</InfoLine>
+          <InfoLine>Without sensors the readings are one value with no place.</InfoLine>
+        </Info>
+      </Group>
       {names.map((who) => (
         <Group key={who} gap={6} wrap="nowrap">
           <Code style={{ flexShrink: 0 }}>{who}</Code>
@@ -203,9 +210,6 @@ function Sensors({ n, state, bad, suggest }: { n: IrNode; state: State; bad: str
           Add
         </Button>
       </Group>
-      <Text size="xs" c="dimmed">
-        A new sensor starts in the middle of your field; write where it really is. Without sensors the readings are one value with no place.
-      </Text>
     </Stack>
   );
 }
@@ -383,10 +387,35 @@ function useEndpoint(i: number, state: State) {
   return { e, mine, bad, format, path, set, url };
 }
 
+/** What a request to the route of endpoint `e` may bring: the plot, and the query words. */
+function Brings({ e, state }: { e: Endpoint; state: State }) {
+  const query = state.describe?.endpoints?.query ?? [];
+  return (
+    <Box>
+      <Text size="sm" fw={600} mb={4}>
+        What a request may bring
+      </Text>
+      <Stack gap={4}>
+        {e.shape && (
+          <Text size="xs">
+            <Code>bbox</Code> or a POSTed GeoJSON: the plot, in place of <b>{e.shape}</b> as drawn
+          </Text>
+        )}
+        {query
+          .filter((q) => q.name !== "bbox")
+          .map((q) => (
+            <Text key={q.name} size="xs">
+              <Code>{q.name}</Code> <Text span c="dimmed" size="xs">{q.what.replace(/`/g, "")}</Text>
+            </Text>
+          ))}
+      </Stack>
+    </Box>
+  );
+}
+
 /** The route of an HTTP in: its path, its URL and what a request to it may say. */
 function InRoute({ i, state }: { i: number; state: State }) {
   const { e, mine, bad, path, set, url } = useEndpoint(i, state);
-  const query = state.describe?.endpoints?.query ?? [];
   const curl = `curl -X POST ${runUrl(path)} -d @plot.geojson`;
   return (
     <Stack gap={10}>
@@ -404,25 +433,6 @@ function InRoute({ i, state }: { i: number; state: State }) {
         />
       </Group>
       <UrlLine url={url} open />
-      <Box>
-        <Text size="xs" fw={700} tt="uppercase" c="dimmed" mb={4} style={{ letterSpacing: "0.06em" }}>
-          What a request may bring
-        </Text>
-        <Stack gap={4}>
-          {e.shape && (
-            <Text size="xs">
-              <Code>bbox</Code> or a POSTed GeoJSON: the plot, in place of <b>{e.shape}</b> as drawn
-            </Text>
-          )}
-          {query
-            .filter((q) => q.name !== "bbox")
-            .map((q) => (
-              <Text key={q.name} size="xs">
-                <Code>{q.name}</Code> <Text span c="dimmed" size="xs">{q.what.replace(/`/g, "")}</Text>
-              </Text>
-            ))}
-        </Stack>
-      </Box>
       {e.shape && (
         <Group gap={4} wrap="nowrap">
           <Code style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{curl}</Code>
@@ -512,9 +522,6 @@ export function HttpOut({ n, state }: { n: IrNode; state: State }) {
   const mine = (state.graph.endpoints ?? []).map((e, i) => [e, i] as const).filter(([e]) => e.layer === n.id);
   return (
     <Stack gap={6}>
-      <Text size="xs" fw={700} tt="uppercase" c="dimmed" style={{ letterSpacing: "0.06em" }}>
-        HTTP
-      </Text>
       {mine.map(([e, i]) => (
         <UnstyledButton key={i} className="step-row" onClick={() => select(`http:in:${i}`)}>
           <Group gap={8} wrap="nowrap">
@@ -528,22 +535,23 @@ export function HttpOut({ n, state }: { n: IrNode; state: State }) {
           </Group>
         </UnstyledButton>
       ))}
-      <Button variant="default" fullWidth justify="flex-start" leftSection={<IconPlus size={15} />} onClick={() => answerAt(n.id)}>
-        {mine.length ? "Answer at another URL" : "Answer at a URL (HTTP in → HTTP out)"}
+      <Button
+        variant="default"
+        fullWidth
+        justify="flex-start"
+        leftSection={<IconPlus size={15} />}
+        onClick={() => answerAt(n.id)}
+        title="Adds an HTTP in (the route) and an HTTP out (the answer) around this step: while the twin runs, a request gives it as it is then — an image, a GeoTIFF, GeoJSON or a value."
+      >
+        {mine.length ? "Answer at another URL" : "Answer at a URL"}
       </Button>
-      {!mine.length && (
-        <Text size="xs" c="dimmed">
-          Adds an HTTP in (the route) and an HTTP out (the answer) around this step: while the twin runs, a request gives
-          it as it is then — an image, a GeoTIFF, GeoJSON or a value.
-        </Text>
-      )}
     </Stack>
   );
 }
 
 // --- the twin's routes ---------------------------------------------------------------------
 
-export function CardHead({ id, title, verb }: { id: string; title: string; verb?: "GET" | "POST" | "GET·POST" }) {
+export function CardHead({ id, title, verb, info }: { id: string; title: string; verb?: "GET" | "POST" | "GET·POST"; info?: React.ReactNode }) {
   return (
     <Group justify="space-between" wrap="nowrap" gap={6}>
       <Group gap={8} wrap="nowrap">
@@ -551,6 +559,7 @@ export function CardHead({ id, title, verb }: { id: string; title: string; verb?
         <Title order={4}>{title}</Title>
       </Group>
       <Group gap={2} wrap="nowrap">
+        {info && <Info>{info}</Info>}
         <Tooltip label="Delete (⌫)">
           <ActionIcon variant="subtle" color="gray" onClick={() => remove(id)} aria-label="Delete">
             <IconTrash size={16} />
@@ -576,26 +585,35 @@ export function CardPanel({ id, state }: { id: string; state: State }) {
     const other = card.kind === "in" ? `http:out:${i}` : `http:in:${i}`;
     return (
       <Stack gap="md" p="md">
-        <CardHead id={id} title={card.kind === "in" ? "HTTP in" : "HTTP out"} verb={card.kind === "in" ? (e.shape ? "GET·POST" : "GET") : undefined} />
-        <Text size="sm">
-          {card.kind === "in" ? (
+        <CardHead
+          id={id}
+          title={card.kind === "in" ? "HTTP in" : "HTTP out"}
+          verb={card.kind === "in" ? (e.shape ? "GET·POST" : "GET") : undefined}
+          info={
             <>
-              A request to this route runs the flow and is answered by its{" "}
-              <UnstyledButton onClick={() => select(other)} style={{ textDecoration: "underline" }}>
-                HTTP out
-              </UnstyledButton>
-              , with <b>{e.layer}</b>.
+              <InfoLine>
+                {card.kind === "in" ? (
+                  <>
+                    A request to this route runs the flow and is answered by its{" "}
+                    <UnstyledButton onClick={() => select(other)} style={{ textDecoration: "underline" }}>
+                      HTTP out
+                    </UnstyledButton>
+                    , with <b>{e.layer}</b>.
+                  </>
+                ) : (
+                  <>
+                    Answers the request of its{" "}
+                    <UnstyledButton onClick={() => select(other)} style={{ textDecoration: "underline" }}>
+                      HTTP in
+                    </UnstyledButton>{" "}
+                    (<Code>/{urlPath(e.path)}</Code>) with <b>{e.layer}</b>, as it is then.
+                  </>
+                )}
+              </InfoLine>
+              {card.kind === "in" && <Brings e={e} state={state} />}
             </>
-          ) : (
-            <>
-              Answers the request of its{" "}
-              <UnstyledButton onClick={() => select(other)} style={{ textDecoration: "underline" }}>
-                HTTP in
-              </UnstyledButton>{" "}
-              (<Code>/{urlPath(e.path)}</Code>) with <b>{e.layer}</b>, as it is then.
-            </>
-          )}
-        </Text>
+          }
+        />
         {card.kind === "in" ? <InRoute i={i} state={state} /> : <OutFormat i={i} state={state} />}
       </Stack>
     );
@@ -603,7 +621,18 @@ export function CardPanel({ id, state }: { id: string; state: State }) {
   const loose = state.loose.find((c) => c.id === id)!;
   return (
     <Stack gap="md" p="md">
-      <CardHead id={id} title={card.kind === "in" ? "HTTP in" : "HTTP out"} verb={card.kind === "in" ? "GET" : undefined} />
+      <CardHead
+        id={id}
+        title={card.kind === "in" ? "HTTP in" : "HTTP out"}
+        verb={card.kind === "in" ? "GET" : undefined}
+        info={
+          <InfoLine>
+            {card.kind === "in"
+              ? "A request to its route runs the flow and is answered by the HTTP out after it. Into a Shape, a request may also bring the plot (?bbox= or a POSTed GeoJSON)."
+              : "Answers the request of the HTTP in before it in the flow with the step wired into it: an image, a GeoTIFF, GeoJSON or a value."}
+          </InfoLine>
+        }
+      />
       {card.kind === "in" && (
         <CommitInput
           size="sm"
@@ -615,17 +644,15 @@ export function CardPanel({ id, state }: { id: string; state: State }) {
           commit={(t) => setLooseCard({ ...loose, path: t.trim() || undefined })}
         />
       )}
-      <Text size="sm">
+      <Text size="sm" c="dimmed">
         {card.kind === "in"
           ? loose.wired
-            ? `It goes into ${loose.wired}. Now wire what the flow gives into an HTTP out: it answers this request.`
-            : "Wire its dot into where the flow starts. Into a Shape, a request may also bring the plot (?bbox= or a POSTed GeoJSON)."
+            ? "Next: wire what the flow gives into an HTTP out."
+            : "Wire its dot into where the flow starts."
           : loose.wired
-            ? `${loose.wired} goes into it. Now an HTTP in before it in the flow: its route is where this answers.`
-            : "Wire a step's dot into it: it answers the request of the HTTP in before it with that step — an image, a GeoTIFF, GeoJSON or a value."}
-      </Text>
-      <Text size="xs" c="dimmed">
-        Not saved until it has its pair.
+            ? "Next: an HTTP in before it in the flow."
+            : "Wire a step's dot into it."}{" "}
+        Saved once it has its pair.
       </Text>
     </Stack>
   );

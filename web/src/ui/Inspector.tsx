@@ -39,11 +39,14 @@ import { shapeSlot, slots } from "../editor";
 import { newest, sectorColor, specWords } from "../explain";
 import { givesShapeOut, nextOps } from "../next";
 import { isCard, node, paramAt, readReplacement, rename, scenarioAt, setParam, setReplacement, showReplacement, type IrNode } from "../graph";
-import { multiline, placeholder, read, show } from "../params";
+import { multiline, placeholder, read, show, widgetOf } from "../params";
 import { addNext, change, drawField, fresh, loadField, paletteOf, remove, run, select, setPalette, showStep, status, type State } from "../store";
-import { CodeArea, CommitArea, CommitInput } from "./fields";
+import { CommitArea, CommitInput } from "./fields";
+import { ParamControl } from "./ParamControl";
+import { CodeEditor, PythonView } from "./CodeEditor";
 import { CardPanel, HttpIn, HttpOut, isLive, MAPPED } from "./Http";
 import { EngineAlert, Prose } from "./Prose";
+import { Info, InfoLine } from "./Info";
 import { TwinPanel } from "./TwinPanel";
 import { isSide } from "../sides";
 import { SidePanel } from "./Sides";
@@ -305,27 +308,28 @@ function ParamField({ n, p, op, bad, state }: { n: IrNode; p: Param; op: OpDoc |
     return <CommitInput {...common} type="date" value={show(value).slice(0, 10)} />;
   }
   if (p.schema?.contentMediaType === "text/x-python") {
+    const inputs = (n.inputs ?? []).filter(Boolean).map((id) => ({ id, shape: state.specs[id]?.kind === "shape" }));
     return (
-      <CodeArea
-        {...common}
+      <CodeEditor
+        label={label}
+        error={bad}
+        inputs={inputs}
         value={typeof value === "string" ? value : ""}
         commit={(text) => change(setParam(state.graph, n.id, p.name, text))}
-        description="Runs sealed off from your computer: numpy as np, math and scipy.ndimage as ndimage; Ctrl+Enter or leaving the box runs it."
-        inputWrapperOrder={["label", "description", "input", "error"]}
       />
     );
   }
-  const words = p.schema?.enum?.filter((w): w is string => typeof w === "string");
-  if (words?.length) {
-    const fallback = typeof p.default === "string" ? p.default : null;
+  const widget = widgetOf(p);
+  if (widget.kind !== "text") {
     return (
-      <Select
+      <ParamControl
+        p={p}
+        widget={widget}
+        value={value}
         label={label}
         error={common.error}
-        data={words.map((w) => ({ value: w, label: w === fallback ? `${w.toUpperCase()} (default)` : w.toUpperCase() }))}
-        value={typeof value === "string" && words.includes(value) ? value : fallback}
-        allowDeselect={false}
-        onChange={(w) => w && change(setParam(state.graph, n.id, p.name, w))}
+        variables={state.describe?.variables ?? []}
+        commit={(v) => change(setParam(state.graph, n.id, p.name, v))}
       />
     );
   }
@@ -441,6 +445,13 @@ function NodePanel({ n, state }: { n: IrNode; state: State }) {
               else change(done, to.trim());
             }}
           />
+          {op && (
+            <Info label="What this step does">
+              <InfoLine>
+                <Prose text={op.help || op.summary} />
+              </InfoLine>
+            </Info>
+          )}
           <Tooltip label="Delete (⌫)">
             <ActionIcon variant="subtle" color="gray" onClick={() => remove(n.id)} aria-label="Delete">
               <IconTrash size={16} />
@@ -458,11 +469,7 @@ function NodePanel({ n, state }: { n: IrNode; state: State }) {
             {subtitle}
           </Text>
         </Group>
-        {op ? (
-          <Text size="sm" c="dimmed" mt={8}>
-            <Prose text={op.help || op.summary} />
-          </Text>
-        ) : (
+        {!op && (
           <Text size="sm" c="dimmed" mt={8}>
             Not an op this engine knows (see the error).
           </Text>
@@ -590,15 +597,16 @@ function FunctionCode({ fn }: { fn: NonNullable<OpDoc["function"]> }) {
         </Accordion.Control>
         <Accordion.Panel>
           <Stack gap={6}>
-            <Text size="xs" c="dimmed">
-              Your own Python, in <Code>{fn.file}</Code>. Edit it in your editor; the twin only names it, so sharing the twin never shares or runs this code.
-            </Text>
-            <Text size="xs" c="dimmed">
-              SHA-256 <Code>{fn.sha256.slice(0, 16)}</Code>
-            </Text>
-            <Code block className="function-code">
-              {fn.code}
-            </Code>
+            <Group justify="space-between" wrap="nowrap">
+              <Code style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{fn.file}</Code>
+              <Info label="About this code">
+                <InfoLine>Your own Python, in this file. Edit it in your editor; the twin only names it, so sharing the twin never shares or runs this code.</InfoLine>
+                <InfoLine>
+                  SHA-256 <Code>{fn.sha256.slice(0, 16)}</Code>
+                </InfoLine>
+              </Info>
+            </Group>
+            <PythonView code={fn.code} />
           </Stack>
         </Accordion.Panel>
       </Accordion.Item>

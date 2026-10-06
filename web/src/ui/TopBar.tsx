@@ -1,4 +1,4 @@
-// The top bar: the brand, the twin's file (new, open, save), the scenario on show and the colour
+// The top bar: the brand, the twin's file (new, the twin open by name, save), the scenario on show and the colour
 // scheme.
 
 import {
@@ -7,7 +7,6 @@ import {
   Burger,
   Button,
   Divider,
-  FileButton,
   Group,
   Kbd,
   Modal,
@@ -18,19 +17,19 @@ import {
   useComputedColorScheme,
   useMantineColorScheme,
 } from "@mantine/core";
-import { useDisclosure } from "@mantine/hooks";
+import { useState } from "react";
 import {
   IconDeviceFloppy,
   IconDownload,
   IconFilePlus,
-  IconFolderOpen,
   IconLayoutSidebarRight,
   IconMoon,
   IconPlant2,
   IconPlayerPlayFilled,
   IconSun,
 } from "@tabler/icons-react";
-import { openEmpty, openFile, runAll, save, showScenario, type State } from "../store";
+import { openEmpty, runAll, save, showScenario, type State } from "../store";
+import { TwinPicker } from "./TwinPicker";
 
 const mod = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl";
 
@@ -42,11 +41,15 @@ interface Props {
 }
 
 export function TopBar({ state, palette, togglePalette, toggleInspector }: Props) {
-  const [asking, ask] = useDisclosure(false);
+  // What waits for "lose the changes?" (New, or opening another twin), when there are some.
+  const [pending, setPending] = useState<{ title: string; go: () => void } | null>(null);
   const { setColorScheme } = useMantineColorScheme();
   const scheme = useComputedColorScheme("light");
   const scenarios = Object.keys(state.graph.scenarios ?? {});
-  const fresh = () => (state.graph.nodes.length && state.dirty ? ask.open() : openEmpty());
+  const careful = (title: string, go: () => void) =>
+    state.graph.nodes.length && state.dirty ? setPending({ title, go }) : go();
+  const fresh = () => careful("Start an empty twin?", openEmpty);
+  const twins = state.twins;
 
   return (
     <Group h="100%" px="md" gap="sm" wrap="nowrap">
@@ -68,19 +71,11 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
             New
           </Button>
         </Tooltip>
-        <FileButton onChange={(f) => f && void openFile(f)} accept=".yaml,.yml">
-          {(props) => (
-            <Tooltip label="Open a .twin.yaml">
-              <Button {...props} variant="subtle" color="gray" size="compact-sm" leftSection={<IconFolderOpen size={16} />}>
-                Open
-              </Button>
-            </Tooltip>
-          )}
-        </FileButton>
+        <TwinPicker state={state} careful={careful} />
         <Tooltip
           label={
             <>
-              {state.twinFile ? "Save the twin file, written canonically by the engine" : "Download the twin as field.twin.yaml"}{" "}
+              {state.twinFile ? `Save to ${twins ? `${twins.folder}/${twins.current}` : "the twin file"}, written canonically by the engine` : "Download the twin as field.twin.yaml"}{" "}
               <Kbd size="xs">{mod}</Kbd> <Kbd size="xs">S</Kbd>
             </>
           }
@@ -138,22 +133,22 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
         </ActionIcon>
       </Group>
 
-      <Modal opened={asking} onClose={ask.close} title="Start an empty twin?" centered size="sm">
+      <Modal opened={!!pending} onClose={() => setPending(null)} title={pending?.title} centered size="sm">
         <Text size="sm" c="dimmed">
           The changes since the last save are lost.
         </Text>
         <Group justify="flex-end" mt="lg">
-          <Button variant="default" onClick={ask.close}>
+          <Button variant="default" onClick={() => setPending(null)}>
             Keep editing
           </Button>
           <Button
             color="red"
             onClick={() => {
-              ask.close();
-              openEmpty();
+              pending?.go();
+              setPending(null);
             }}
           >
-            Start empty
+            Lose them
           </Button>
         </Group>
       </Modal>

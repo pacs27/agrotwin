@@ -1,27 +1,23 @@
-// The twin itself, shown when no node is selected: how the editor works, what the engine refused,
+// The twin itself, shown when no node is selected: how the editor works (in its ⓘ), what the engine refused,
 // and the twin's scenarios (the layers each replaces). What the twin does with its layers (URLs,
 // outputs, debug, inject) is on the canvas, as nodes (`sides.ts`).
 
-import { ActionIcon, Badge, Box, Button, Group, Paper, Stack, Text, TextInput, ThemeIcon, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Box, Button, Group, Paper, Stack, Text, TextInput, Title, Tooltip } from "@mantine/core";
 import { IconEye, IconEyeOff, IconPlus, IconTrash } from "@tabler/icons-react";
 import { useState } from "react";
 import { addScenario, removeScenario, scenarioAt, showReplacement } from "../graph";
 import { change, showScenario, status, type State } from "../store";
 import { EngineAlert } from "./Prose";
+import { Info, InfoLine } from "./Info";
 
-function Heading({ title, hint, children }: { title: string; hint: React.ReactNode; children?: React.ReactNode }) {
+function Heading({ title, info }: { title: string; info: React.ReactNode }) {
   return (
-    <Box>
-      <Group justify="space-between" mb={4}>
-        <Text size="xs" fw={700} tt="uppercase" c="dimmed" style={{ letterSpacing: "0.06em" }}>
-          {title}
-        </Text>
-        {children}
-      </Group>
-      <Text size="xs" c="dimmed">
-        {hint}
+    <Group justify="space-between" wrap="nowrap">
+      <Text size="xs" fw={700} tt="uppercase" c="dimmed" style={{ letterSpacing: "0.06em" }}>
+        {title}
       </Text>
-    </Box>
+      <Info label={`About ${title.toLowerCase()}`}>{info}</Info>
+    </Group>
   );
 }
 
@@ -40,7 +36,7 @@ function Scenarios({ state }: { state: State }) {
     <Stack gap="sm">
       <Heading
         title="Scenarios"
-        hint="The same twin with some layers replaced by a number or by another layer. Only what reads a replaced layer is computed again."
+        info={<InfoLine>The same twin with some layers replaced by a number or by another layer. Only what reads a replaced layer is computed again.</InfoLine>}
       />
       {Object.entries(g.scenarios ?? {}).map(([s, rs]) => {
         const on = s === state.scenario;
@@ -112,28 +108,36 @@ export function TwinPanel({ state }: { state: State }) {
   const loose = state.error && !state.failed && !scenarioAt(state.error.where) ? state.error : undefined;
   return (
     <Stack gap="lg" p="md">
-      <Box>
-        <Text fw={700} size="lg">
-          How it works
-        </Text>
-        <Stack gap={6} mt={8}>
+      <Group justify="space-between" wrap="nowrap" align="flex-start">
+        <Box miw={0}>
+          <Group gap={8} wrap="nowrap">
+            <Title order={4} style={{ overflowWrap: "anywhere" }}>
+              {state.file ? state.file.replace(/\.twin\.ya?ml$|\.ya?ml$/, "") : "Twin"}
+            </Title>
+            {state.graph.flow != null && (
+              <Tooltip label="This twin is a flow: other twins use it as one step">
+                <Badge size="sm" variant="light" color="violet">
+                  flow
+                </Badge>
+              </Tooltip>
+            )}
+          </Group>
+          <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+            {state.file
+              ? state.twinFile && state.twins
+                ? `${state.twins.folder}/${state.file}`
+                : `${state.file}, from this computer (Save downloads it)`
+              : "Not saved to a file yet"}
+          </Text>
+        </Box>
+        <Info>
           {HOW.map(([b, rest], i) => (
-            <Group key={i} gap={8} wrap="nowrap" align="flex-start">
-              <ThemeIcon size={20} radius="xl" variant="light">
-                <Text size="xs" fw={700}>
-                  {i + 1}
-                </Text>
-              </ThemeIcon>
-              <Text size="sm" c="dimmed">
-                <Text span fw={600} c="var(--mantine-color-text)">
-                  {b}
-                </Text>{" "}
-                {rest}
-              </Text>
-            </Group>
+            <InfoLine key={i}>
+              <b>{b}</b> {rest}
+            </InfoLine>
           ))}
-        </Stack>
-      </Box>
+        </Info>
+      </Group>
       {loose && <EngineAlert error={loose} />}
       {state.error && state.failed && (
         <Text size="sm" c="red">

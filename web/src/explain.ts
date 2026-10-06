@@ -15,6 +15,7 @@ const SECTOR_COLORS: Record<string, string> = {
   vector: SHAPE_COLOR,
   raster: "#a585e0",
   functions: "#e0a14f",
+  models: "#d6609a",
   plugins: "#8a9bb3",
 };
 

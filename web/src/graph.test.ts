@@ -130,10 +130,14 @@ describe("graph", () => {
   it("lays nodes out in columns by their longest path from a source", () => {
     const at = layers(field());
     expect(at.get("ndvi")?.[0]).toBe(0);
-    expect(at.get("et0")?.[0]).toBe(0);
     expect(at.get("kc")?.[0]).toBe(1);
     expect(at.get("etc")?.[0]).toBe(2);
-    expect(new Set([at.get("ndvi")?.[1], at.get("et0")?.[1]])).toEqual(new Set([0, 1]));
+    // A source read only later sits just before the step that reads it, below the others there.
+    expect(at.get("et0")).toEqual([1, 1]);
+    // A chain stays on one row; a step with two inputs goes between them.
+    expect(at.get("ndvi")?.[1]).toBe(0);
+    expect(at.get("kc")?.[1]).toBe(0);
+    expect(at.get("etc")?.[1]).toBe(0.5);
     // A cycle the engine will refuse still gets a place.
     const cyclic: Graph = { ir: "agrotwin/1", nodes: [{ id: "a", op: "core/expr@1", inputs: ["a"] }] };
     expect(layers(cyclic).has("a")).toBe(true);

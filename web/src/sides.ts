@@ -1,5 +1,4 @@
-// What a twin does with its layers, drawn as Node-RED draws it: nodes on the canvas wired to the
-// steps. Each is a view of an entry of the twin's own blocks, and wiring one writes that entry
+// What a twin does with its layers, drawn as nodes on the canvas wired to the steps. Each is a view of an entry of the twin's own blocks, and wiring one writes that entry
 // back; nothing here is new IR, and the engine still reads and checks every entry.
 //
 // | node     | ports            | entry it stands for                                            |

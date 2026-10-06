@@ -61,7 +61,10 @@ web:
 
 # The engine over local HTTP with the web editor, on http://127.0.0.1:8765. Results are kept in
 # ~/.cache/agrotwin, so running a layer again reads what did not change instead of downloading it.
+# The Console tab under the map is a shell in ~/agrotwin (made with an AGENTS.md if missing), where
+# a coding assistant (`codex`, `claude`...) builds the twin with you; its field.twin.yaml is the
+# twin when no file is given.
 editor *args: web
-    uv run --project bindings/python agrotwin serve --web web/dist --cache ~/.cache/agrotwin {{args}}
+    uv run --project bindings/python --with "huggingface_hub>=0.24" agrotwin serve --web web/dist --cache ~/.cache/agrotwin --console ~/agrotwin {{args}}
 
 check: fmt lint deny test conformance web

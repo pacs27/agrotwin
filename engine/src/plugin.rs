@@ -105,6 +105,11 @@ pub trait Operator: Send + Sync {
         None
     }
 
+    /// For a model op: its card, which `describe` reads its name, inputs and classes from.
+    fn card(&self) -> Option<&crate::model::ModelCard> {
+        None
+    }
+
     /// Pixels of neighborhood on each side that `compute` reads beyond the pixels it returns.
     /// The executor widens the window by this much and keeps only the pixels asked for, so the
     /// result does not depend on where the tiles are cut. Zero for a pointwise op.

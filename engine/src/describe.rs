@@ -163,6 +163,11 @@ pub const SECTORS: &[(&str, &str, &str)] = &[
         "Functions",
         "Your own code on maps, points and shapes: Python written in the twin (it runs sealed off from your computer, so it can be shared), and your own functions installed in ~/.agrotwin/functions (GDAL and anything else; a shared twin only names them).",
     ),
+    (
+        "models",
+        "Models",
+        "Trained models shared on HuggingFace (ONNX weights and a card, never code): add one by its link and it is kept for every twin; a twin that uses it pins the exact version.",
+    ),
     ("plugins", "Plugins", "Ops added by a plugin."),
 ];
 
@@ -501,7 +506,7 @@ fn crs() -> Param {
     param(
         "crs",
         "Coordinate reference system, as an EPSG code.",
-        json!({"type": "string", "pattern": "^EPSG:[1-9][0-9]*$", "examples": ["EPSG:4326", "EPSG:25830"]}),
+        json!({"type": "string", "pattern": "^EPSG:[1-9][0-9]*$", "examples": ["EPSG:4326", "EPSG:3857", "EPSG:25829", "EPSG:25830", "EPSG:25831", "EPSG:32630"]}),
     )
     .reads(&[
         (json!("epsg:32630"), json!("EPSG:32630")),
@@ -514,7 +519,7 @@ fn resolution() -> Param {
     param(
         "resolution",
         "Pixel size with its unit, `m` or `deg`, in the unit of the CRS.",
-        json!({"type": "string", "examples": ["10m", "0.0001deg"]}),
+        json!({"type": "string", "examples": ["1m", "5m", "10m", "20m", "30m", "100m", "0.0001deg"]}),
     )
     .reads(&[
         (json!("10 m"), json!("10m")),
@@ -540,7 +545,7 @@ fn to_freq(summary: &str) -> Param {
     param(
         "to",
         summary,
-        json!({"type": "string", "examples": ["P1D", "P1W", "P1M"]}),
+        json!({"type": "string", "examples": ["PT1H", "P1D", "P1W", "P1M", "P1Y"]}),
     )
     .required()
 }
@@ -752,7 +757,7 @@ fn build() -> Vec<Op> {
                 param(
                     "to",
                     "`zones` for `dim: space`; the period for `dim: time` (an ISO 8601 duration).",
-                    json!({"type": "string", "examples": ["zones", "P1D", "P1M"]}),
+                    json!({"type": "string", "examples": ["zones", "PT1H", "P1D", "P1W", "P1M", "P1Y"]}),
                 )
                 .required(),
                 param(
@@ -761,7 +766,7 @@ fn build() -> Vec<Op> {
                         "The statistic: {}; by default the catalog's `cell_methods` for the variable.",
                         stats::STATS_HELP
                     ),
-                    json!({"type": "string", "pattern": "^(mean|sum|min|max|count|p[1-9][0-9]?)$"}),
+                    json!({"type": "string", "pattern": "^(mean|sum|min|max|count|p[1-9][0-9]?)$", "examples": ["mean", "sum", "min", "max", "count", "p10", "p50", "p90"]}),
                 )
                 .reads(&[
                     (json!("median"), json!("p50")),
@@ -817,7 +822,7 @@ fn build() -> Vec<Op> {
             vec![param(
                 "for",
                 "How long the input must hold: an ISO 8601 duration with a single unit.",
-                json!({"type": "string", "examples": ["PT30M", "PT2H", "P2D", "P1W"]}),
+                json!({"type": "string", "examples": ["PT30M", "PT1H", "PT2H", "PT6H", "P1D", "P2D", "P1W"]}),
             )
             .required()
             .reads(&[
@@ -915,7 +920,7 @@ fn build() -> Vec<Op> {
                 param(
                     "headland",
                     "Points closer than this to the edge of the field go; in the units of the points' CRS.",
-                    json!({"type": "string", "examples": ["15m"]}),
+                    json!({"type": "string", "examples": ["5m", "10m", "15m", "20m", "30m"]}),
                 )
                 .reads(&[(json!("15 m"), json!("15m"))]),
             ],
@@ -975,7 +980,7 @@ fn build() -> Vec<Op> {
             vec![param(
                 "distance",
                 "How far to grow the shape, in metres; negative shrinks it.",
-                json!({"type": "string", "pattern": "^-?[0-9.]+m$", "examples": ["10m", "-10m"]}),
+                json!({"type": "string", "pattern": "^-?[0-9.]+m$", "examples": ["-10m", "-5m", "5m", "10m", "20m"]}),
             )
             .required()
             .reads(&[(json!("-10 metres"), json!("-10m")), (json!(10), json!("10m"))])],
@@ -1045,7 +1050,7 @@ fn build() -> Vec<Op> {
             vec![param(
                 "tolerance",
                 "Corners closer than this to the line between their neighbours go, in metres.",
-                json!({"type": "string", "pattern": "^[0-9.]+m$", "examples": ["2m"]}),
+                json!({"type": "string", "pattern": "^[0-9.]+m$", "examples": ["1m", "2m", "5m", "10m"]}),
             )
             .required()
             .reads(&[(json!("2 metres"), json!("2m")), (json!(2), json!("2m"))])],
@@ -1134,7 +1139,7 @@ fn build() -> Vec<Op> {
                 param(
                     "width",
                     "The width of a strip, a whole number of the machine's widths and wide enough for the combine (50 m or more).",
-                    json!({"type": "string"}),
+                    json!({"type": "string", "pattern": "^[0-9.]+m$", "examples": ["50m", "54m", "72m"]}),
                 )
                 .required()
                 .reads(&[(json!("54 metres"), json!("54m"))]),
@@ -1158,7 +1163,7 @@ fn build() -> Vec<Op> {
                 param(
                     "units",
                     "The units of the rates (UCUM: `kg/ha`, `{seed}/ha`).",
-                    json!({"type": "string"}),
+                    json!({"type": "string", "examples": ["kg/ha", "{seed}/ha", "L/ha", "t/ha"]}),
                 )
                 .required(),
             ],
@@ -1277,19 +1282,19 @@ fn live_ops() -> Vec<Op> {
             param(
                 "freq",
                 "Steps at this frequency, each the `stat` of its readings; without it a step at each reading's time.",
-                json!({"type": "string", "examples": ["PT15M", "PT1H", "P1D"]}),
+                json!({"type": "string", "examples": ["PT5M", "PT15M", "PT1H", "P1D"]}),
             )
             .reads(&[(json!("hourly"), json!("PT1H")), (json!("daily"), json!("P1D"))]),
             param(
                 "stat",
                 &format!("How the readings of a step are summed up: {}; by default the catalog's for the variable over time, else mean.", crate::live::STAT_HELP),
-                json!({"type": "string", "examples": ["mean", "sum", "max", "last"]}),
+                json!({"type": "string", "examples": ["mean", "sum", "min", "max", "count", "last", "p90"]}),
             )
             .reads(&[(json!(" Max "), json!("max")), (json!("LAST"), json!("last"))]),
             param(
                 "keep",
                 "How far back readings are kept.",
-                json!({"type": "string", "examples": ["P7D", "P30D", "P1Y"]}),
+                json!({"type": "string", "examples": ["P7D", "P30D", "P90D", "P1Y"]}),
             )
             .default(json!(crate::live::KEEP))
             .reads(&[(json!("90d"), json!("P90D"))]),
@@ -1382,7 +1387,11 @@ fn area_params() -> Vec<Param> {
         param(
             name,
             summary,
-            json!({"type": "string", "examples": ["2026-09-01T00:00:00Z", "now", "now-P30D"]}),
+            json!({
+                "type": "string",
+                "anyOf": [{"format": "date-time"}, {"pattern": "^now(-P.+)?$"}],
+                "examples": ["now", "now-P7D", "now-P30D", "now-P90D", "now-P1Y", "2026-09-01T00:00:00Z"],
+            }),
         )
         .required()
         .reads(&[
@@ -1739,6 +1748,9 @@ fn plugin_op(registry: &Registry, id: &str) -> Option<Op> {
     }
     let plugin = registry.get(id)?;
     let manifest = plugin.manifest();
+    if let Some(card) = plugin.card() {
+        return Some(model_op(id, manifest, card));
+    }
     let about = plugin.about();
     let (lo, hi) = manifest.inputs;
     Some(Op {
@@ -1777,6 +1789,118 @@ fn plugin_op(registry: &Registry, id: &str) -> Option<Op> {
         function: about.cloned(),
         steps: Vec::new(),
     })
+}
+
+/// A model op as its card tells it: its name in words, one input port per band or variable (a
+/// name met twice is numbered, `red_1`, `red_2`), and what it gives, with its classes.
+fn model_op(id: &str, manifest: &crate::plugin::Manifest, card: &crate::model::ModelCard) -> Op {
+    let props = &card.stac()["properties"];
+    let input = card.inputs.first();
+    let raw: Vec<String> = input.map_or_else(Vec::new, |t| {
+        if t.bands.is_empty() {
+            t.variables
+                .iter()
+                .map(|v| v.rsplit(':').next().unwrap_or(v).to_string())
+                .collect()
+        } else {
+            t.bands.clone()
+        }
+    });
+    let mut seen = std::collections::BTreeMap::<&str, usize>::new();
+    let names: Vec<String> = raw
+        .iter()
+        .map(|n| {
+            let twice = raw.iter().filter(|m| *m == n).count() > 1;
+            let i = seen.entry(n).or_default();
+            *i += 1;
+            let n = n.to_lowercase().replace([' ', '-'], "_");
+            if twice {
+                format!("{n}_{i}")
+            } else {
+                n
+            }
+        })
+        .collect();
+    let title = {
+        let words = card.name.replace(['_', '-'], " ");
+        let mut c = words.chars();
+        c.next()
+            .map(|f| f.to_uppercase().chain(c).collect())
+            .unwrap_or(words)
+    };
+    let task = card
+        .tasks
+        .first()
+        .map_or("model", |t| t.as_str())
+        .replace('-', " ");
+    let gives = card
+        .outputs
+        .iter()
+        .flat_map(|o| o.variables.iter())
+        .map(|v| v.rsplit(':').next().unwrap_or(v).to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let classes = props["mlm:output"]
+        .as_array()
+        .and_then(|o| o.first())
+        .and_then(|o| o["classification:classes"].as_array())
+        .map(|cs| {
+            cs.iter()
+                .map(|c| format!("{} {}", c["value"], c["name"].as_str().unwrap_or("")))
+                .collect::<Vec<_>>()
+                .join(", ")
+        });
+    let mut help = props["description"]
+        .as_str()
+        .map(|d| format!("{} ", d.trim()))
+        .unwrap_or_default();
+    help.push_str(&format!(
+        "A {task} model: reads {} and gives {gives}",
+        if names.is_empty() {
+            "its inputs".to_string()
+        } else {
+            names.join(", ")
+        }
+    ));
+    if let Some(res) = &card.res {
+        help.push_str(&format!(" (trained at {res})"));
+    }
+    help.push('.');
+    if let Some(classes) = &classes {
+        help.push_str(&format!(" Classes: {classes}."));
+    }
+    if let Some(license) = props["license"].as_str() {
+        help.push_str(&format!(" License {license}."));
+    }
+    let (lo, hi) = manifest.inputs;
+    Op {
+        op: id.to_string(),
+        origin: "model",
+        title,
+        sector: "models",
+        group: None,
+        family: None,
+        also: &[],
+        qgis: None,
+        replaced_by: None,
+        summary: help.clone(),
+        help,
+        kinds: Vec::new(),
+        inputs: Inputs {
+            min: lo,
+            max: Some(hi),
+            names: if names.len() == hi { names } else { Vec::new() },
+            shapes: Vec::new(),
+            either: Vec::new(),
+        },
+        params: manifest
+            .params
+            .iter()
+            .map(|p| param(p, "", json!({})))
+            .collect(),
+        function: None,
+        steps: Vec::new(),
+    }
 }
 
 /// The whole document, for the catalog and the plugins given.

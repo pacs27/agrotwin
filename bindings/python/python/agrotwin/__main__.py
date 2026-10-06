@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import threading
 from pathlib import Path
 
-from . import _native, functions
+from . import _native, functions, hub, models
+from .console import workspace
 from .runner import CHECK, Runner, token_from_env
-from .serve import Server
+from .serve import Server, load_flows
 
 # Where flows installed for every twin live.
 FLOWS = Path.home() / ".agrotwin" / "flows"
@@ -39,6 +41,23 @@ def main(argv: list[str] | None = None) -> int:
         help=f"folder of your Python functions (repeatable; {functions.FOLDER} is always read); "
         "install only code you trust",
     )
+    serve.add_argument(
+        "--console",
+        metavar="DIR",
+        help="offer a console in DIR under the map (a workspace for a coding assistant, made if "
+        "missing; "
+        "its field.twin.yaml is the twin when none is given)",
+    )
+    ops = commands.add_parser("ops", help="the ops a twin may use, or one op in full")
+    ops.add_argument("query", nargs="?", help="an op (`sentinel2/ndvi@1`) or words to search")
+    _plugin_args(ops)
+    check = commands.add_parser("check", help="check a twin: what each node gives, or the error")
+    check.add_argument("twin", help="the .twin.yaml file to check")
+    _plugin_args(check)
+    space = commands.add_parser(
+        "workspace", help="make a folder where a coding assistant builds twins"
+    )
+    space.add_argument("folder", nargs="?", default="~/agrotwin", help="the folder (~/agrotwin)")
     run = commands.add_parser(
         "run", help="run a twin as a service: answer its endpoints, tick its triggers"
     )
@@ -87,8 +106,37 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "run":
         return _run(args)
+    if args.command == "ops":
+        return _ops(args)
+    if args.command == "check":
+        return _check(args)
+    if args.command == "workspace":
+        print(
+            f"{workspace(args.folder)}: type `codex`, `claude` or another assistant there to build a twin"
+        )
+        return 0
 
-    server = Server(
+    try:
+        server = _server(args)
+    except ValueError as e:
+        print(f"agrotwin serve: {e}", file=sys.stderr)
+        return 2
+    for path, why in server.flow_errors:
+        print(f"skipped flow {path}: {why}", file=sys.stderr)
+    print(f"agrotwin {_native.version()} serving at {server.url} (Ctrl-C stops)", flush=True)
+    if server.console is not None:
+        print(f"console in {server.console.folder}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+def _server(args) -> Server:
+    return Server(
         plugins=_functions(args),
         host=args.host,
         port=args.port,
@@ -97,16 +145,97 @@ def main(argv: list[str] | None = None) -> int:
         outputs=args.outputs,
         web=args.web,
         flows=[FLOWS, *args.flows],
+        console=args.console,
+        models=models.LIBRARY,
     )
-    for path, why in server.flow_errors:
-        print(f"skipped flow {path}: {why}", file=sys.stderr)
-    print(f"agrotwin {_native.version()} serving at {server.url} (Ctrl-C stops)", flush=True)
+
+
+def _plugin_args(parser) -> None:
+    parser.add_argument("--flows", action="append", default=[], help="folder of flows")
+    parser.add_argument("--functions", action="append", default=[], help="folder of functions")
+
+
+def _plugins(args) -> _native.Plugins:
+    """The user's functions and flows, as `serve` registers them, quietly."""
+    plugins = _native.Plugins()
+    functions.load(plugins, [functions.FOLDER, *args.functions])
+    load_flows(plugins, [FLOWS, *args.flows])
+    return plugins
+
+
+def _ops(args) -> int:
+    """Every op by sector, one line each; the ops matching `query`; or one op in full."""
+    doc = _native.describe(_plugins(args))
+    q = (args.query or "").strip().lower()
+    exact = [o for o in doc["ops"] if o["op"] == q]
+    if exact:
+        print(_op_in_full(exact[0]))
+        return 0
+    found = [o for o in doc["ops"] if not q or q in json.dumps(o).lower()]
+    if not found:
+        print(f"no op matches `{q}`: run `agrotwin ops` to see them all", file=sys.stderr)
+        return 1
+    for sector in doc["sectors"]:
+        ops = [o for o in found if o.get("sector") == sector["key"]]
+        if ops:
+            print(f"\n{sector['title']}: {sector['summary']}")
+            for o in ops:
+                print(f"  {o['op']:<28} {o.get('title', '')}: {o.get('summary', '')}")
+    print("\n`agrotwin ops <op>` gives its inputs and params.")
+    return 0
+
+
+def _op_in_full(o: dict) -> str:
+    inputs = o.get("inputs", {})
+    lo, hi = inputs.get("min", 0), inputs.get("max")
+    count = f"{lo}" if lo == hi else f"{lo} or more" if hi is None else f"{lo} to {hi}"
+    names = ", ".join(inputs.get("names") or [])
+    lines = [f"{o['op']}: {o.get('title', '')}", o.get("summary", "")]
+    if o.get("help"):
+        lines.append(o["help"])
+    lines.append(f"inputs: {count}" + (f" ({names})" if names else ""))
+    for p in o.get("params", []):
+        schema = p.get("schema", {})
+        about = [p.get("summary", "")]
+        if "enum" in schema:
+            about.append("one of " + ", ".join(map(str, schema["enum"])))
+        if "examples" in schema:
+            about.append("e.g. " + ", ".join(json.dumps(e) for e in schema["examples"]))
+        if "default" in schema:
+            about.append(f"default {json.dumps(schema['default'])}")
+        need = "required" if p.get("required") else "optional"
+        lines.append(f"  {p['name']} ({need}): " + "; ".join(a for a in about if a))
+    return "\n".join(lines)
+
+
+def _check(args) -> int:
+    """What each node of the twin gives, as the engine infers it without reading data."""
     try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
+        graph = _native.loads(Path(args.twin).read_text())
+        plugins = _plugins(args)
+        hub.use(graph, plugins)
+        specs = _native.add(graph, plugins)
+    except OSError as e:
+        print(f"agrotwin check: {e}", file=sys.stderr)
+        return 2
+    except hub.HubError as e:
+        print(f"ModelUnavailable at /uses: {e.detail}\n  fix: {e.fix}", file=sys.stderr)
+        return 1
+    except _native.AgrotwinError as e:
+        fix = e.fix if isinstance(e.fix, list) else [e.fix]
+        print(f"{e.code} at {e.where or '/'}: {e.detail}", file=sys.stderr)
+        for f in fix:
+            print(f"  fix: {f}", file=sys.stderr)
+        return 1
+    for node in graph["nodes"]:
+        spec = specs.get(node["id"], {})
+        what = [spec[k] for k in ("variable", "kind") if spec.get(k)]
+        if spec.get("units"):
+            what.append(f"in {spec['units']}")
+        if spec.get("resolution"):
+            what.append(f"{spec['resolution']} {spec.get('crs', '')}")
+        print(f"  {node['id']:<16} {node['op']:<28} {' '.join(what)}")
+    print(f"ok: {len(graph['nodes'])} nodes")
     return 0
 
 

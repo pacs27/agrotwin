@@ -1,0 +1,237 @@
+// The twin open, by name, in the top bar: a dropdown of the twins in the server's folder with a
+// search box, where a click opens one, the pencil (or a double click on the name) renames it, and
+// a name nothing matches becomes a new twin.
+
+import {
+  ActionIcon,
+  Box,
+  Button,
+  FileButton,
+  Group,
+  Popover,
+  ScrollArea,
+  Text,
+  TextInput,
+  Tooltip,
+  UnstyledButton,
+} from "@mantine/core";
+import { useEffect, useRef, useState } from "react";
+import {
+  IconCheck,
+  IconChevronDown,
+  IconFileUpload,
+  IconFolderOpen,
+  IconPencil,
+  IconPlus,
+  IconSearch,
+} from "@tabler/icons-react";
+import { listTwins, newTwin, openFile, openTwin, renameTwin, type State } from "../store";
+
+const EXT = ".twin.yaml";
+const bare = (f: string) => (f.endsWith(EXT) ? f.slice(0, -EXT.length) : f);
+
+interface Props {
+  state: State;
+  /** Runs `go` now, or after "lose the changes?" when there are some. */
+  careful: (title: string, go: () => void) => void;
+}
+
+export function TwinPicker({ state, careful }: Props) {
+  const twins = state.twins;
+  const [opened, setOpened] = useState(false);
+  const [query, setQuery] = useState("");
+  // The file being renamed, and the name typed so far.
+  const [renaming, setRenaming] = useState<{ file: string; name: string } | null>(null);
+  const search = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    void listTwins();
+  }, []);
+  useEffect(() => {
+    if (!opened) return;
+    void listTwins();
+    setQuery("");
+    setRenaming(null);
+    // Typing goes to the search as soon as the dropdown shows.
+    const t = setTimeout(() => search.current?.focus(), 30);
+    return () => clearTimeout(t);
+  }, [opened]);
+
+  const current = state.twinFile && twins ? twins.current : undefined;
+  const words = query.trim().toLowerCase();
+  const files = (twins?.files ?? []).filter((f) => bare(f).toLowerCase().includes(words));
+  const exact = (twins?.files ?? []).some((f) => bare(f).toLowerCase() === bare(words));
+
+  const open = (f: string) => {
+    setOpened(false);
+    if (f !== current) careful(`Open ${bare(f)}?`, () => void openTwin(f));
+  };
+  const create = () => {
+    const name = query.trim();
+    setOpened(false);
+    careful(`Start ${bare(name)}?`, () => void newTwin(name));
+  };
+  // Enter and the blur that follows both land here: the first one renames.
+  const rename = async () => {
+    if (!renaming) return;
+    const { file, name } = renaming;
+    setRenaming(null);
+    if (name.trim() && bare(name.trim()) !== bare(file) && !(await renameTwin(name.trim(), file))) {
+      setRenaming({ file, name });
+    }
+  };
+  const renameInput = (file: string, size: "xs" | "sm") => (
+    <TextInput
+      size={size}
+      autoFocus
+      value={renaming?.name ?? ""}
+      onChange={(e) => setRenaming({ file, name: e.currentTarget.value })}
+      onFocus={(e) => e.currentTarget.select()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") void rename();
+        if (e.key === "Escape") setRenaming(null);
+      }}
+      onBlur={() => void rename()}
+      rightSection={<Text size="xs" c="dimmed">{EXT}</Text>}
+      rightSectionWidth={72}
+      aria-label={`New name for ${bare(file)}`}
+    />
+  );
+
+  // Without a folder on the server (a twin from this computer only), Open is just the file picker.
+  if (!twins) {
+    return (
+      <FileButton onChange={(f) => f && careful(`Open ${f.name}?`, () => void openFile(f))} accept=".yaml,.yml">
+        {(props) => (
+          <Button {...props} variant="subtle" color="gray" size="compact-sm" leftSection={<IconFolderOpen size={16} />}>
+            Open
+          </Button>
+        )}
+      </FileButton>
+    );
+  }
+
+  // The name of the twin open, renamed in place.
+  if (renaming && current && renaming.file === current && !opened) {
+    return <Box w={240}>{renameInput(current, "xs")}</Box>;
+  }
+
+  const renameCurrent = () => {
+    if (!current) return;
+    setOpened(false);
+    setRenaming({ file: current, name: bare(current) });
+  };
+
+  return (
+    <Group gap={0} wrap="nowrap">
+      <Popover opened={opened} onChange={setOpened} position="bottom-start" width={320} shadow="md" trapFocus>
+        <Popover.Target>
+          <Button
+            variant="subtle"
+            color="gray"
+            size="compact-sm"
+            leftSection={<IconFolderOpen size={16} />}
+            rightSection={<IconChevronDown size={14} />}
+            onClick={() => setOpened((o) => !o)}
+            onDoubleClick={renameCurrent}
+            maw={260}
+            styles={{ label: { overflow: "hidden", textOverflow: "ellipsis" } }}
+          >
+            {current ? bare(current) : "Open"}
+          </Button>
+        </Popover.Target>
+        <Popover.Dropdown p={6}>
+          <TextInput
+            ref={search}
+            size="xs"
+            placeholder="Search, or name a new twin"
+            leftSection={<IconSearch size={14} />}
+            value={query}
+            onChange={(e) => setQuery(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter") return;
+              if (files.length) open(files[0]);
+              else if (words) create();
+            }}
+          />
+          <Text size="xs" c="dimmed" px={6} pt={8} pb={4} style={{ overflowWrap: "anywhere" }}>
+            {twins.folder}
+          </Text>
+          <ScrollArea.Autosize mah={320} type="auto">
+            {files.map((f) =>
+              renaming?.file === f ? (
+                <Box key={f} px={4} py={2}>
+                  {renameInput(f, "xs")}
+                </Box>
+              ) : (
+                <Group key={f} gap={0} wrap="nowrap" className="twin-row">
+                  <UnstyledButton onClick={() => open(f)} className="twin-row-open">
+                    <Group gap={8} wrap="nowrap">
+                      {f === current ? <IconCheck size={14} /> : <span style={{ width: 14, flex: "none" }} />}
+                      <Text size="sm" truncate>
+                        {bare(f)}
+                      </Text>
+                    </Group>
+                  </UnstyledButton>
+                  <Tooltip label="Rename" openDelay={400}>
+                    <ActionIcon
+                      variant="subtle"
+                      color="gray"
+                      size="sm"
+                      className="twin-row-rename"
+                      aria-label={`Rename ${bare(f)}`}
+                      onClick={() => setRenaming({ file: f, name: bare(f) })}
+                    >
+                      <IconPencil size={14} />
+                    </ActionIcon>
+                  </Tooltip>
+                </Group>
+              ),
+            )}
+            {!files.length && !words && (
+              <Text size="sm" c="dimmed" px={6} py={4}>
+                No twins here yet: type a name to start one.
+              </Text>
+            )}
+          </ScrollArea.Autosize>
+          {words && !exact && (
+            <UnstyledButton onClick={create} className="twin-row-open" mt={2}>
+              <Group gap={8} wrap="nowrap">
+                <IconPlus size={14} />
+                <Text size="sm" truncate>
+                  New twin “{bare(query.trim())}”
+                </Text>
+              </Group>
+            </UnstyledButton>
+          )}
+          <Box mt={6} pt={6} style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}>
+            <FileButton
+              onChange={(f) => {
+                setOpened(false);
+                if (f) careful(`Open ${f.name}?`, () => void openFile(f));
+              }}
+              accept=".yaml,.yml"
+            >
+              {(props) => (
+                <UnstyledButton {...props} className="twin-row-open">
+                  <Group gap={8} wrap="nowrap">
+                    <IconFileUpload size={14} />
+                    <Text size="sm">From this computer…</Text>
+                  </Group>
+                </UnstyledButton>
+              )}
+            </FileButton>
+          </Box>
+        </Popover.Dropdown>
+      </Popover>
+      {current && (
+        <Tooltip label="Rename this twin" openDelay={400}>
+          <ActionIcon variant="subtle" color="gray" size="sm" onClick={renameCurrent} aria-label={`Rename ${bare(current)}`}>
+            <IconPencil size={14} />
+          </ActionIcon>
+        </Tooltip>
+      )}
+    </Group>
+  );
+}

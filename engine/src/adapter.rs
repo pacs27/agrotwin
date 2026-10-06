@@ -732,6 +732,10 @@ impl Operator for CardModel {
         &self.manifest
     }
 
+    fn card(&self) -> Option<&ModelCard> {
+        Some(&self.card)
+    }
+
     /// The weights' fingerprint and the canonical card: another card or other weights under the
     /// same op id never share a cached result.
     fn fingerprint(&self) -> Option<String> {

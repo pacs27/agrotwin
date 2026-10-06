@@ -1,17 +1,17 @@
-// The palette: every op of the engine by sector, group and family, searchable. Each op is a card
+// The palette: every op of the engine by sector, in one flat list per sector, searchable. Each op is a card
 // that drags onto the canvas (it lands where it is dropped) or is added by a click; the cursor
 // over one says what it is for.
 
-import { Accordion, Box, CloseButton, Group, ScrollArea, Skeleton, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
+import { Accordion, ActionIcon, Box, CloseButton, Group, ScrollArea, Skeleton, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
 import {
   IconArrowBarRight,
   IconArrowBarToRight,
   IconBell,
+  IconBrain,
   IconBug,
   IconClock,
   IconFileExport,
   IconFileImport,
-  IconGripVertical,
   IconPlayerPlay,
   IconPlugConnected,
   IconPlus,
@@ -20,8 +20,8 @@ import {
 import { useMemo, useRef, useState } from "react";
 import { opTip, sectorColor } from "../explain";
 import type { OpDoc } from "../api";
-import { sections, type Family } from "../palette";
-import { add, HTTP_IN, HTTP_OUT, importRaster, SIDES, type State } from "../store";
+import { sections } from "../palette";
+import { add, addModel, HTTP_IN, HTTP_OUT, importRaster, SIDES, type State } from "../store";
 import { OP_DRAG } from "./drag";
 import { Tip } from "../tip";
 import { opIcon } from "./opIcons";
@@ -38,16 +38,11 @@ function OpIcon({ op }: { op: OpDoc }) {
   );
 }
 
-function Ops({ family, state }: { family: Family; state: State }) {
+function Ops({ ops, state }: { ops: OpDoc[]; state: State }) {
   const sectors = state.describe?.sectors ?? [];
   return (
     <>
-      {family.family && (
-        <Text size="xs" c="dimmed" fw={600} pl={10} mt={6} mb={2}>
-          {family.family}
-        </Text>
-      )}
-      {family.ops.map((o) => (
+      {ops.map((o) => (
         <UnstyledButton
           key={o.op}
           className="op"
@@ -66,7 +61,6 @@ function Ops({ family, state }: { family: Family; state: State }) {
           onPointerLeave={() => tip.hide()}
           aria-label={`Add ${o.title}`}
         >
-          <IconGripVertical size={13} className="op-grip" />
           <OpIcon op={o} />
           <Text size="sm" truncate style={{ flex: 1 }}>
             {o.title}
@@ -85,7 +79,6 @@ function ImportRaster() {
   return (
     <>
       <UnstyledButton className="op" onClick={() => file.current?.click()} aria-label="Import a raster" title="A GeoTIFF from your computer (a drone flight, a soil map, a DEM) as a new layer.">
-        <Box className="op-grip" w={13} />
         <Box className="op-icon" style={{ color, background: `color-mix(in srgb, ${color} 16%, transparent)` }}>
           <IconFileImport size={15} stroke={1.8} />
         </Box>
@@ -109,8 +102,65 @@ function ImportRaster() {
   );
 }
 
+/** The first card of Models: paste a model's HuggingFace link and it is added, kept for every twin. */
+function AddModel() {
+  const [open, setOpen] = useState(false);
+  const [ref, setRef] = useState("");
+  const [busy, setBusy] = useState(false);
+  const color = sectorColor("models");
+  const submit = async () => {
+    if (!ref.trim() || busy) return;
+    setBusy(true);
+    const done = await addModel(ref.trim());
+    setBusy(false);
+    if (done) {
+      setRef("");
+      setOpen(false);
+    }
+  };
+  if (!open)
+    return (
+      <UnstyledButton
+        className="op"
+        onClick={() => setOpen(true)}
+        aria-label="Add a model"
+        title="A model shared on HuggingFace (ONNX weights and a card): paste its link. It is kept for every twin, and a twin that uses it pins its version."
+      >
+        <Box className="op-icon" style={{ color, background: `color-mix(in srgb, ${color} 16%, transparent)` }}>
+          <IconBrain size={15} stroke={1.8} />
+        </Box>
+        <Text size="sm" truncate style={{ flex: 1 }}>
+          Add a model (HuggingFace link)
+        </Text>
+        <IconPlus size={14} className="op-add" />
+      </UnstyledButton>
+    );
+  return (
+    <Group gap={4} wrap="nowrap" px={4} py={4}>
+      <TextInput
+        size="xs"
+        style={{ flex: 1 }}
+        placeholder="huggingface.co/owner/model"
+        aria-label="Link of the model"
+        value={ref}
+        autoFocus
+        disabled={busy}
+        spellCheck={false}
+        onChange={(e) => setRef(e.currentTarget.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") void submit();
+          else if (e.key === "Escape") setOpen(false);
+        }}
+      />
+      <ActionIcon size="md" variant="light" loading={busy} onClick={() => void submit()} aria-label="Add the model" disabled={!ref.trim()}>
+        <IconPlus size={14} />
+      </ActionIcon>
+    </Group>
+  );
+}
+
 /**
- * Where a flow starts and what it does with its layers, as in Node-RED: not ops of the engine but
+ * Where a flow starts and what it does with its layers: not ops of the engine but
  * nodes that stand for the twin's endpoints, triggers, debug and inject entries (`sides.ts`).
  */
 const INPUTS = [
@@ -150,7 +200,6 @@ function PseudoOps({ items }: { items: Pseudo[] }) {
           onClick={() => void add(id)}
           aria-label={`Add ${title}`}
         >
-          <IconGripVertical size={13} className="op-grip" />
           <Box className="op-icon" style={{ color, background: `color-mix(in srgb, ${color} 16%, transparent)` }}>
             <Icon size={15} stroke={1.8} />
           </Box>
@@ -192,25 +241,31 @@ function PseudoSection({ value, title, hint, color, items }: { value: string; ti
 export function Palette({ state }: { state: State }) {
   const [query, setQuery] = useState("");
   const doc = state.describe;
-  const list = useMemo(() => (doc ? sections(doc, query) : []), [doc, query]);
+  const list = useMemo(() => {
+    if (!doc) return [];
+    const found = sections(doc, query);
+    // Models is always there, even empty, so a model can be added; a search that names it keeps it.
+    const models = doc.sectors.find((s) => s.key === "models");
+    const named = !query.trim() || `${models?.title} ${models?.summary} huggingface`.toLowerCase().includes(query.trim().toLowerCase());
+    if (!models || found.some((s) => s.sector.key === "models") || !named) return found;
+    const order = (k: string) => doc.sectors.findIndex((s) => s.key === k);
+    return [...found, { sector: models, groups: [] }].sort((a, b) => order(a.sector.key) - order(b.sector.key));
+  }, [doc, query]);
   const [open, setOpen] = useState<string[] | undefined>(undefined);
   // Everything open until the user folds a sector; a search opens what it finds.
   const value = query ? ["inputs", "outputs", ...list.map((s) => s.sector.key)] : (open ?? ["inputs", "outputs", ...list.map((s) => s.sector.key)]);
 
   return (
     <Stack gap={0} h="100%">
-      <Box p="sm" pb={6}>
+      <Box p="sm" pb={4}>
         <TextInput
-          placeholder="Search: rain, formula, zones…"
+          placeholder="Search"
           leftSection={<IconSearch size={15} />}
           rightSection={query && <CloseButton size="sm" onClick={() => setQuery("")} aria-label="Clear search" />}
           value={query}
           onChange={(e) => setQuery(e.currentTarget.value)}
           spellCheck={false}
         />
-        <Text size="xs" c="dimmed" mt={6}>
-          Drag a step onto the canvas, or click it to add it.
-        </Text>
       </Box>
       <ScrollArea style={{ flex: 1 }} type="hover" scrollbarSize={8} px="xs" pb="md">
         {!doc && (
@@ -241,18 +296,8 @@ export function Palette({ state }: { state: State }) {
               </Accordion.Control>
               <Accordion.Panel>
                 {sector.key === "raster" && <ImportRaster />}
-                {groups.map(({ group, families }) => (
-                  <Box key={group?.key ?? ""} mb={4}>
-                    {group && (
-                      <Text size="xs" fw={700} pl={10} mt={6} title={group.summary}>
-                        {group.title}
-                      </Text>
-                    )}
-                    {families.map((f) => (
-                      <Ops key={f.family ?? ""} family={f} state={state} />
-                    ))}
-                  </Box>
-                ))}
+                {sector.key === "models" && <AddModel />}
+                <Ops ops={groups.flatMap((g) => g.families.flatMap((f) => f.ops))} state={state} />
               </Accordion.Panel>
             </Accordion.Item>
           ))}

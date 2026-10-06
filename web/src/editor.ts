@@ -3,7 +3,7 @@
 // background to pan, wheel to zoom. A node is a card: its name and a bar of its sector's colour,
 // and under them what it gave the last time it was computed (a thumbnail, a shape, its range) or
 // how to get it; the cursor over it shows what it does in plain words. What the twin does with its
-// layers (debug, inject, outputs and their schedules, `sides.ts`) are smaller nodes, as in Node-RED.
+// layers (debug, inject, outputs and their schedules, `sides.ts`) are smaller nodes.
 
 import type { Geometry, OpDoc, Spec } from "./api";
 import { portColor, SHAPE_COLOR } from "./colors";
@@ -28,9 +28,12 @@ const SW = 172;
 const SH = 46;
 const GAP_Y = 44;
 
-/** A node's height: its header and body, or more for many input ports. */
-function heightOf(ports: number): number {
-  return Math.max(H + BODY, ports * PORT_GAP + 8);
+/** A node with nothing to show yet: its header only. */
+const COMPACT = H + 8;
+
+/** A node's height: its header, and its body when it has something to show; more for many input ports. */
+function heightOf(ports: number, step: Step | undefined): number {
+  return Math.max(!step || step.kind === "none" ? COMPACT : H + BODY, ports * PORT_GAP + 8);
 }
 
 /** What a node's body shows. */
@@ -62,7 +65,7 @@ export function shapePath(g: Geometry, x: number, y: number, w: number, h: numbe
 }
 
 /** The body of a node: under its header, what it gave or how to get it. */
-function body(step: Step | undefined, selected: boolean): string {
+function body(step: Step | undefined, selected: boolean, h: number): string {
   const top = H;
   const mid = top + BODY / 2;
   const cx = W / 2;
@@ -89,8 +92,9 @@ function body(step: Step | undefined, selected: boolean): string {
       return `${line}<rect class="draw-slot" x="16" y="${top + 8}" width="${W - 32}" height="${BODY - 16}" rx="6" />
         <text class="body-text strong" x="${cx}" y="${mid + 4}" text-anchor="middle">${esc(step.text)}</text>`;
     case "none":
-      return `${line}<g class="run-link"><rect class="run-hit" x="30" y="${mid - 16}" width="${W - 60}" height="32" rx="16" />
-        <text class="body-text${selected ? " strong" : ""}" x="${cx}" y="${mid + 4.5}" text-anchor="middle">▶  Compute to see</text></g>`;
+      // Nothing to show yet: no body, a small ▶ in the header computes it.
+      return `<g class="run-link${selected ? " strong" : ""}"><circle class="run-hit" cx="${W - 20}" cy="${h / 2}" r="11" />
+        <path class="run-icon" d="M${W - 23.5},${h / 2 - 5} L${W - 15.5},${h / 2} L${W - 23.5},${h / 2 + 5}Z" /></g>`;
   }
 }
 
@@ -284,7 +288,7 @@ export class Editor {
   private covered(x: number, y: number, graph: Graph): boolean {
     for (const [id, p] of this.at) {
       const n = graph.nodes.find((m) => m.id === id);
-      const [w, h] = isSide(id) ? [SW, SH] : isCard(id) ? [CW, CH] : n ? [W, heightOf(slots(n, this.view?.ops.get(n.op)).length)] : [0, 0];
+      const [w, h] = isSide(id) ? [SW, SH] : isCard(id) ? [CW, CH] : n ? [W, heightOf(slots(n, this.view?.ops.get(n.op)).length, this.view?.steps?.[n.id])] : [0, 0];
       if (x < p.x + w + 8 && p.x < x + SW + 8 && y < p.y + h + 8 && p.y < y + SH + 8) return true;
     }
     return false;
@@ -297,7 +301,7 @@ export class Editor {
     if (isCard(id)) return { x: p.x + CW, y: p.y + CH / 2 };
     if (isSide(id)) return { x: p.x + SW, y: p.y + SH / 2 };
     const n = this.view.graph.nodes.find((m) => m.id === id);
-    return n && { x: p.x + W, y: p.y + heightOf(slots(n, this.view.ops.get(n.op)).length) / 2 };
+    return n && { x: p.x + W, y: p.y + heightOf(slots(n, this.view.ops.get(n.op)).length, this.view.steps?.[n.id]) / 2 };
   }
 
   /** An HTTP card: a route on the canvas, wired like a node. */
@@ -338,7 +342,7 @@ export class Editor {
     const wired = c.wired ? this.at.get(c.wired) : undefined;
     if (c.wired && wired) {
       const n = graph.nodes.find((m) => m.id === c.wired);
-      const h = n ? heightOf(slots(n, view.ops.get(n.op)).length) : H;
+      const h = n ? heightOf(slots(n, view.ops.get(n.op)).length, view.steps?.[n.id]) : H;
       const d =
         c.kind === "out"
           ? this.curve(this.outAt(c.wired)!, { x: p.x, y: p.y + CH / 2 })
@@ -355,10 +359,10 @@ export class Editor {
     if (isSide(id)) return { x: p.x, y: p.y + (SH * (port + 1)) / (ports + 1) };
     if (isCard(id)) return { x: p.x, y: p.y + CH / 2 };
     const n = this.view.graph.nodes.find((m) => m.id === id);
-    return n && { x: p.x, y: p.y + heightOf(slots(n, this.view.ops.get(n.op)).length) / 2 };
+    return n && { x: p.x, y: p.y + heightOf(slots(n, this.view.ops.get(n.op)).length, this.view.steps?.[n.id]) / 2 };
   }
 
-  /** A side node: what the twin does with a layer, drawn small, as in Node-RED. */
+  /** A side node: what the twin does with a layer, drawn small. */
   private side(s: Side, view: View): { box: string; edges: string[] } {
     const p = this.at.get(s.id) ?? { x: 0, y: 0 };
     const { graph, specs } = view;
@@ -437,13 +441,17 @@ export class Editor {
     const { graph, specs, ops } = view;
     const edges: string[] = [];
     const boxes: string[] = [];
-    const height = new Map(graph.nodes.map((n) => [n.id, heightOf(slots(n, ops.get(n.op)).length)]));
+    const height = new Map(graph.nodes.map((n) => [n.id, heightOf(slots(n, ops.get(n.op)).length, view.steps?.[n.id])]));
     for (const n of graph.nodes) {
       const p = this.at.get(n.id) ?? { x: 0, y: 0 };
       const op = ops.get(n.op);
       const names = slots(n, op);
       const h = height.get(n.id)!;
       const spec = specs[n.id];
+      const step = view.steps?.[n.id];
+      const small = !step || step.kind === "none";
+      // A header alone sits in the middle of a node made taller by its ports.
+      const dy = small ? (h - COMPACT) / 2 : 0;
       const swap = view.replaced?.[n.id];
       const cls = [
         "node",
@@ -471,10 +479,10 @@ export class Editor {
         .join("");
       boxes.push(`<g class="${cls}" data-node="${esc(n.id)}" transform="translate(${p.x},${p.y})">
         <rect class="box" width="${W}" height="${h}" rx="10" />
-        <rect class="stripe" x="10" y="8" width="4" height="${H - 14}" rx="2" fill="${sectorColor(op?.sector)}" />
-        <text class="id" x="22" y="19">${esc(clip(n.id, 22))}</text>
-        <text class="op-title${inRoute ? " route" : ""}" x="22" y="32">${esc(clip(inRoute ?? op?.title ?? n.op, 28))}</text>
-        ${body(view.steps?.[n.id], n.id === view.selected)}
+        <rect class="stripe" x="10" y="${small ? 10 + dy : 8}" width="4" height="${H - 14}" rx="2" fill="${sectorColor(op?.sector)}" />
+        <text class="id" x="22" y="${small ? 21 + dy : 19}">${esc(clip(n.id, small ? 18 : 22))}</text>
+        <text class="op-title${inRoute ? " route" : ""}" x="22" y="${small ? 35 + dy : 32}">${esc(clip(inRoute ?? op?.title ?? n.op, small ? 24 : 28))}</text>
+        ${body(step, n.id === view.selected, h)}
         ${replaced}
         ${ports}
         <g class="port out" data-node="${esc(n.id)}">

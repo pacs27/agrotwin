@@ -154,6 +154,68 @@ def test_the_twin_file_is_loaded_and_saved_canonically(server, tmp_path):
     assert status == 422 and answer["error"]["fix"]
 
 
+def test_open_lists_the_twins_of_the_folder_and_save_writes_the_one_opened(server, tmp_path):
+    call(server, "/api/twin", {"graph": graph()}, method="PUT")
+    tw = agrotwin.Twin()
+    tw.input("ndvi", "1", freq="daily", **GRID)
+    one = tw.graph()
+    (tmp_path / "other.twin.yaml").write_text(call(server, "/api/dump", {"graph": one})[1]["text"])
+    status, twins = call(server, "/api/twins")
+    assert status == 200 and twins["folder"] == str(tmp_path)
+    assert twins["files"] == ["field.twin.yaml", "other.twin.yaml"]
+    assert twins["current"] == "field.twin.yaml"
+
+    status, opened = call(server, "/api/twins/open", {"name": "other.twin.yaml"})
+    assert status == 200 and [n["id"] for n in opened["graph"]["nodes"]] == ["ndvi"]
+    call(server, "/api/twin", {"graph": graph()}, method="PUT")
+    assert "kc" in (tmp_path / "other.twin.yaml").read_text()
+    assert call(server, "/api/twins")[1]["current"] == "other.twin.yaml"
+
+    # Only a file of that folder, by its name.
+    for name in ["../field.twin.yaml", str(tmp_path / "field.twin.yaml"), "secret.txt"]:
+        status, answer = call(server, "/api/twins/open", {"name": name})
+        assert status == 400 and answer["error"]["fix"]
+    assert call(server, "/api/twins/open", {"name": "none.twin.yaml"})[0] == 404
+    req = urllib.request.Request(
+        server.url + "/api/twins/open", data=b'{"name": "field.twin.yaml"}', method="POST"
+    )
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(req)
+    assert e.value.code == 401
+
+
+def test_rename_and_new_twins_of_the_folder(server, tmp_path):
+    call(server, "/api/twin", {"graph": graph()}, method="PUT")
+    # The open twin follows its file, and the name reads with or without `.twin.yaml`.
+    status, answer = call(server, "/api/twins/rename", {"to": "  olive grove "})
+    assert status == 200 and answer["name"] == "olive grove.twin.yaml"
+    assert answer["files"] == ["olive grove.twin.yaml"] and answer["current"] == answer["name"]
+    assert not (tmp_path / "field.twin.yaml").exists()
+    call(server, "/api/twin", {"graph": graph()}, method="PUT")
+    assert "kc" in (tmp_path / "olive grove.twin.yaml").read_text()
+
+    status, made = call(server, "/api/twins/new", {"name": "vines.twin.yaml"})
+    assert status == 200
+    assert made["current"] == "vines.twin.yaml" and "vines.twin.yaml" in made["files"]
+    assert call(server, "/api/twin", method="GET") == (200, {"nodes": []})
+    call(server, "/api/twin", {"graph": graph()}, method="PUT")
+    # Renaming another file leaves the open one open.
+    status, answer = call(server, "/api/twins/rename", {"from": "olive grove", "to": "olives"})
+    assert status == 200 and answer["current"] == "vines.twin.yaml"
+    assert answer["files"] == ["olives.twin.yaml", "vines.twin.yaml"]
+
+    assert call(server, "/api/twins/new", {"name": "olives"})[0] == 409
+    assert call(server, "/api/twins/rename", {"to": "olives"})[0] == 409
+    assert call(server, "/api/twins/rename", {"from": "none", "to": "x"})[0] == 404
+    for name in ["../up", "a/b", ".hidden", "", "c:d", 3]:
+        status, answer = call(server, "/api/twins/rename", {"to": name})
+        assert status == 400 and answer["error"]["fix"], name
+    assert sorted(p.name for p in tmp_path.glob("*.twin.yaml")) == [
+        "olives.twin.yaml",
+        "vines.twin.yaml",
+    ]
+
+
 def test_scenarios_and_triggers_of_the_twin_file(server, tmp_path):
     twin = graph()
     twin["scenarios"] = {"bare": {"kc": 0.2}}
@@ -427,7 +489,8 @@ def test_what_changes_or_runs_needs_the_token_the_editor_s_page_brings(server):
     # The page sets it as a cookie only this server gets back, and the editor's requests carry it.
     with urllib.request.urlopen(server.url + "/") as r:
         cookie = r.headers["Set-Cookie"]
-    assert cookie.startswith(f"agrotwin_token={server.token};")
+    port = server.server_address[1]
+    assert cookie.startswith(f"agrotwin_token_{port}={server.token};")
     assert "HttpOnly" in cookie and "SameSite=Strict" in cookie
     with_cookie = urllib.request.Request(
         server.url + "/api/add",
@@ -436,6 +499,57 @@ def test_what_changes_or_runs_needs_the_token_the_editor_s_page_brings(server):
     )
     with urllib.request.urlopen(with_cookie) as r:
         assert r.status == 200
+    # The browser keeps cookies by host, not port: another editor's cookie rides along, and
+    # neither takes the other's place.
+    other = agrotwin.Server(port=0).start()
+    try:
+        with urllib.request.urlopen(other.url + "/api/describe") as r:
+            theirs = r.headers["Set-Cookie"].split(";")[0]
+        both = urllib.request.Request(
+            server.url + "/api/add",
+            data=json.dumps({"graph": graph()}).encode(),
+            headers={"Cookie": f"{theirs}; {cookie.split(';')[0]}"},
+        )
+        with urllib.request.urlopen(both) as r:
+            assert r.status == 200
+    finally:
+        other.shutdown()
+        other.server_close()
     # Reading needs no token; the editor under `pnpm dev` gets it from its first read.
     with urllib.request.urlopen(server.url + "/api/describe") as r:
         assert r.status == 200 and r.headers["Set-Cookie"] == cookie
+
+
+def test_the_console_is_a_shell_in_the_workspace_for_whoever_has_the_token(tmp_path, monkeypatch):
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    s = agrotwin.Server(port=0, console=tmp_path / "space").start()
+    try:
+        folder = (tmp_path / "space").resolve()
+        assert (folder / "AGENTS.md").exists() and (folder / ".claude/settings.json").exists()
+        assert (folder / "CLAUDE.md").read_text() == "@AGENTS.md\n"
+        assert s.twin == folder / "field.twin.yaml"
+        assert call(s, "/api/twin/stamp", method="GET") == (200, {"stamp": None})
+
+        # Its output is the user's as much as its input: even reading it takes the token.
+        assert call(s, "/api/console", headers={"Authorization": ""})[0] == 401
+        assert call(s, "/api/console", {"cols": 100, "rows": 30}) == (200, {"folder": str(folder)})
+        assert call(s, "/api/console/input", {"data": "echo at-$((40+2)) $(pwd)\n"}) == (200, {})
+
+        req = urllib.request.Request(
+            s.url + "/api/console", headers={"Authorization": f"Bearer {s.token}"}
+        )
+        seen = b""
+        with urllib.request.urlopen(req, timeout=10) as r:
+            assert r.headers["Content-Type"] == "text/event-stream"
+            while f"at-42 {folder}".encode() not in seen:
+                line = r.readline()
+                if line.startswith(b"data: "):
+                    seen += base64.b64decode(line[6:].strip())
+    finally:
+        s.shutdown()
+        s.server_close()
+
+
+def test_the_console_is_only_offered_on_a_loopback_address(tmp_path):
+    with pytest.raises(ValueError, match="127.0.0.1"):
+        agrotwin.Server(host="0.0.0.0", port=0, console=tmp_path)

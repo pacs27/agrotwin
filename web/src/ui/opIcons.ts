@@ -2,6 +2,7 @@
 // sector. Icons only show; what an op is and does comes from the engine.
 
 import {
+  IconBrain,
   IconAdjustmentsHorizontal,
   IconArrowsJoin,
   IconArrowsMaximize,
@@ -105,6 +106,7 @@ const BY_SECTOR: Record<string, Icon> = {
   vector: IconVector,
   raster: IconGridDots,
   sources: IconLeaf,
+  models: IconBrain,
   plugins: IconPuzzle,
 };
 

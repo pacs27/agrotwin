@@ -24,7 +24,10 @@ use crate::ir::{self, Graph, Node};
 use crate::plugin::Registry;
 
 /// The flows built into the engine, as their files.
-pub const BUILTIN: &[&str] = &[include_str!("../../flows/count_trees.twin.yaml")];
+pub const BUILTIN: &[&str] = &[
+    include_str!("../../flows/count_trees.twin.yaml"),
+    include_str!("../../flows/sown_crops.twin.yaml"),
+];
 
 /// The built-in flows, read once against the built-in connectors. One whose ops this build lacks
 /// (no GDAL) is left out, like its connectors.
@@ -761,7 +764,7 @@ nodes:
     fn the_built_in_flows_are_read() {
         let ids: Vec<&str> = builtin().iter().map(|f| f.op.as_str()).collect();
         if cfg!(feature = "gdal") {
-            assert_eq!(ids, ["agrotwin/count_trees@1"]);
+            assert_eq!(ids, ["agrotwin/count_trees@1", "agrotwin/sown_crops@1"]);
             let flow = &builtin()[0];
             assert_eq!(flow.kind, Kind::Reduce);
             assert!(flow.inputs[0].shape);

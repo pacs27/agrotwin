@@ -401,7 +401,7 @@ export function paramAt(where: string | null | undefined): string | undefined {
   return /^\/nodes\/\d+\/params\/([^/]+)/.exec(where ?? "")?.[1];
 }
 
-/** Column and row of each node: a column per longest path from a source. */
+/** Column and row of each node: a column per longest path from a source, a row near its inputs'. */
 export function layers(graph: Graph): Map<string, [number, number]> {
   const depth = new Map<string, number>();
   const visit = (id: string, trail: Set<string>): number => {
@@ -415,13 +415,50 @@ export function layers(graph: Graph): Map<string, [number, number]> {
     depth.set(id, d);
     return d;
   };
-  const rows = new Map<number, number>();
-  const out = new Map<string, [number, number]>();
+  const users = new Map<string, string[]>();
+  for (const n of graph.nodes) for (const i of n.inputs ?? []) users.set(i, [...(users.get(i) ?? []), n.id]);
+  const col = new Map(graph.nodes.map((n) => [n.id, visit(n.id, new Set())]));
+  // A source (a number, a weather series) sits just before the first step that reads it, not far
+  // to the left of everything.
   for (const n of graph.nodes) {
-    const col = visit(n.id, new Set());
-    const row = rows.get(col) ?? 0;
-    rows.set(col, row + 1);
-    out.set(n.id, [col, row]);
+    const read = users.get(n.id);
+    if (!(n.inputs ?? []).length && read?.length) col.set(n.id, Math.max(0, Math.min(...read.map((u) => col.get(u) ?? 0)) - 1));
+  }
+  // Column by column, each node goes level with the mean row of its inputs, in that order, one row
+  // apart at least: a chain stays on one line and fewer wires cross.
+  const out = new Map<string, [number, number]>();
+  const columns = [...new Set(col.values())].sort((x, y) => x - y);
+  for (const c of columns) {
+    const here = graph.nodes.filter((n) => col.get(n.id) === c);
+    const wanted = here.map((n, k) => {
+      const rows = (n.inputs ?? []).map((i) => out.get(i)?.[1]).filter((r): r is number => r !== undefined);
+      return { id: n.id, at: rows.length ? rows.reduce((x, y) => x + y, 0) / rows.length : undefined, k };
+    });
+    // Nodes with no placed input keep their file order, after the others' first wanted row.
+    wanted.sort((x, y) => (x.at ?? Infinity) - (y.at ?? Infinity) || x.k - y.k);
+    let last = -1;
+    for (const w of wanted) {
+      const row = Math.max(w.at ?? last + 1, last + 1);
+      out.set(w.id, [c, row]);
+      last = row;
+    }
+  }
+  // Then a source with no step before it goes level with the steps that read it.
+  for (const c of columns) {
+    const here = graph.nodes.filter((n) => col.get(n.id) === c);
+    if (!here.some((n) => !(n.inputs ?? []).length && users.has(n.id))) continue;
+    const wanted = here.map((n, k) => {
+      const read = !(n.inputs ?? []).length ? (users.get(n.id) ?? []) : [];
+      const rows = read.map((u) => out.get(u)?.[1]).filter((r): r is number => r !== undefined);
+      return { id: n.id, at: rows.length ? rows.reduce((x, y) => x + y, 0) / rows.length : out.get(n.id)![1], k };
+    });
+    wanted.sort((x, y) => x.at - y.at || x.k - y.k);
+    let last = -1;
+    for (const w of wanted) {
+      const row = Math.max(w.at, last + 1);
+      out.set(w.id, [c, row]);
+      last = row;
+    }
   }
   return out;
 }
@@ -470,7 +507,7 @@ export function signature(graph: Graph, id: string, scenario?: string): string {
 
 // --- HTTP in and HTTP out as cards on the canvas ----------------------------------------------
 //
-// As in Node-RED: an HTTP in says the route (`GET·POST /ndvi`) and what a request may bring, an
+// An HTTP in says the route (`GET·POST /ndvi`) and what a request may bring, an
 // HTTP out how the answer goes back, and the flow between them pairs them. A pair is one entry of
 // `endpoints:`: its `path` is the HTTP in's, its `layer` the step wired into the HTTP out, its
 // `format` and `options` the HTTP out's, and its `shape` the drawn shape the HTTP in is wired to
