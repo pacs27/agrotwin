@@ -12,7 +12,6 @@ import {
   Modal,
   Select,
   Text,
-  ThemeIcon,
   Tooltip,
   useComputedColorScheme,
   useMantineColorScheme,
@@ -24,7 +23,6 @@ import {
   IconFilePlus,
   IconLayoutSidebarRight,
   IconMoon,
-  IconPlant2,
   IconPlayerPlayFilled,
   IconSun,
 } from "@tabler/icons-react";
@@ -55,11 +53,10 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
     <Group h="100%" px="md" gap="sm" wrap="nowrap">
       <Burger opened={palette} onClick={togglePalette} hiddenFrom="md" size="sm" />
       <Group gap={10} wrap="nowrap" mr="sm">
-        <ThemeIcon size={30} radius="md" variant="gradient" gradient={{ from: "teal.6", to: "lime.5", deg: 135 }}>
-          <IconPlant2 size={18} />
-        </ThemeIcon>
+        <img src="/logo.svg" alt="" width={30} height={30} />
         <Text fw={700} size="lg" style={{ letterSpacing: "-0.02em" }} visibleFrom="xs">
-          agrotwin
+          <span style={{ color: "#4C9A2A" }}>agro</span>
+          <span style={{ color: "#1F9E89" }}>twin</span>
         </Text>
       </Group>
 
