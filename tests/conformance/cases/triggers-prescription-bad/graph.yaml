@@ -1,0 +1,3 @@
+ir: agrotwin/1
+nodes:
+  - { id: seeds, op: core/input@1, params: { units: "{seed}/ha", crs: "EPSG:32630", resolution: 10m, bbox: [500000, 4200000, 500060, 4200040] } }

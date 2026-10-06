@@ -10,7 +10,7 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
     POST /api/plan     {graph}    the steps the engine would run, without reading data
     POST /api/run      {graph, want?, inputs?}            values of the wanted layers
     POST /api/output   {graph, layer, format, series?, options?, inputs?, scenario?}
-                                  writes the layer (cog, geojson, isoxml) under /files/, of
+                                  writes the layer (cog, geojson, isoxml, shp, kml) under /files/, of
                                   the graph or of one of its scenarios
     POST /api/view     {graph, layer, scenario?, inputs?}
                                   the layer as a map draws it: its own pixels (one base64 string
@@ -67,7 +67,7 @@ from urllib.parse import unquote, urlsplit
 from . import _native
 
 # What `/api/output` writes, and the extension of its files (trigger outputs say the same).
-_FILES = {"cog": "tif", "geojson": "geojson", "isoxml": "zip"}
+_FILES = {"cog": "tif", "geojson": "geojson", "isoxml": "zip", "shp": "zip", "kml": "kml"}
 # What `/api/import` keeps, and the ids it keeps it for (a file name, and a node id).
 _RASTERS = (".tif", ".tiff")
 _ID = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")

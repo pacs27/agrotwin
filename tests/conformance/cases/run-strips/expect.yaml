@@ -1,0 +1,10 @@
+# Strips 20 m wide running north take the rates in turn from the grid's west edge: two pixels
+# of 10 m each; nodata stays nodata. The same for every tile size.
+run: true
+inputs:
+  field: { width: 6, height: 1, data: [1, 1, 1, null, 1, 1] }
+tiles: [1, 2, 256]
+tolerance: 1.0e-9
+outputs:
+  trial:
+    data: [0, 0, 80, null, 160, 160]

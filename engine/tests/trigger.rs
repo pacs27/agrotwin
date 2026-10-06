@@ -187,7 +187,7 @@ fn a_trigger_that_cannot_work_is_refused_before_it_runs() {
             "/triggers/0/layer",
         ),
         (
-            json!({"format": "shp"}),
+            json!({"format": "parquet"}),
             Code::InvalidParam,
             "/triggers/0/format",
         ),

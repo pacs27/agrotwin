@@ -1,0 +1,5 @@
+# Seeds per hectare cannot be written per metre of row without the distance between rows: the
+# fix says to give `row_spacing`.
+triggers:
+  - {on_new: seeds, layer: seeds, format: shp, uri: /usb/rx.shp, options: {units: "{seed}/m"}}
+error: {code: InvalidParam, where: /triggers/0/options/units}

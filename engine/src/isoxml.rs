@@ -192,7 +192,7 @@ pub fn write(
 }
 
 /// A zip archive of `files`, stored without compression (task controllers read it as is).
-fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+pub(crate) fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
     for (name, data) in files {

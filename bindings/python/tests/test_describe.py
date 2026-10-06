@@ -35,7 +35,7 @@ def test_a_canonical_value_reads_back_as_itself():
     assert "kg" not in doc["units"]["atoms"] and "g" in doc["units"]["atoms"]
     assert "k" in doc["units"]["prefixes"]
     formats = [f["format"] for f in doc["triggers"]["formats"]]
-    assert formats == ["geojson", "cog", "isoxml", "modbus"]
+    assert formats == ["geojson", "cog", "isoxml", "modbus", "shp", "kml"]
 
 
 def test_plugins_are_described_with_their_params():

@@ -256,6 +256,12 @@ pub const GROUPS: &[(&str, &str, &str, &str)] = &[
         "Pixel size, projection, and clip a raster by a shape.",
     ),
     (
+        "prescription",
+        "raster",
+        "Prescriptions",
+        "Rates for the machines: trial strips. Write a map of rates as a shapefile or KML for the monitor.",
+    ),
+    (
         "interpolation",
         "raster",
         "Interpolation",
@@ -403,6 +409,8 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
      "Fills the empty pixels (clouds, gaps) from the pixels around them, nearer ones counting more."),
     ("core/peaks@1", "raster_analysis", "Tree tops",
      "Marks with 1 each spot that is the highest around it, for example the top of each tree in a map of vegetation height; Summarise with `sum` over a plot counts them."),
+    ("core/strips@1", "prescription", "Trial strips",
+     "Strips for an on-farm trial over the field: as wide as you say, along the planting direction, each taking the next rate of a list (0, 80, 160, 0...). Write them as a shapefile for the monitor."),
     ("core/slope@1", "raster_terrain", "Slope",
      "How steep the ground is, in degrees, from a raster of elevations (0 is flat)."),
     ("core/aspect@1", "raster_terrain", "Aspect",
@@ -1089,6 +1097,44 @@ fn build() -> Vec<Op> {
                     json!({"type": "number"}),
                 )
                 .reads(&[(json!("2"), json!(2.0))]),
+            ],
+        ),
+        op(
+            "core/strips@1",
+            "Strips `width` wide running along `heading` over the grid of the input, each taking the next of `rates` in turn, counted from the grid's south-west corner (the strip of a pixel is that of its centre); nodata where the input is. The grid must be in metres.",
+            &[Pointwise],
+            inputs(1, Some(1), &["layer"]),
+            vec![
+                param(
+                    "width",
+                    "The width of a strip, a whole number of the machine's widths and wide enough for the combine (50 m or more).",
+                    json!({"type": "string"}),
+                )
+                .required()
+                .reads(&[(json!("54 metres"), json!("54m"))]),
+                param(
+                    "heading",
+                    "The planting direction in degrees clockwise from north, 0 to 180 (a line runs both ways); `north`, `east`, `ne`, `nw` are read too.",
+                    json!({"type": "number", "minimum": 0, "maximum": 180}),
+                )
+                .default(json!(0))
+                .reads(&[
+                    (json!("east-west"), json!(90.0)),
+                    (json!("215°"), json!(35.0)),
+                ]),
+                param(
+                    "rates",
+                    "The rate of each strip, in turn; at least two.",
+                    json!({"type": "array", "minItems": 2, "items": {"type": "number"}}),
+                )
+                .required()
+                .reads(&[(json!("0, 80, 160"), json!([0.0, 80.0, 160.0]))]),
+                param(
+                    "units",
+                    "The units of the rates (UCUM: `kg/ha`, `{seed}/ha`).",
+                    json!({"type": "string"}),
+                )
+                .required(),
             ],
         ),
         op(

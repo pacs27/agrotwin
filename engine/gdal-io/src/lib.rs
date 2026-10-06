@@ -1,5 +1,6 @@
 //! Thin raster I/O over the GDAL C API. We do not reimplement GDAL: it opens, decodes and
-//! encodes the files; this crate only moves one band of `f64` and its georeferencing in and out.
+//! encodes the files; this crate only moves one band of `f64` and its georeferencing in and out,
+//! and polygons with one number each (`vector`).
 //!
 //! This is the only crate in the workspace that uses `unsafe`, and it does so only to call GDAL.
 //! Every handle is closed by a guard, and nothing from GDAL's memory outlives a call.
@@ -12,6 +13,9 @@ use std::ptr;
 use std::sync::Once;
 
 use gdal_sys as sys;
+
+mod vector;
+pub use vector::{polygonize, write_polygons, Rings, Vector};
 
 /// One band of `f64`, row-major, with what places it on the ground. Nodata is `NaN`.
 #[derive(Debug, Clone, PartialEq)]

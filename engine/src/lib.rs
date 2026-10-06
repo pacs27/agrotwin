@@ -41,6 +41,7 @@ pub mod plan;
 pub mod plugin;
 pub mod pnoa;
 pub mod points;
+pub mod prescription;
 #[cfg(feature = "gdal")]
 pub mod raster_io;
 pub mod rasterops;

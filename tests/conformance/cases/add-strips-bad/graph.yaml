@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: field, op: core/input@1, params: { units: kg/ha, crs: "EPSG:32630", resolution: 10m, bbox: [500000, 4200000, 500060, 4200010] } }
+  # a bare width is refused: the fix says to write it in metres
+  - { id: trial, op: core/strips@1, inputs: [field], params: { width: 54, rates: [0, 80], units: kg/ha } }

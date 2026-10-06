@@ -54,8 +54,10 @@
 //! | `cog` | a grid as a Cloud Optimized GeoTIFF | |
 //! | `isoxml` | a grid on `EPSG:4326` as an ISOXML prescription, zipped ([`crate::isoxml`]) | `product`, `task` (default: the layer id), `ddi` (default: the one the layer's units fit) |
 //! | `modbus` | the values to holding registers ([`crate::modbus`]) | `register`, `unit`, `scale`, `value` |
+//! | `shp` | a grid of rates as a prescription of polygons in WGS 84 ([`crate::prescription`]): `.shp` with its side files, or those files in a `.zip` | `property`, `cell`, `heading`, `units`, `row_spacing`, `calibration` |
+//! | `kml` | the same polygons as KML | the same |
 //!
-//! The files go to a `file://` path, ending in `.geojson`, `.tif` or `.zip`; a path ending in `/`
+//! The files go to a `file://` path, ending in `.geojson`, `.tif`, `.zip`, `.shp` or `.kml`; a path ending in `/`
 //! is a folder, where each firing writes `<layer>-<time>.<ext>`, and any other path is written
 //! over each time. `modbus` writes to a device, `modbus://<host>:<port>`.
 
@@ -300,12 +302,18 @@ impl Trigger {
 fn extension(format: &str) -> &'static str {
     match format {
         "cog" => "tif",
-        "isoxml" => "zip",
+        "isoxml" | "shp" => "zip",
+        "kml" => "kml",
         _ => "geojson",
     }
 }
 
-const FORMATS: [&str; 4] = ["geojson", "cog", "isoxml", "modbus"];
+const FORMATS: [&str; 6] = ["geojson", "cog", "isoxml", "modbus", "shp", "kml"];
+
+/// Whether `format` writes a prescription of polygons ([`crate::prescription`]).
+fn polygons(format: &str) -> bool {
+    matches!(format, "shp" | "kml")
+}
 
 fn error(code: Code, at: &str, detail: impl Into<String>, fix: impl Into<String>) -> Error {
     Error {
@@ -532,6 +540,14 @@ fn trigger(
             "write it as `geojson`",
         ));
     }
+    if polygons(&format) && zones {
+        return Err(error(
+            Code::InvalidParam,
+            &format!("{at}/format"),
+            format!("`{layer}` is per zone, and a prescription is a map of rates"),
+            "write a grid of rates: reclassify the zones map into rates (core/reclassify@1, `[[1, 2, 80], [2, 3, 120]]`), and write that",
+        ));
+    }
     if format == "isoxml" {
         if zones {
             return Err(error(
@@ -597,6 +613,7 @@ fn trigger(
         let ext = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
         let fits = match format.as_str() {
             "cog" => matches!(ext.as_deref(), Some("tif" | "tiff")),
+            "shp" => matches!(ext.as_deref(), Some("shp" | "zip")),
             f => ext.as_deref() == Some(extension(f)),
         };
         if !fits {
@@ -604,14 +621,43 @@ fn trigger(
                 Code::InvalidParam,
                 &format!("{at}/uri"),
                 format!("`{uri}` is not a `{format}` file"),
-                format!(
-                    "end the path in `.{}`, or in `/` to write into a folder",
-                    extension(&format)
-                ),
+                if format == "shp" {
+                    "end the path in `.shp` (the files side by side, as a monitor reads them from a pen drive), `.zip`, or `/` to write into a folder".to_string()
+                } else {
+                    format!(
+                        "end the path in `.{}`, or in `/` to write into a folder",
+                        extension(&format)
+                    )
+                },
             ));
         }
     }
     let options = options(map, &format, at)?;
+    if polygons(&format) {
+        let machine = crate::prescription::Machine::from_options(&options);
+        if machine.cell.is_some()
+            && spec
+                .resolution
+                .as_deref()
+                .and_then(crate::grid::resolution_parts)
+                .is_some_and(|(_, u)| u == "deg")
+        {
+            return Err(error(
+                Code::InvalidParam,
+                &format!("{at}/options/cell"),
+                format!("`{layer}` is on a grid in degrees, and cells are laid in metres"),
+                "reproject the layer to its UTM zone first (core/reproject@1)",
+            ));
+        }
+        machine.factor(&spec.units).map_err(|(detail, fix)| {
+            let field = if options.contains_key("units") {
+                "options/units"
+            } else {
+                "layer"
+            };
+            error(Code::InvalidParam, &format!("{at}/{field}"), detail, fix)
+        })?;
+    }
     if format == "isoxml" {
         let ddi = options.get("ddi").and_then(Value::as_u64).map(|n| n as u16);
         crate::isoxml::ddi_for(&spec.units, ddi).map_err(|e| {
@@ -646,6 +692,10 @@ pub(crate) const OPTIONS: &[(&str, &[(&str, &str)])] = &[
             ("product", "text"),
             ("task", "text"),
             ("ddi", "a DDI number"),
+            (
+                "calibration",
+                "what the machine applies for each unit asked (`0.854`, `85.4%`)",
+            ),
         ],
     ),
     (
@@ -657,7 +707,17 @@ pub(crate) const OPTIONS: &[(&str, &[(&str, &str)])] = &[
             ("value", "a number"),
         ],
     ),
+    ("shp", crate::prescription::OPTIONS),
+    ("kml", crate::prescription::OPTIONS),
 ];
+
+/// The canonical value of the option `name` of `format`, or `None` when `v` is not one.
+fn option_value(format: &str, name: &str, v: &Value) -> Option<Value> {
+    if polygons(format) || name == "calibration" {
+        return crate::prescription::canonical(name, v).ok();
+    }
+    option_ok(name, v).then(|| v.clone())
+}
 
 /// Whether `v` is a value of the option `name`.
 fn option_ok(name: &str, v: &Value) -> bool {
@@ -732,7 +792,8 @@ fn options(map: &Map<String, Value>, format: &str, at: &str) -> Result<Map<Strin
         .iter()
         .find(|(f, _)| *f == format)
         .map_or(&[][..], |(_, list)| *list);
-    for (k, v) in &options {
+    let mut options = options;
+    for (k, v) in options.iter_mut() {
         let Some((_, what)) = takes.iter().find(|(name, _)| name == k) else {
             let names: Vec<&str> = takes.iter().map(|t| t.0).collect();
             return Err(error(
@@ -746,14 +807,15 @@ fn options(map: &Map<String, Value>, format: &str, at: &str) -> Result<Map<Strin
                 },
             ));
         };
-        if !option_ok(k, v) {
+        let Some(canonical) = option_value(format, k, v) else {
             return Err(error(
                 Code::InvalidParam,
                 &format!("{at}/options/{k}"),
                 format!("`{k}` is `{v}`"),
                 format!("write `{k}` as {what}"),
             ));
-        }
+        };
+        *v = canonical;
     }
     Ok(options)
 }
@@ -1173,7 +1235,7 @@ fn write_to(
         .get("property")
         .and_then(|v| v.as_str())
         .unwrap_or(&t.layer);
-    if spec.kind == Kind::Reduce {
+    if spec.kind == Kind::Reduce && !polygons(&t.format) {
         let labels = last(&format!("{}:zones", t.layer)).expect("a per-zone layer has zones");
         let collection = sink::geojson_zones(&labels.data, &raster.data, property)?;
         return sink::write_geojson(path, &collection);
@@ -1191,8 +1253,16 @@ fn write_to(
         projection_wkt: crs.clone(),
     };
     let text = |k: &str| t.options.get(k).and_then(Value::as_str);
+    let machine = crate::prescription::Machine::from_options(&t.options);
     match t.format.as_str() {
         "cog" => sink::write_cog(path, raster, &georef),
+        "shp" | "kml" => {
+            let factor = machine
+                .factor(&spec.units)
+                .map_err(|(detail, fix)| failed(detail, &fix))?;
+            let polygons = crate::prescription::polygons(raster, &georef, &machine, factor)?;
+            crate::prescription::write(path, &polygons, &machine.property)
+        }
         "isoxml" => {
             let ddi = t
                 .options
@@ -1207,6 +1277,15 @@ fn write_to(
                 units: &spec.units,
                 ddi: &ddi,
             };
+            if machine.calibration != 1.0 {
+                let asked: Vec<f64> = raster
+                    .data
+                    .iter()
+                    .map(|v| v / machine.calibration)
+                    .collect();
+                let asked = exec::Raster::new(raster.width, raster.height, asked)?;
+                return crate::isoxml::write(path, &asked, &georef, &p);
+            }
             crate::isoxml::write(path, raster, &georef, &p)
         }
         _ => sink::write_geojson(path, &sink::geojson_cells(raster, &georef, property)?),
@@ -1228,9 +1307,19 @@ mod tests {
         }
         let formats: Vec<&str> = OPTIONS.iter().map(|o| o.0).collect();
         assert_eq!(formats, FORMATS);
-        for (_, options) in OPTIONS {
+        for (format, options) in OPTIONS {
             for (name, _) in *options {
-                assert!(option_ok(name, &json!(1)) || option_ok(name, &json!("x")));
+                let some = [
+                    json!(1),
+                    json!("x"),
+                    json!("24m"),
+                    json!("kg/ha"),
+                    json!("RATE"),
+                ];
+                assert!(
+                    some.iter().any(|v| option_value(format, name, v).is_some()),
+                    "{format} {name}"
+                );
             }
         }
     }

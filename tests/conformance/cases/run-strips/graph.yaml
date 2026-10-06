@@ -1,0 +1,4 @@
+ir: agrotwin/1
+nodes:
+  - { id: field, op: core/input@1, params: { units: kg/ha, crs: "EPSG:32630", resolution: 10m, bbox: [500000, 4200000, 500060, 4200010] } }
+  - { id: trial, op: core/strips@1, inputs: [field], params: { width: 20m, heading: 0, rates: [0, 80, 160], units: kg/ha } }

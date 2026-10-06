@@ -1,0 +1,5 @@
+add: true
+specs:
+  trial: {kind: pointwise, units: kg/ha}
+normalized:
+  trial: {width: 54m, heading: "35.0", rates: "[0.0,80.0,160.0]", units: kg/ha}

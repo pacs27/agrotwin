@@ -619,10 +619,12 @@ class When:
 
     def output(self, *args, **options) -> When:
         """Adds an output: `.output(layer, format, uri, **options)`; `on` may leave out the layer
-        to write the condition. Formats: `geojson` (option `property`), `cog` and `isoxml`
-        (options `product`, `task`, `ddi`), to a `file://` path, one ending in `/` being a
-        folder that gets a file per firing; and `modbus`, to `modbus://<host>:<port>` (options
-        `register`, `unit`, `scale`, `value`).
+        to write the condition. Formats: `geojson` (option `property`), `cog`, `isoxml`
+        (options `product`, `task`, `ddi`, `calibration`), and `shp` (`.shp`, or `.zip`) and
+        `kml` for a monitor (options `property`, `cell`, `heading`, `units`, `row_spacing`,
+        `calibration`), to a `file://` path, one ending in `/` being a folder that gets a file
+        per firing; and `modbus`, to `modbus://<host>:<port>` (options `register`, `unit`,
+        `scale`, `value`).
 
         The engine checks it now and returns it canonical (in `twin.triggers`). Returns this
         `When`, so another output can follow.
@@ -708,7 +710,7 @@ class Layer:
 
     def output(self, format: str, uri: str | Path, inputs=None, tile: int = 256, **options):
         """Computes this layer and writes it now, as a trigger would: `format` is `cog`,
-        `geojson` (option `property`), `isoxml` or `modbus`. A file gets the latest step; a
+        `geojson` (option `property`), `isoxml`, `shp`, `kml` or `modbus`. A file gets the latest step; a
         folder (`uri` ending in `/`) one file per time, `<layer>-<time>.<ext>`. Returns the
         paths written; `twin.last_run` says what was computed.
         """

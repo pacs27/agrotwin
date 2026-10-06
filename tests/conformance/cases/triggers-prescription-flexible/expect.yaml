@@ -1,0 +1,10 @@
+# A prescription for a monitor: lengths with their unit in words, a heading as a compass word,
+# a calibration as a percentage, units trimmed. The format word is lowercased.
+triggers:
+  - {on_new: seeds, layer: seeds, format: SHP, uri: /usb/rx.shp,
+     options: {units: " {seed}/m ", row_spacing: 0.52 metres, calibration: "85.4%", cell: 9.1 m, heading: East-West}}
+  - {on_new: seeds, layer: seeds, format: kml, uri: /rx/, options: {property: DOSIS, heading: 200}}
+canonical:
+  - {on_new: seeds, layer: seeds, format: shp, uri: /usb/rx.shp,
+     options: {units: "{seed}/m", row_spacing: 0.52m, calibration: 0.854, cell: 9.1m, heading: 90.0}}
+  - {on_new: seeds, layer: seeds, format: kml, uri: /rx/, options: {property: DOSIS, heading: 20.0}}

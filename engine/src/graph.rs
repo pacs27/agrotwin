@@ -414,6 +414,7 @@ impl Session {
             "core/focal_mean@1" => infer_focal_mean(node, inputs[0])?,
             "core/focal@1" | "core/fill_nodata@1" => infer_focal(node, inputs[0])?,
             "core/peaks@1" => infer_peaks(node, inputs[0])?,
+            "core/strips@1" => infer_strips(node, inputs[0])?,
             op if crate::logic::is_logic(op) => {
                 check_params(node)?;
                 crate::logic::infer(node, inputs[0])?
@@ -1034,6 +1035,50 @@ pub fn normalize_node(
         "core/focal@1" => {
             if let Some(t) = text(&out, "stat") {
                 set(&mut out, "stat", crate::rasterops::focal_stat_word(&t));
+            }
+        }
+        "core/strips@1" => {
+            let mut rewrite = |out: &mut Node, key: &str, to: Value| {
+                if let Some(from) = out.params.get(key) {
+                    if *from != to {
+                        let from = from
+                            .as_str()
+                            .map_or_else(|| from.to_string(), str::to_string);
+                        let shown = to.as_str().map_or_else(|| to.to_string(), str::to_string);
+                        changed.insert(key.to_string(), Rewrite { from, to: shown });
+                    }
+                    out.params.insert(key.to_string(), to);
+                }
+            };
+            if let Some(v) = out.params.get("width") {
+                let m = crate::prescription::metres(v, "width").map_err(|fix| {
+                    error(
+                        Code::InvalidParam,
+                        "/params/width",
+                        format!("`{v}` is not a width in metres"),
+                        fix,
+                    )
+                })?;
+                rewrite(&mut out, "width", Value::String(format!("{m}m")));
+            }
+            if let Some(v) = out.params.get("heading") {
+                let deg = crate::prescription::heading(v).map_err(|fix| {
+                    error(
+                        Code::InvalidParam,
+                        "/params/heading",
+                        format!("`{v}` is not a heading"),
+                        fix,
+                    )
+                })?;
+                rewrite(&mut out, "heading", number_value(deg));
+            }
+            if let Some(v) = out.params.get("rates") {
+                let rates = strip_rates(v)?;
+                let to = Value::Array(rates.into_iter().map(number_value).collect());
+                rewrite(&mut out, "rates", to);
+            }
+            if let Some(t) = text(&out, "units") {
+                rewrite(&mut out, "units", Value::String(t.trim().to_string()));
             }
         }
         "core/peaks@1" => {
@@ -2676,6 +2721,95 @@ fn infer_peaks(node: &Node, input: &Spec) -> Result<Spec, Error> {
         resolution: input.resolution.clone(),
         bbox: input.bbox,
         points: input.points.clone(),
+        shape: None,
+    })
+}
+
+/// A number as JSON, rounded to 9 decimals so a value read twice is written the same.
+fn number_value(x: f64) -> Value {
+    serde_json::Number::from_f64((x * 1e9).round() / 1e9).map_or(Value::Null, Value::Number)
+}
+
+/// The rates of `core/strips@1`: a list of at least two numbers, also read from `"0, 80, 160"`.
+pub(crate) fn strip_rates(v: &Value) -> Result<Vec<f64>, Error> {
+    let bad = || {
+        error(
+            Code::InvalidParam,
+            "/params/rates",
+            format!("`{v}` is not a list of rates"),
+            "write `rates: [0, 80, 160]`, at least two numbers, each strip taking the next in turn",
+        )
+    };
+    let rates: Vec<f64> = match v {
+        Value::Array(items) => items.iter().map(Value::as_f64).collect::<Option<_>>(),
+        Value::String(t) => t
+            .split([',', ';'])
+            .map(|x| x.trim().parse::<f64>().ok())
+            .collect::<Option<_>>(),
+        _ => None,
+    }
+    .ok_or_else(bad)?;
+    if rates.len() < 2 || rates.iter().any(|r| !r.is_finite()) {
+        return Err(bad());
+    }
+    Ok(rates)
+}
+
+/// `core/strips@1`: rates in strips over the input's grid, in metres, in the `units` given.
+fn infer_strips(node: &Node, input: &Spec) -> Result<Spec, Error> {
+    check_params(node)?;
+    needs_grid(input, "/inputs/0", "laying strips")?;
+    let missing = |key: &str, fix: &str| {
+        error(
+            Code::InvalidParam,
+            &format!("/params/{key}"),
+            format!("`core/strips@1` needs its `{key}`"),
+            fix,
+        )
+    };
+    if !node.params.contains_key("width") {
+        return Err(missing(
+            "width",
+            "set `width: 54m`, a whole number of the machine's widths and 50 m or more",
+        ));
+    }
+    let Some(rates) = node.params.get("rates") else {
+        return Err(missing("rates", "set `rates: [0, 80, 160]`"));
+    };
+    strip_rates(rates)?;
+    let Some(units) = optional_str(node, "units")? else {
+        return Err(missing(
+            "units",
+            "set `units: kg/ha` (UCUM), the units of the rates",
+        ));
+    };
+    Unit::parse(units).map_err(|e| unit_error("/params/units", e))?;
+    let degrees = input
+        .resolution
+        .as_deref()
+        .and_then(grid::resolution_parts)
+        .is_some_and(|(_, u)| u == "deg");
+    if degrees || input.bbox.is_none() {
+        return Err(error(
+            Code::InvalidParam,
+            "/inputs/0",
+            "strips are laid in metres, on a grid in metres",
+            if degrees {
+                "reproject the layer to its UTM zone first (core/reproject@1)"
+            } else {
+                "give the layer a `crs`, `bbox` and `resolution` in metres"
+            },
+        ));
+    }
+    Ok(Spec {
+        variable: None,
+        units: units.to_string(),
+        kind: Kind::Pointwise,
+        freq: input.freq.clone(),
+        crs: input.crs.clone(),
+        resolution: input.resolution.clone(),
+        bbox: input.bbox,
+        points: None,
         shape: None,
     })
 }

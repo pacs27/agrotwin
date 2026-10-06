@@ -303,6 +303,8 @@ struct Run<'a> {
     tables: HashMap<usize, crate::rasterops::Table>,
     /// What each terrain op computes and on what ground, by node index.
     reliefs: HashMap<usize, Ground>,
+    /// The grid (bbox and pixel size) and the strips of each `core/strips@1` node.
+    strips: HashMap<usize, (grid::Bbox, f64, Strips)>,
     /// Whole results of the global nodes (kind `global`), computed once by the first tile that
     /// reads them.
     whole: std::cell::RefCell<HashMap<usize, std::rc::Rc<Vec<f64>>>>,
@@ -382,7 +384,26 @@ pub fn execute(
     let mut masks = HashMap::new();
     let mut tables = HashMap::new();
     let mut reliefs = HashMap::new();
+    let mut strips = HashMap::new();
     for (i, node) in graph.nodes.iter().enumerate() {
+        if node.op == "core/strips@1" {
+            let spec = &specs[&node.id];
+            let (Some(b), Some(r)) = (&spec.bbox, &spec.resolution) else {
+                unreachable!("checked by graph.add")
+            };
+            let res = Grid::new(b, r).expect("checked by graph.add").res;
+            let p = &node.params;
+            let lay = Strips {
+                width: crate::prescription::metres(&p["width"], "width").expect("normalized"),
+                heading: p
+                    .get("heading")
+                    .and_then(serde_json::Value::as_f64)
+                    .unwrap_or(0.0),
+                rates: graph::strip_rates(&p["rates"]).expect("checked by graph.add"),
+            };
+            strips.insert(i, (*b, res, lay));
+            continue;
+        }
         if node.op == "core/reclassify@1" {
             let table = crate::rasterops::Table::read(&node.params["table"])
                 .map_err(|e| error(Code::Invalid, e.detail, e.fix.join("; ")))?;
@@ -618,6 +639,7 @@ pub fn execute(
         masks,
         tables,
         reliefs,
+        strips,
         whole: Default::default(),
         shapes,
         fallback,
@@ -732,6 +754,13 @@ fn lowered(graph: &Graph, want: &[&str], options: &Options) -> Result<Graph, Err
     let now = options.now.unwrap_or_else(crate::time::now);
     crate::connectors::resolve_relative(&mut graph, now);
     Ok(crate::shape::lower(&graph, &specs))
+}
+
+/// How a `core/strips@1` node lays its strips.
+struct Strips {
+    width: f64,
+    heading: f64,
+    rates: Vec<f64>,
 }
 
 /// What a `core/mask@1` node keeps: its `boundary` in the CRS of its grid.
@@ -1895,6 +1924,20 @@ impl Run<'_> {
                 let a = self.eval(self.index[node.inputs[0].as_str()], region, cache)?;
                 let table = &self.tables[&i];
                 a.iter().map(|&x| table.apply(x)).collect()
+            }
+            "core/strips@1" => {
+                let a = self.eval(self.index[node.inputs[0].as_str()], region, cache)?;
+                let (b, res, lay) = &self.strips[&i];
+                let rows = ((b[3] - b[1]) / res).round() as usize;
+                let at = crate::plugin::Window {
+                    x: region.x0,
+                    y: region.y0,
+                    width: w,
+                    height: h,
+                };
+                crate::prescription::strips(
+                    &a, at, b[0], b[3], rows, *res, lay.width, lay.heading, &lay.rates,
+                )
             }
             "core/peaks@1" => {
                 // Grown by twice the radius: whether an equal pixel within it is a peak too.
