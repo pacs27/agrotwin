@@ -2933,14 +2933,23 @@ fn check_params(node: &Node) -> Result<(), Error> {
     check_names(node, &op.param_names())
 }
 
-/// Rejects params outside `allowed`.
+/// Rejects params outside `allowed`. The fix names only those a user writes: the `__` ones are
+/// the engine's own (`code/python@1` lowered).
 fn check_names(node: &Node, allowed: &[&str]) -> Result<(), Error> {
     match node.params.keys().find(|k| !allowed.contains(&k.as_str())) {
         Some(key) => Err(error(
             Code::InvalidParam,
             &format!("/params/{key}"),
             format!("`{}` has no param `{key}`", node.op),
-            format!("allowed params: {}", allowed.join(", ")),
+            format!(
+                "allowed params: {}",
+                allowed
+                    .iter()
+                    .filter(|p| !p.starts_with("__"))
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
         )),
         None => Ok(()),
     }
