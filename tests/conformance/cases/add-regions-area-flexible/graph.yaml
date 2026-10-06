@@ -1,0 +1,7 @@
+# The smallest region is an area in any spelling, written in square metres; a class as text is
+# the number it says. The result is the catalog's `region`.
+ir: agrotwin/1
+nodes:
+  - { id: classes, op: core/input@1, params: { units: "1", variable: field_class, crs: "EPSG:25830", resolution: 10m, bbox: [0, 0, 40, 30] } }
+  - { id: fields, op: core/regions@1, inputs: [classes], params: { value: "1", min_area: " 0.05 ha " } }
+  - { id: small, op: core/regions@1, inputs: [classes], params: { min_area: 500 } }

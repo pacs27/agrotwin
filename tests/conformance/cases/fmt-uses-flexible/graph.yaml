@@ -1,0 +1,7 @@
+# A shared model's reference in any spelling the Hub's pages show is written as `hf://`, with
+# its commit in lower case.
+ir: agrotwin/1
+uses:
+  model/ftw_field_boundaries_b3@1: https://huggingface.co/Paco/FTW-boundaries/tree/0123456789ABCDEF0123456789ABCDEF01234567
+nodes:
+  - {id: ndvi, op: core/input@1, params: {units: '1'}}

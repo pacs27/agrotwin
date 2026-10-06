@@ -58,6 +58,7 @@ fn graph(nodes: Vec<Node>) -> Graph {
         debug: vec![],
         inject: vec![],
         requires: Default::default(),
+        uses: Default::default(),
         scenarios: Default::default(),
         nodes,
     }

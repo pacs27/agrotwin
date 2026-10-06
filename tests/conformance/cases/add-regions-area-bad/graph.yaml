@@ -1,0 +1,5 @@
+# A length is not an area.
+ir: agrotwin/1
+nodes:
+  - { id: classes, op: core/input@1, params: { units: "1" } }
+  - { id: fields, op: core/regions@1, inputs: [classes], params: { min_area: 500 m } }

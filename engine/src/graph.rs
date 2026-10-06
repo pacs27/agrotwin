@@ -414,6 +414,7 @@ impl Session {
             "core/focal_mean@1" => infer_focal_mean(node, inputs[0])?,
             "core/focal@1" | "core/fill_nodata@1" => infer_focal(node, inputs[0])?,
             "core/peaks@1" => infer_peaks(node, inputs[0])?,
+            "core/regions@1" => infer_regions(node, inputs[0])?,
             "core/strips@1" => infer_strips(node, inputs[0])?,
             op if crate::logic::is_logic(op) => {
                 check_params(node)?;
@@ -427,6 +428,7 @@ impl Session {
             "core/where@1" => infer_where(node, &inputs)?,
             "core/clip@1" => infer_clip(node, inputs[0])?,
             "core/aggregate@1" => self.infer_aggregate(node, &inputs)?,
+            "core/composite@1" => infer_composite(node, inputs[0])?,
             "core/resample@1" | "core/resample@2" => self.infer_resample(node, inputs[0])?,
             "core/regrid@1" => self.infer_regrid(node, &inputs)?,
             "core/on@1" | "core/on@2" => self.infer_on(node, &inputs)?,
@@ -519,7 +521,8 @@ impl Session {
         for (inner, step) in flow.expand(node) {
             let given = |param: &str| {
                 flow.params.iter().find(|p| {
-                    p.node == inner && p.param == param && node.params.contains_key(&p.name)
+                    p.targets().any(|(n, q)| n == inner && q == param)
+                        && node.params.contains_key(&p.name)
                 })
             };
             match self.add(&step) {
@@ -1037,6 +1040,13 @@ pub fn normalize_node(
                 set(&mut out, "stat", crate::rasterops::focal_stat_word(&t));
             }
         }
+        "core/composite@1" => {
+            // `average`, `Maximum` as for focal stats; `median` is `p50` as for aggregates.
+            if let Some(t) = text(&out, "stat") {
+                let w = crate::rasterops::focal_stat_word(&t);
+                set(&mut out, "stat", stats::stat_word(&w));
+            }
+        }
         "core/strips@1" => {
             let mut rewrite = |out: &mut Node, key: &str, to: Value| {
                 if let Some(from) = out.params.get(key) {
@@ -1079,6 +1089,39 @@ pub fn normalize_node(
             }
             if let Some(t) = text(&out, "units") {
                 rewrite(&mut out, "units", Value::String(t.trim().to_string()));
+            }
+        }
+        "core/regions@1" => {
+            // `min_area: 500`, `0.05 ha` and `500 m²` are `500m2`; `value: "1"` is the number 1.
+            if let Some(value) = out.params.get("min_area") {
+                let to = crate::rasterops::area_canonical(value)?;
+                let from = match value {
+                    Value::String(t) => t.clone(),
+                    other => other.to_string(),
+                };
+                if from != to {
+                    changed.insert(
+                        "min_area".to_string(),
+                        Rewrite {
+                            from,
+                            to: to.clone(),
+                        },
+                    );
+                }
+                out.params.insert("min_area".to_string(), Value::String(to));
+            }
+            if let Some(Value::String(t)) = out.params.get("value") {
+                if let Some(n) = t.trim().parse::<f64>().ok().filter(|n| n.is_finite()) {
+                    let to = serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number);
+                    changed.insert(
+                        "value".to_string(),
+                        Rewrite {
+                            from: t.clone(),
+                            to: to.to_string(),
+                        },
+                    );
+                    out.params.insert("value".to_string(), to);
+                }
             }
         }
         "core/peaks@1" => {
@@ -2580,6 +2623,35 @@ fn refine_target(node: &Node, values: &Spec) -> Result<String, Error> {
     Ok(to.to_string())
 }
 
+/// `core/composite@1`: the input with no time, its quantity kept; on a grid or points.
+fn infer_composite(node: &Node, input: &Spec) -> Result<Spec, Error> {
+    check_params(node)?;
+    if let Some(s) = optional_str(node, "stat")? {
+        if !stats::is_composite_stat(s) {
+            return Err(error(
+                Code::InvalidParam,
+                "/params/stat",
+                format!("`stat: {s}` is not a statistic a composite takes"),
+                format!("use one of: {}", stats::COMPOSITE_HELP),
+            ));
+        }
+    }
+    match input.kind {
+        Kind::Shape | Kind::Reduce => Err(error(
+            Code::InvalidParam,
+            "/inputs/0",
+            "a composite takes a map or points over time; this input has no pixels",
+            "connect a satellite, a weather source or a map with times",
+        )),
+        _ => Ok(Spec {
+            kind: Kind::Temporal,
+            freq: None,
+            shape: None,
+            ..input.clone()
+        }),
+    }
+}
+
 /// The `to` of a time aggregate: a frequency strictly coarser than the input's. Returns it.
 fn temporal_target(node: &Node, values: &Spec) -> Result<String, Error> {
     let Some(to) = optional_str(node, "to")? else {
@@ -2723,6 +2795,59 @@ fn infer_peaks(node: &Node, input: &Spec) -> Result<Spec, Error> {
         points: input.points.clone(),
         shape: None,
     })
+}
+
+/// `core/regions@1`: numbered patches (variable `region`) on the input's grid, computed once over
+/// all of it since a patch may cross any tile.
+fn infer_regions(node: &Node, input: &Spec) -> Result<Spec, Error> {
+    check_params(node)?;
+    needs_grid(input, "/inputs/0", "finding regions")?;
+    if let Some(v) = node.params.get("value") {
+        if !v.as_f64().is_some_and(f64::is_finite) {
+            return Err(error(
+                Code::InvalidParam,
+                "/params/value",
+                format!("`value: {v}` is not a number"),
+                "set `value` to the class whose patches become regions, e.g. `value: 1`",
+            ));
+        }
+    }
+    if input.kind == Kind::Reduce {
+        return Err(error(
+            Code::InvalidParam,
+            "/inputs/0",
+            "a per-zone result has no pixels to group",
+            "connect a map of classes, e.g. a model's classes or a reclassified map",
+        ));
+    }
+    Ok(Spec {
+        variable: Some("region".to_string()),
+        units: "1".to_string(),
+        kind: Kind::Global,
+        freq: input.freq.clone(),
+        crs: input.crs.clone(),
+        resolution: input.resolution.clone(),
+        bbox: input.bbox,
+        points: None,
+        shape: None,
+    })
+}
+
+/// The area of one pixel of `spec`'s grid in square metres: the resolution squared on a grid
+/// in metres; on one in degrees, a degree of latitude as 111,320 m and one of longitude as that
+/// times the cosine of the grid's middle latitude.
+pub(crate) fn pixel_area_m2(spec: &Spec) -> Option<f64> {
+    let (size, unit) = crate::grid::resolution_parts(spec.resolution.as_deref()?)?;
+    match unit {
+        "m" => Some(size * size),
+        "deg" => {
+            let b = spec.bbox?;
+            let lat = ((b[1] + b[3]) / 2.0).to_radians();
+            let m = size * 111_320.0;
+            Some(m * m * lat.cos())
+        }
+        _ => None,
+    }
 }
 
 /// A number as JSON, rounded to 9 decimals so a value read twice is written the same.

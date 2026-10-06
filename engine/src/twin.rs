@@ -29,6 +29,7 @@ pub fn canonical(graph: &Graph, plugins: Arc<Registry>) -> Result<Graph, Error> 
     }
     flow_params(&mut out, &plugins);
     out.requires = requires(&out, &plugins)?;
+    out.uses = uses(&out)?;
     let base = Graph {
         flow: None,
         triggers: vec![],
@@ -73,6 +74,34 @@ pub fn canonical(graph: &Graph, plugins: Arc<Registry>) -> Result<Graph, Error> 
         let read = scenario::replacements(&Value::Object(replace.clone())).map_err(moved)?;
         scenario::scenario(&base, &read, plugins.clone()).map_err(moved)?;
         *replace = written(replace, &read);
+    }
+    Ok(out)
+}
+
+/// The `uses:` block of `graph` in one spelling: each reference `hf://owner/repo@<commit>`
+/// (read from any spelling [`crate::hub::ModelRef`] reads), pinned to a full commit so the twin
+/// runs the same weights wherever it goes. Errors at `/uses/<op>`.
+pub fn uses(graph: &Graph) -> Result<BTreeMap<String, String>, Error> {
+    let mut out = BTreeMap::new();
+    for (op, text) in &graph.uses {
+        let at = format!("/uses/{}", op.replace('~', "~0").replace('/', "~1"));
+        let r = crate::hub::ModelRef::parse(text).map_err(|mut e| {
+            e.r#where = at.clone();
+            e
+        })?;
+        if !r.pinned() {
+            return Err(Error {
+                code: graph::Code::InvalidParam,
+                r#where: at,
+                detail: format!("`{text}` does not name one commit, so the model could change under the twin"),
+                fix: vec![format!(
+                    "pin it to the commit you tried: `{}@<40-digit commit>` (the commit is on the repo's page, or `tw.model(\"{}\").ref`)",
+                    r.canonical(),
+                    r.canonical()
+                )],
+            });
+        }
+        out.insert(op.clone(), r.canonical());
     }
     Ok(out)
 }

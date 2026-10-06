@@ -9,6 +9,14 @@ pub(crate) const STATS: &[&str] = &["mean", "sum", "min", "max", "count"];
 /// The words of the statistics, for errors and fixes.
 pub(crate) const STATS_HELP: &str = "mean, sum, min, max, count, or a percentile p1 to p99";
 
+/// The statistics `core/composite@1` takes: those that keep the layer's quantity.
+pub(crate) const COMPOSITE_HELP: &str = "mean, min, max, or a percentile p1 to p99 (median is p50)";
+
+/// Whether a canonical word is a statistic of `core/composite@1`.
+pub(crate) fn is_composite_stat(word: &str) -> bool {
+    ["mean", "min", "max"].contains(&word) || percent(word).is_some()
+}
+
 /// The canonical spelling of a statistic, already trimmed and lowercased: `median` is `p50`,
 /// `p075` is `p75`. A word it does not know is returned as it is, for `add` to refuse.
 pub(crate) fn stat_word(word: &str) -> String {

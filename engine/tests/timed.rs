@@ -202,3 +202,66 @@ fn a_timed_source_needs_a_grid_a_series_run_and_no_inputs() {
     let e = r.register(Arc::new(bad)).unwrap_err();
     assert!(e.fix[0].contains("temporal"), "{e:?}");
 }
+
+/// Two sources whose scenes fall on different days (spring and summer) cannot meet step by step;
+/// a composite of each has no time, so they meet once.
+#[test]
+fn composites_of_two_periods_meet_in_one_raster() {
+    let mut registry = Registry::new();
+    for (op, days) in [
+        ("acme/spring@1", vec![1, 2, 3]),
+        ("acme/summer@1", vec![10, 12]),
+    ] {
+        registry
+            .register(Arc::new(Scenes {
+                manifest: Manifest {
+                    op: op.into(),
+                    inputs: (0, 0),
+                    params: vec![],
+                    requires: vec![],
+                },
+                days: Arc::new(Mutex::new(days)),
+                reads: Arc::new(AtomicUsize::new(0)),
+                version: None,
+                grid: true,
+            }))
+            .unwrap();
+    }
+    let options = Options {
+        plugins: Arc::new(registry),
+        ..Options::default()
+    };
+    let both = "ir: agrotwin/1\nnodes:\n\
+        - {id: a, op: acme/spring@1}\n\
+        - {id: b, op: acme/summer@1}\n\
+        - {id: d, op: core/expr@1, inputs: [a, b], params: {expr: b - a}}\n";
+    let e = execute_series(
+        &ir::load(both).unwrap(),
+        &HashMap::new(),
+        &["d"],
+        options.clone(),
+    )
+    .unwrap_err();
+    assert!(e.detail.contains("a") && e.detail.contains("b"), "{e}");
+
+    let composed = "ir: agrotwin/1\nnodes:\n\
+        - {id: a, op: acme/spring@1}\n\
+        - {id: b, op: acme/summer@1}\n\
+        - {id: a1, op: core/composite@1, inputs: [a], params: {stat: median}}\n\
+        - {id: b1, op: core/composite@1, inputs: [b], params: {stat: Maximum}}\n\
+        - {id: d, op: core/expr@1, inputs: [a1, b1], params: {expr: b1 - a1}}\n";
+    let mut out = execute_series(
+        &ir::load(composed).unwrap(),
+        &HashMap::new(),
+        &["d"],
+        options,
+    )
+    .unwrap();
+    let d = out.remove("d").unwrap();
+    assert!(d.times.is_empty(), "a composite has no time: {:?}", d.times);
+    assert_eq!(d.steps.len(), 1);
+    // Median of days 1, 2, 3 is 2; the highest of days 10 and 12 is 12; the pixel offsets cancel.
+    for v in &d.steps[0].data {
+        assert!((v - 10.0).abs() < 1e-12, "{v}");
+    }
+}

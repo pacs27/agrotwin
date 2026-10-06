@@ -30,6 +30,12 @@ pub struct Graph {
     /// twin whose function installed here is other code.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub requires: BTreeMap<String, String>,
+    /// The shared models the twin runs, each op with the pinned HuggingFace reference it is
+    /// fetched from (`model/ftw_field_boundaries_b3@1: hf://owner/repo@<commit>`; SHARING section
+    /// 3.1). A binding fetches the card and ONNX weights (never code) and registers each before
+    /// the nodes are added; [`crate::twin::canonical`] writes every reference in one spelling.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub uses: BTreeMap<String, String>,
     /// What makes the twin a flow, a step other twins use ([`crate::flow`]), as written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<Value>,
@@ -213,6 +219,9 @@ fn check_schema(value: &Value) -> Result<(), GraphError> {
     if let Some(requires) = root.get("requires") {
         check_requires(requires)?;
     }
+    if let Some(uses) = root.get("uses") {
+        check_uses(uses)?;
+    }
     if let Some(flow) = root.get("flow") {
         check_flow(flow)?;
     }
@@ -262,13 +271,14 @@ fn check_schema(value: &Value) -> Result<(), GraphError> {
     Ok(())
 }
 
-const TOP_LEVEL: [&str; 13] = [
+const TOP_LEVEL: [&str; 14] = [
     "ir",
     "catalog",
     "area",
     "period",
     "crop",
     "requires",
+    "uses",
     "flow",
     "nodes",
     "triggers",
@@ -304,6 +314,33 @@ fn check_requires(requires: &Value) -> Result<(), GraphError> {
             return Err(schema_error(
                 &at,
                 "must be `sha256:` and 64 lowercase hex digits",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `uses:`: model op ids (`model/<name>@<v>`), each with the text of a HuggingFace reference;
+/// what the reference says is [`crate::twin::canonical`]'s to check.
+fn check_uses(uses: &Value) -> Result<(), GraphError> {
+    let Some(map) = uses.as_object() else {
+        return Err(schema_error(
+            "/uses",
+            "must be an object of `model/<name>@<v>: hf://owner/repo@<commit>`",
+        ));
+    };
+    for (op, reference) in map {
+        let at = format!("/uses/{}", op.replace('~', "~0").replace('/', "~1"));
+        if !op.starts_with("model/") || !crate::plugin::valid_op_id(op) {
+            return Err(schema_error(
+                &at,
+                "must be a model's op id, `model/<name>@<version>`",
+            ));
+        }
+        if !reference.is_string() {
+            return Err(schema_error(
+                &at,
+                "must be a reference, `hf://owner/repo@<commit>`",
             ));
         }
     }
@@ -349,14 +386,20 @@ fn check_flow(value: &Value) -> Result<(), GraphError> {
                     if let Some(k) = p.keys().find(|k| !["set", "summary"].contains(&k.as_str())) {
                         return Err(schema_error(&pat, format!("unexpected property {k:?}")));
                     }
-                    let set = p
-                        .get("set")
-                        .and_then(Value::as_str)
-                        .and_then(|s| s.split_once('.'));
-                    if !set.is_some_and(|(n, q)| is_node_id(n) && is_node_id(q)) {
+                    let target = |s: &Value| {
+                        s.as_str()
+                            .and_then(|s| s.split_once('.'))
+                            .is_some_and(|(n, q)| is_node_id(n) && is_node_id(q))
+                    };
+                    let ok = match p.get("set") {
+                        Some(Value::Array(list)) => !list.is_empty() && list.iter().all(target),
+                        Some(one) => target(one),
+                        None => false,
+                    };
+                    if !ok {
                         return Err(schema_error(
                             &format!("{pat}/set"),
-                            "must be <node>.<param>",
+                            "must be <node>.<param>, or a list of them",
                         ));
                     }
                     if p.get("summary").is_some_and(|s| !s.is_string()) {
@@ -693,6 +736,12 @@ pub fn dump(graph: &Graph) -> String {
         out += "\nrequires:\n";
         for (op, hash) in &graph.requires {
             out += &format!("  {}: {}\n", scalar(op), scalar(hash));
+        }
+    }
+    if !graph.uses.is_empty() {
+        out += "\nuses:\n";
+        for (op, reference) in &graph.uses {
+            out += &format!("  {}: {}\n", scalar(op), scalar(reference));
         }
     }
     if let Some(Value::Object(block)) = &graph.flow {

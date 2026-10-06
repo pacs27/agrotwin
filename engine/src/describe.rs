@@ -314,7 +314,9 @@ const QGIS: &[(&str, &str)] = &[
     ("core/focal@1", "r.neighbors"),
     ("core/fill_nodata@1", "Fill nodata"),
     ("core/peaks@1", "Local minima and maxima"),
+    ("core/regions@1", "Sieve / Polygonize (raster to vector)"),
     ("core/aggregate@1", "Zonal statistics"),
+    ("core/composite@1", "Cell statistics"),
     ("core/management_zones@1", "K-means clustering"),
     ("core/slope@1", "Slope"),
     ("core/aspect@1", "Aspect"),
@@ -357,6 +359,8 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
      "More frequent values from less frequent ones, for example daily values from weekly readings."),
     ("core/resample@2", "time", "Fill in time",
      "More frequent values from less frequent ones, for example daily values from weekly readings."),
+    ("core/composite@1", "time", "Composite",
+     "One map out of every image of a period, for example a cloud-free Sentinel-2 image of March: each pixel the median of its clear values."),
     ("core/persist@1", "time", "Held for a while",
      "1 where a condition has held for at least a given time, for example soil dry for two hours or NDVI low for a week."),
     ("core/latch@1", "time", "On / off alarm",
@@ -411,6 +415,8 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
      "Marks with 1 each spot that is the highest around it, for example the top of each tree in a map of vegetation height; Summarise with `sum` over a plot counts them."),
     ("core/strips@1", "prescription", "Trial strips",
      "Strips for an on-farm trial over the field: as wide as you say, along the planting direction, each taking the next rate of a list (0, 80, 160, 0...). Write them as a shapefile for the monitor."),
+    ("core/regions@1", "raster_analysis", "Regions",
+     "Each patch of touching pixels of one class becomes a numbered region, for example each field a boundary model finds; patches smaller than an area are left out. Saved as GeoJSON, each region is a polygon with its area."),
     ("core/slope@1", "raster_terrain", "Slope",
      "How steep the ground is, in degrees, from a raster of elevations (0 is flat)."),
     ("core/aspect@1", "raster_terrain", "Aspect",
@@ -784,6 +790,26 @@ fn build() -> Vec<Op> {
             resample_params(),
         ),
         op(
+            "core/composite@1",
+            "One raster with no time out of every step of the input: each pixel the statistic of its values that are not nodata, nodata where it has none (a cloud-free composite).",
+            &[Temporal],
+            inputs(1, Some(1), &["layer"]),
+            vec![param(
+                "stat",
+                &format!(
+                    "The statistic of each pixel's values: {}.",
+                    crate::stats::COMPOSITE_HELP
+                ),
+                json!({"type": "string", "pattern": "^(mean|min|max|p[1-9][0-9]?)$", "examples": ["p50", "mean", "min", "max", "p10", "p90"]}),
+            )
+            .default(json!("p50"))
+            .reads(&[
+                (json!("median"), json!("p50")),
+                (json!("Maximum"), json!("max")),
+                (json!("average"), json!("mean")),
+            ])],
+        ),
+        op(
             "core/persist@1",
             "1 where the input has held (neither 0 nor nodata) at every step for at least `for`, 0 where it holds or held for less, nodata where it is. A step of a layer with a frequency stands for its whole period; nodata starts the count again.",
             &[Temporal],
@@ -1135,6 +1161,31 @@ fn build() -> Vec<Op> {
                     json!({"type": "string"}),
                 )
                 .required(),
+            ],
+        ),
+        op(
+            "core/regions@1",
+            "Each patch of edge-connected pixels equal to `value` numbered 1, 2, … in reading order of its first pixel, the patches smaller than `min_area` left out; nodata elsewhere. The layer is the catalog's `region`, whose GeoJSON is one polygon per patch (GDAL's polygonize) with its number and area in hectares.",
+            &[Global],
+            inputs(1, Some(1), &["classes"]),
+            vec![
+                param(
+                    "value",
+                    "The class whose patches become regions (1 is a field for a field boundary model).",
+                    json!({"type": "number"}),
+                )
+                .default(json!(1))
+                .reads(&[(json!("1"), json!(1.0))]),
+                param(
+                    "min_area",
+                    "The smallest region kept, in square metres.",
+                    json!({"type": "string", "pattern": "^[0-9.]+m2$", "examples": ["100m2", "500m2", "1000m2", "5000m2"]}),
+                )
+                .reads(&[
+                    (json!(500), json!("500m2")),
+                    (json!("0.05 ha"), json!("500m2")),
+                    (json!("500 m²"), json!("500m2")),
+                ]),
             ],
         ),
         op(

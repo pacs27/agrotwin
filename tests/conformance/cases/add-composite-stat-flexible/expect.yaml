@@ -1,0 +1,7 @@
+add: true
+specs:
+  spring: {kind: temporal, units: "1", crs: "EPSG:25830", resolution: 10m}
+  brightest: {kind: temporal, units: "1"}
+normalized:
+  spring: {stat: p50}
+  brightest: {stat: max}

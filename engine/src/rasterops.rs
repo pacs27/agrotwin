@@ -7,6 +7,9 @@
 //!   distance weighting of the valid pixels around them.
 //! - `core/peaks@1` (SAGA "Local minima and maxima", lidR's local maximum filter): 1 at each pixel
 //!   that is the highest within a radius, the top of each tree in a canopy height model ([`peaks`]).
+//! - `core/regions@1` (QGIS "Sieve" before "Polygonize"): each patch of edge-connected pixels
+//!   holding one value numbered, the patches smaller than an area left out ([`regions`]); its
+//!   GeoJSON is one polygon per patch.
 //! - `core/slope@1`, `core/aspect@1`, `core/hillshade@1`, `core/ruggedness@1` (QGIS "Raster
 //!   terrain analysis"): from a raster of elevations, by Horn's method as `gdaldem` computes them
 //!   (the slope and aspect kernel is [`crate::terrain::horn`]).
@@ -273,6 +276,98 @@ pub fn peaks(padded: &[f64], width: usize, height: usize, r: usize, min: Option<
     out
 }
 
+/// `core/regions@1`: the pixels equal to `value` grouped into patches of pixels that share an
+/// edge (pixels touching only at a corner are two patches, as GDAL's polygonize traces them),
+/// each patch of at least `min_pixels` numbered 1, 2, … in the order its first pixel comes in
+/// reading order (row by row from the top-left); every other pixel is nodata.
+pub fn regions(
+    data: &[f64],
+    width: usize,
+    height: usize,
+    value: f64,
+    min_pixels: usize,
+) -> Vec<f64> {
+    let inside = |p: usize| data[p] == value;
+    let mut label = vec![0usize; data.len()];
+    let mut out = vec![f64::NAN; data.len()];
+    let mut next = 0;
+    let mut stack = Vec::new();
+    let mut patch = Vec::new();
+    for start in 0..data.len() {
+        if label[start] != 0 || !inside(start) {
+            continue;
+        }
+        label[start] = usize::MAX;
+        stack.push(start);
+        patch.clear();
+        while let Some(p) = stack.pop() {
+            patch.push(p);
+            let (x, y) = (p % width, p / width);
+            let mut visit = |q: usize| {
+                if label[q] == 0 && inside(q) {
+                    label[q] = usize::MAX;
+                    stack.push(q);
+                }
+            };
+            if x > 0 {
+                visit(p - 1);
+            }
+            if x + 1 < width {
+                visit(p + 1);
+            }
+            if y > 0 {
+                visit(p - width);
+            }
+            if y + 1 < height {
+                visit(p + width);
+            }
+        }
+        if patch.len() >= min_pixels.max(1) {
+            next += 1;
+            for &p in &patch {
+                out[p] = next as f64;
+            }
+        }
+    }
+    out
+}
+
+/// The canonical `min_area` of `core/regions@1`: square metres, `500m2`. Reads a number (square
+/// metres), `500 m2`, `500 m²`, `500 square metres` and hectares (`0.05 ha`).
+pub fn area_canonical(value: &Value) -> Result<String, Error> {
+    let bad = || Error {
+        code: Code::InvalidParam,
+        r#where: "/params/min_area".to_string(),
+        detail: format!("`{value}` is not an area"),
+        fix: vec!["write the area with its unit: `500m2` (square metres) or `0.05ha`".to_string()],
+    };
+    let (n, unit) = match value {
+        Value::Number(n) => (n.as_f64().ok_or_else(bad)?, "m2".to_string()),
+        Value::String(t) => {
+            let t = t.trim().to_lowercase();
+            let at = t
+                .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .unwrap_or(t.len());
+            let (num, unit) = t.split_at(at);
+            (
+                num.parse::<f64>().map_err(|_| bad())?,
+                unit.trim().to_string(),
+            )
+        }
+        _ => return Err(bad()),
+    };
+    let factor = match unit.as_str() {
+        "" | "m2" | "m²" | "m^2" | "sq m" | "square metres" | "square meters" => 1.0,
+        "ha" | "hectare" | "hectares" => 10_000.0,
+        _ => return Err(bad()),
+    };
+    let m2 = n * factor;
+    if !m2.is_finite() || m2 < 0.0 {
+        return Err(bad());
+    }
+    Ok(format!("{}m2", (m2 * 1e6).round() / 1e6))
+}
+
 /// The canonical `min` of `core/peaks@1`: a number, also read from text (`"2"`, `" 2.5 "`).
 pub fn peaks_min(value: &Value) -> Result<f64, Error> {
     let read = match value {
@@ -459,6 +554,47 @@ pub fn relief(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regions_are_edge_connected_patches_numbered_in_reading_order() {
+        // 1 1 0 2      Two patches of 1 (the corner does not join them), one of 2 left out.
+        // 0 0 1 0
+        // 1 0 1 1
+        let data = [1., 1., 0., 2., 0., 0., 1., 0., 1., 0., 1., 1.];
+        let got = regions(&data, 4, 3, 1.0, 1);
+        let n = f64::NAN;
+        let want = [1., 1., n, n, n, n, 2., n, 3., n, 2., 2.];
+        for (g, w) in got.iter().zip(want) {
+            assert!(g == &w || (g.is_nan() && w.is_nan()), "{got:?}");
+        }
+        // Patches under two pixels go, and the others are numbered again from 1.
+        let got = regions(&data, 4, 3, 1.0, 2);
+        assert_eq!(got.iter().filter(|v| **v == 1.0).count(), 2);
+        assert_eq!(got.iter().filter(|v| **v == 2.0).count(), 3);
+        assert!(got[8].is_nan());
+    }
+
+    #[test]
+    fn areas_are_read_in_square_metres() {
+        for (given, want) in [
+            (serde_json::json!(500), "500m2"),
+            (serde_json::json!("500 m2"), "500m2"),
+            (serde_json::json!(" 500 M² "), "500m2"),
+            (serde_json::json!("0.05 ha"), "500m2"),
+            (serde_json::json!("1 hectare"), "10000m2"),
+        ] {
+            assert_eq!(area_canonical(&given).unwrap(), want, "{given}");
+        }
+        for bad in [
+            serde_json::json!("500 m"),
+            serde_json::json!("big"),
+            serde_json::json!(-1),
+        ] {
+            let e = area_canonical(&bad).unwrap_err();
+            assert_eq!(e.r#where, "/params/min_area");
+            assert!(e.fix[0].contains("500m2"), "{e:?}");
+        }
+    }
 
     #[test]
     fn peaks_are_the_highest_within_the_radius_once() {

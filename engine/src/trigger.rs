@@ -1288,7 +1288,13 @@ fn write_to(
             }
             crate::isoxml::write(path, raster, &georef, &p)
         }
-        _ => sink::write_geojson(path, &sink::geojson_cells(raster, &georef, property)?),
+        _ => {
+            let variable = spec.variable.as_deref();
+            sink::write_geojson(
+                path,
+                &sink::geojson_layer(raster, &georef, property, variable)?,
+            )
+        }
     }
 }
 

@@ -56,17 +56,28 @@ pub struct Port {
     pub shape: bool,
 }
 
-/// A param of the flow: the param `param` of its node `node`.
+/// A param of the flow: the param `param` of its node `node`, and the same value to every param
+/// in `also` (`set: [spring_red.start, spring_nir.start]`: one date for every band of a window).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Param {
     pub name: String,
     pub node: String,
     pub param: String,
+    /// More `(node, param)` the value goes to, each with the same schema as the first.
+    pub also: Vec<(String, String)>,
     pub summary: String,
     /// The value the flow's own node holds, or the op's default.
     pub default: Option<Value>,
     /// JSON Schema of the canonical form, the inner op's.
     pub schema: Value,
+}
+
+impl Param {
+    /// Every `(node, param)` the value goes to, the first one first.
+    pub fn targets(&self) -> impl Iterator<Item = (&str, &str)> {
+        std::iter::once((self.node.as_str(), self.param.as_str()))
+            .chain(self.also.iter().map(|(n, p)| (n.as_str(), p.as_str())))
+    }
 }
 
 /// A flow, checked: its graph (canonical, in dependency order) and how it is used as a node.
@@ -102,9 +113,16 @@ struct Block {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum Targets {
+    One(String),
+    Many(Vec<String>),
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ParamBlock {
-    set: String,
+    set: Targets,
     #[serde(default)]
     summary: String,
 }
@@ -226,27 +244,51 @@ impl Flow {
         }
         let mut params = Vec::with_capacity(block.params.len());
         for (name, p) in &block.params {
-            let at = format!("/params/{name}/set");
-            let fix = "write `set: <node>.<param>`, a param of a node of the flow";
-            let Some((id, param)) = p.set.split_once('.') else {
-                return Err(bad(&at, format!("`{}` names no param", p.set), fix));
+            let list: Vec<&String> = match &p.set {
+                Targets::One(s) => vec![s],
+                Targets::Many(l) => l.iter().collect(),
             };
-            let Some(n) = node(id).filter(|_| !block.inputs.iter().any(|i| i == id)) else {
-                return Err(bad(&at, format!("`{id}` is not a step of the flow"), fix));
-            };
-            let Some((schema, default, summary)) = op_param(&n.op, param, plugins) else {
-                return Err(bad(&at, format!("`{}` has no param `{param}`", n.op), fix));
-            };
+            let mut targets = Vec::with_capacity(list.len());
+            for (k, set) in list.iter().enumerate() {
+                let at = match p.set {
+                    Targets::One(_) => format!("/params/{name}/set"),
+                    Targets::Many(_) => format!("/params/{name}/set/{k}"),
+                };
+                let fix = "write `set: <node>.<param>`, a param of a node of the flow";
+                let Some((id, param)) = set.split_once('.') else {
+                    return Err(bad(&at, format!("`{set}` names no param"), fix));
+                };
+                let Some(n) = node(id).filter(|_| !block.inputs.iter().any(|i| i == id)) else {
+                    return Err(bad(&at, format!("`{id}` is not a step of the flow"), fix));
+                };
+                let Some(described) = op_param(&n.op, param, plugins) else {
+                    return Err(bad(&at, format!("`{}` has no param `{param}`", n.op), fix));
+                };
+                if let Some((_, _, first, _)) = targets.first() {
+                    let (schema, _, _): &(Value, Option<Value>, String) = first;
+                    if *schema != described.0 {
+                        return Err(bad(
+                            &at,
+                            format!("`{set}` takes other values than `{}`", list[0]),
+                            "set together only params that take the same values (the dates of one window, say)",
+                        ));
+                    }
+                }
+                targets.push((id.to_string(), param.to_string(), described, n));
+            }
+            let (id, param, (schema, default, summary), n) = targets.remove(0);
+            let also = targets.into_iter().map(|(i, q, _, _)| (i, q)).collect();
             params.push(Param {
                 name: name.clone(),
-                node: id.to_string(),
-                param: param.to_string(),
+                node: id.clone(),
+                param: param.clone(),
+                also,
                 summary: if p.summary.is_empty() {
                     summary
                 } else {
                     p.summary.clone()
                 },
-                default: n.params.get(param).cloned().or(default),
+                default: n.params.get(&param).cloned().or(default),
                 schema,
             });
         }
@@ -298,9 +340,14 @@ impl Flow {
                 let mut out = inner.clone();
                 out.id = names[&inner.id].clone();
                 out.inputs = inner.inputs.iter().map(|i| names[i].clone()).collect();
-                for p in self.params.iter().filter(|p| p.node == inner.id) {
-                    if let Some(v) = node.params.get(&p.name) {
-                        out.params.insert(p.param.clone(), v.clone());
+                for p in &self.params {
+                    let Some(v) = node.params.get(&p.name) else {
+                        continue;
+                    };
+                    for (id, param) in p.targets() {
+                        if id == inner.id {
+                            out.params.insert(param.to_string(), v.clone());
+                        }
                     }
                 }
                 if inner.op == "core/expr@1" {
@@ -441,6 +488,50 @@ nodes:
 
     fn input() -> Value {
         serde_json::from_str(INPUT).unwrap()
+    }
+
+    #[test]
+    fn a_param_may_set_the_same_value_to_several_steps() {
+        let two = r#"
+ir: agrotwin/1
+flow:
+  op: acme/two@1
+  inputs: [x]
+  params:
+    window: { set: [a.radius, b.radius] }
+  output: out
+nodes:
+  - { id: x, op: core/input@1, params: { units: "1" } }
+  - { id: a, op: core/focal@1, inputs: [x], params: { stat: max, radius: 1 } }
+  - { id: b, op: core/focal@1, inputs: [x], params: { stat: min, radius: 1 } }
+  - { id: out, op: core/expr@1, inputs: [a, b], params: { expr: "a - b" } }
+"#;
+        let mut r = Registry::empty();
+        r.add_flow(two).unwrap();
+        let flow = r.flow("acme/two@1").unwrap().clone();
+        let node: Node = serde_json::from_value(
+            json!({"id": "t", "op": "acme/two@1", "inputs": ["x"], "params": {"window": 3}}),
+        )
+        .unwrap();
+        let radii: Vec<(String, Value)> = flow
+            .expand(&node)
+            .into_iter()
+            .filter(|(id, _)| id == "a" || id == "b")
+            .map(|(id, n)| (id, n.params["radius"].clone()))
+            .collect();
+        assert_eq!(radii, [("a".into(), json!(3)), ("b".into(), json!(3))]);
+        // Params that take other values cannot be set together.
+        let mixed = two.replace("[a.radius, b.radius]", "[a.radius, b.stat]");
+        let e = Registry::empty().add_flow(&mixed).unwrap_err();
+        assert_eq!(e.r#where, "/flow/params/window/set/1", "{e:?}");
+        // Saved as it was written.
+        let text = crate::twin::canonical(&ir::load(two).unwrap(), Arc::new(Registry::empty()))
+            .map(|g| ir::dump(&g))
+            .unwrap();
+        assert!(
+            text.contains("window: { set: [a.radius, b.radius] }"),
+            "{text}"
+        );
     }
 
     #[test]

@@ -97,6 +97,90 @@ fn to_wgs84(crs: &str, _: &mut [[f64; 2]]) -> Result<(), Error> {
     ))
 }
 
+/// The GeoJSON of a layer on a grid: one polygon per region for a layer of regions (the
+/// catalog's `region`, from `core/regions@1`), one point per cell for any other.
+pub fn geojson_layer(
+    raster: &Raster,
+    georef: &Georef,
+    property: &str,
+    variable: Option<&str>,
+) -> Result<Value, Error> {
+    if variable == Some("region") {
+        geojson_regions(raster, georef, property)
+    } else {
+        geojson_cells(raster, georef, property)
+    }
+}
+
+/// One `Polygon` feature per region (the pixels holding one number), traced by GDAL's
+/// polygonize, with `{property: number, area_ha}`, in WGS 84 and in the order of the numbers.
+/// The area is the region's pixels times the area of a pixel (in square metres on a grid in
+/// metres; on one in degrees, a degree of latitude as 111,320 m and one of longitude as that
+/// times the cosine of the pixel's latitude).
+#[cfg(feature = "gdal")]
+pub fn geojson_regions(raster: &Raster, georef: &Georef, property: &str) -> Result<Value, Error> {
+    let t = georef.geo_transform;
+    let crs = &georef.projection_wkt;
+    let degrees = epsg(crs).as_deref().and_then(crate::grid::crs_unit) == Some("deg");
+    let pixel = (t[1] * t[5] - t[2] * t[4]).abs();
+    let mut area: std::collections::BTreeMap<i64, f64> = std::collections::BTreeMap::new();
+    for (p, v) in raster.data.iter().enumerate() {
+        if !v.is_finite() {
+            continue;
+        }
+        let m2 = if degrees {
+            let row = (p / raster.width) as f64 + 0.5;
+            let lat = (t[3] + row * t[5]).to_radians();
+            pixel * 111_320.0 * 111_320.0 * lat.cos()
+        } else {
+            pixel
+        };
+        *area.entry(v.round() as i64).or_default() += m2;
+    }
+    let polygons = agrotwin_gdal::polygonize(&agrotwin_gdal::Image {
+        width: raster.width,
+        height: raster.height,
+        data: raster.data.clone(),
+        geo_transform: t,
+        projection_wkt: crs.clone(),
+    })
+    .map_err(|e| bad(e.detail, &e.fix))?;
+    let mut by_region: std::collections::BTreeMap<i64, Vec<agrotwin_gdal::Rings>> =
+        std::collections::BTreeMap::new();
+    for (mut rings, v) in polygons {
+        if epsg(crs).as_deref() != Some("EPSG:4326") {
+            for ring in &mut rings {
+                to_wgs84(crs, ring)?;
+            }
+        }
+        by_region.entry(v.round() as i64).or_default().push(rings);
+    }
+    let features: Vec<Value> = by_region
+        .into_iter()
+        .map(|(region, mut parts)| {
+            let geometry = if parts.len() == 1 {
+                json!({"type": "Polygon", "coordinates": parts.remove(0)})
+            } else {
+                json!({"type": "MultiPolygon", "coordinates": parts})
+            };
+            let ha = area.get(&region).copied().unwrap_or(0.0) / 10_000.0;
+            let mut props = Map::new();
+            props.insert(property.to_string(), json!(region));
+            props.insert("area_ha".to_string(), json!((ha * 1e4).round() / 1e4));
+            json!({"type": "Feature", "geometry": geometry, "properties": props})
+        })
+        .collect();
+    Ok(json!({"type": "FeatureCollection", "features": features}))
+}
+
+#[cfg(not(feature = "gdal"))]
+pub fn geojson_regions(_: &Raster, _: &Georef, _: &str) -> Result<Value, Error> {
+    Err(bad(
+        "tracing regions into polygons needs GDAL".to_string(),
+        "build with `--features gdal`",
+    ))
+}
+
 /// A per-zone result: `labels[i]` is the zone and `values[i]` its value. The features have no
 /// geometry (GeoJSON allows that); join them to the parcels by `zone`.
 pub fn geojson_zones(labels: &[f64], values: &[f64], property: &str) -> Result<Value, Error> {
@@ -212,6 +296,18 @@ pub fn write(
     georef: Option<&Georef>,
     property: &str,
 ) -> Result<(), Error> {
+    write_layer(path, raster, georef, property, None)
+}
+
+/// As [`write`], for a layer of the catalog's `variable`: the GeoJSON of regions is polygons
+/// ([`geojson_layer`]).
+pub fn write_layer(
+    path: impl AsRef<Path>,
+    raster: &Raster,
+    georef: Option<&Georef>,
+    property: &str,
+    variable: Option<&str>,
+) -> Result<(), Error> {
     let path = path.as_ref();
     let ext = path
         .extension()
@@ -231,7 +327,7 @@ pub fn write(
         ));
     };
     match ext.as_str() {
-        "geojson" => write_geojson(path, &geojson_cells(raster, georef, property)?),
+        "geojson" => write_geojson(path, &geojson_layer(raster, georef, property, variable)?),
         _ => write_cog(path, raster, georef),
     }
 }

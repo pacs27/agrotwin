@@ -210,6 +210,10 @@ struct Item {
     id: String,
     collection: String,
     assets: Value,
+    /// Earth Search's `earthsearch:boa_offset_applied`: the archive already took Sentinel-2's
+    /// offset (processing baseline 04.00 on) out of the values, though its `raster:bands` still
+    /// say `offset: -0.1`; applying that again would make every reflectance 0.1 too low.
+    offset_applied: bool,
 }
 
 /// The items of one day of acquisition, at the time of the first.
@@ -341,6 +345,10 @@ impl Optical {
                         .to_string(),
                     collection: collection.clone(),
                     assets: f.get("assets").cloned().unwrap_or(Value::Null),
+                    offset_applied: props
+                        .and_then(|p| p.get("earthsearch:boa_offset_applied"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                 };
                 let day = time - time.rem_euclid(86_400);
                 let half = if halves { collection } else { String::new() };
@@ -481,7 +489,8 @@ impl Item {
             })
     }
 
-    /// A band, its scale and offset from `raster:bands`, else `stored`.
+    /// A band, its scale and offset from `raster:bands`, else `stored`; no offset where the
+    /// archive says it already applied it ([`Item::offset_applied`]).
     fn band(&self, name: &str, mission: Mission, stored: (f64, f64)) -> Result<Band, PluginError> {
         let a = self.asset(name, mission)?;
         let info = a.get("raster:bands").and_then(|b| b.get(0));
@@ -493,7 +502,11 @@ impl Item {
         Ok(Band {
             href: a["href"].as_str().expect("checked").to_string(),
             scale: number("scale", stored.0),
-            offset: number("offset", stored.1),
+            offset: if self.offset_applied {
+                0.0
+            } else {
+                number("offset", stored.1)
+            },
         })
     }
 }
@@ -558,7 +571,7 @@ impl Operator for Optical {
                 .unwrap_or_default(),
         };
         Some(format!(
-            "{} {} {what}/1",
+            "{} {} {what}/2",
             self.endpoint, self.source.collection
         ))
     }
@@ -700,6 +713,28 @@ mod tests {
         for not in [22280.0, 23888.0, 1.0, 55052.0, f64::NAN] {
             assert!(!Mask::QaPixel.ground(not), "{not}");
         }
+    }
+
+    #[test]
+    fn an_offset_the_archive_applied_is_not_applied_again() {
+        let assets = serde_json::json!({"red": {
+            "href": "B04.tif",
+            "raster:bands": [{"scale": 0.0001, "offset": -0.1}],
+        }});
+        let item = |offset_applied| Item {
+            id: "S2C_30STG_20260701_0_L2A".into(),
+            collection: "sentinel-2-l2a".into(),
+            assets: assets.clone(),
+            offset_applied,
+        };
+        let band = item(true)
+            .band("red", Mission::Sentinel2, (1.0, 0.0))
+            .unwrap();
+        assert_eq!((band.scale, band.offset), (0.0001, 0.0));
+        let band = item(false)
+            .band("red", Mission::Sentinel2, (1.0, 0.0))
+            .unwrap();
+        assert_eq!((band.scale, band.offset), (0.0001, -0.1));
     }
 
     #[test]

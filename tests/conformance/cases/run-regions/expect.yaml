@@ -1,0 +1,12 @@
+# Patches of 1 that share an edge are one region, numbered in reading order of their first
+# pixel; a pixel touching another only at a corner is its own patch, and patches under 2 m2
+# (the grid has no size, so a pixel counts as 1 m2) are left out. The same for every tile size:
+# a region may cross any tile.
+run: true
+inputs:
+  classes: { width: 4, height: 3, data: [1, 1, 0, 1, 0, 0, 1, 1, 1, 2, 2, 0] }
+tiles: [1, 2, 256]
+tolerance: 0
+outputs:
+  fields:
+    data: [1, 1, null, 2, null, null, 2, 2, null, null, null, null]

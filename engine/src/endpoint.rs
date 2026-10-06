@@ -890,7 +890,8 @@ pub fn answer(
             corners: None,
         }),
         "geojson" => {
-            let collection = sink::geojson_cells(raster, &georef, property)?;
+            let collection =
+                sink::geojson_layer(raster, &georef, property, spec.variable.as_deref())?;
             Ok(json_answer(&collection, "application/geo+json", time))
         }
         _ => {

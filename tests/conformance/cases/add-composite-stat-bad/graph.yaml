@@ -1,0 +1,5 @@
+# A count or a sum of reflectances is not a reflectance: a composite keeps the layer's quantity.
+ir: agrotwin/1
+nodes:
+  - { id: red, op: core/input@1, params: { units: "1", freq: P1D } }
+  - { id: total, op: core/composite@1, inputs: [red], params: { stat: sum } }

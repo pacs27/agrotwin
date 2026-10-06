@@ -754,12 +754,14 @@ impl Operator for CardModel {
 
     fn infer(&self, inputs: &[&Spec], params: &Params) -> Result<Spec, Error> {
         for (j, spec) in inputs.iter().enumerate() {
-            if spec.kind == Kind::Temporal {
+            // A layer an op over time made is a series while it has a frequency; a composite
+            // (`core/composite@1`) has none, it is one image.
+            if spec.kind == Kind::Temporal && spec.freq.is_some() {
                 return Err(err(
                     Code::InvalidParam,
                     &format!("/inputs/{j}"),
                     "the model reads one time at a time, this input is a series".to_string(),
-                    "pick a time first with `core/aggregate@1` or `per_time`",
+                    "make one image of the period first with `core/composite@1` (`.composite()`)",
                 ));
             }
             match &self.adapter {

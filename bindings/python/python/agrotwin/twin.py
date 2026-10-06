@@ -78,6 +78,8 @@ class Twin:
         # Scenarios saved with the twin, by name: the layers each replaces, as the engine wrote
         # them back (`{"dry": {"irrigation": 0}}`).
         self.scenarios: dict[str, dict] = {}
+        # The shared models it runs (`uses:`), `{op: "hf://owner/repo@<commit>"}`.
+        self.uses: dict[str, str] = {}
 
     # --- building -------------------------------------------------------------------------
 
@@ -423,6 +425,9 @@ class Twin:
         twin._nodes = {node["id"]: node for node in graph["nodes"]}
         twin.triggers = graph.get("triggers", [])
         twin.scenarios = graph.get("scenarios", {})
+        from . import hub
+
+        twin.uses = hub.use(graph, twin.plugins, store)
         _native.add(twin.graph(), twin.plugins)
         whole = _native.canonical(twin.graph(), twin.plugins)
         twin.triggers = whole.get("triggers", [])
@@ -438,6 +443,8 @@ class Twin:
         scenarios included."""
         keep = self._ancestors(layers) if layers else set(self._nodes)
         graph: dict[str, Any] = {"ir": "agrotwin/1", **self.context}
+        if self.uses:
+            graph["uses"] = self.uses
         graph["nodes"] = [n for k, n in self._nodes.items() if k in keep]
         if not layers and self.triggers:
             graph["triggers"] = self.triggers
@@ -706,7 +713,8 @@ class Layer:
             w, h, data, times = loaded
             k = len(times) - 1 if at is None else at
             loaded = (w, h, data[k * w * h : (k + 1) * w * h])
-        _native.write(path, loaded, georef, property or self.id)
+        variable = self.spec.get("variable")
+        _native.write(path, loaded, georef, property or self.id, variable)
 
     def output(self, format: str, uri: str | Path, inputs=None, tile: int = 256, **options):
         """Computes this layer and writes it now, as a trigger would: `format` is `cog`,
@@ -858,6 +866,19 @@ class Layer:
 
     def fill_nodata(self, radius: int = 10) -> Layer:
         return self.twin._new("core/fill_nodata@1", [self], radius=radius)
+
+    def composite(self, stat: str = "median") -> Layer:
+        """One map with no time out of every step of this layer: each pixel `stat` (median,
+        mean, min, max, p1 to p99) of its values that are not nodata, a cloud-free image of a
+        period when this is a satellite's."""
+        return self.twin._new("core/composite@1", [self], stat=stat)
+
+    def regions(self, value: float = 1, min_area: str | float | None = None) -> Layer:
+        """Each patch of touching pixels equal to `value` numbered 1, 2, …, those smaller than
+        `min_area` (`"500 m2"`, `"0.05 ha"`, or square metres) left out; saved as GeoJSON, each
+        region is a polygon with its area."""
+        params = {"value": value, **({"min_area": min_area} if min_area is not None else {})}
+        return self.twin._new("core/regions@1", [self], **params)
 
     def persist(self, duration: str) -> Layer:
         """1 where this condition has held for at least `duration` (`"2h"`, `"P3D"`)."""

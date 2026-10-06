@@ -1,0 +1,83 @@
+# Field boundaries, as one step: connect an area and get each field in it as a polygon. A model
+# reads two Sentinel-2 images of the area, one from the start of the growing season and one from
+# its end (fields that look alike in one often differ in the other), and says for each 10 m pixel
+# whether it is inside a field, on a boundary or neither; each patch of field pixels is a field.
+#
+# The model is Fields of The World (FTW) v3.1, the CC-BY one with an EfficientNet-B3 encoder
+# (Kerner et al., AAAI 2025; https://fieldsofthe.world), exported to ONNX with its card; `uses:`
+# pins the copy the twin runs. Each image is the median of the clear scenes of its window, so a
+# cloud on one day does not hide a field.
+#
+# This file is a flow (see the `flow:` block): other twins use it as the op
+# `agrotwin/field_boundaries@1`, with their own area in place of `area`. It also runs alone, on
+# the made-up area below, in the cereal country west of Écija (Sevilla):
+#
+#   just editor flows/field_boundaries.twin.yaml
+ir: agrotwin/1
+
+uses:
+  model/ftw_field_boundaries_b3@1: "hf://pacs27/ftw-field-boundaries@e448a42dbed24e75b3eb70199e3f8e2f737d32a1"
+
+flow:
+  op: agrotwin/field_boundaries@1
+  title: Field boundaries
+  summary: Each field of an area as a polygon, found by a model on two Sentinel-2 images of the season.
+  help: >-
+    Connect an area. Pick a window at the start of the growing season and one at its end (by
+    default spring and summer of 2026, as for winter cereals in Spain); each is the median of its
+    clear scenes. Fields smaller than about a tenth of a hectare and boundaries narrower than a 10 m
+    pixel are where it misses, and two neighbours sown and harvested alike may come out as one.
+    Save the result as GeoJSON to get one polygon per field with its area.
+  inputs: [area]
+  params:
+    start_from:
+      set: [red_1s.start, green_1s.start, blue_1s.start, nir_1s.start]
+      summary: First day of the window at the start of the season.
+    start_to:
+      set: [red_1s.end, green_1s.end, blue_1s.end, nir_1s.end]
+      summary: Last day of the window at the start of the season.
+    end_from:
+      set: [red_2s.start, green_2s.start, blue_2s.start, nir_2s.start]
+      summary: First day of the window at the end of the season.
+    end_to:
+      set: [red_2s.end, green_2s.end, blue_2s.end, nir_2s.end]
+      summary: Last day of the window at the end of the season.
+    cloud_max:
+      set: [red_1s.cloud_max, green_1s.cloud_max, blue_1s.cloud_max, nir_1s.cloud_max, red_2s.cloud_max, green_2s.cloud_max, blue_2s.cloud_max, nir_2s.cloud_max]
+      summary: The most cloud a scene may have, in %, to be read.
+    min_area:
+      set: fields.min_area
+      summary: The smallest field kept (`0.05 ha`, `500 m2`).
+  output: fields
+
+nodes:
+  - id: area
+    op: core/shape@1
+    params:
+      geometry:
+        type: Polygon
+        coordinates: [[[-5.2, 37.53], [-5.18, 37.53], [-5.18, 37.545], [-5.2, 37.545], [-5.2, 37.53]]]
+  # The start of the season: four bands, each the median of the clear scenes of the window.
+  - { id: red_1s, op: sentinel2/l2a@1, inputs: [area], params: { product: red, start: "2026-03-01", end: "2026-04-30", cloud_max: 20 } }
+  - { id: green_1s, op: sentinel2/l2a@1, inputs: [area], params: { product: green, start: "2026-03-01", end: "2026-04-30", cloud_max: 20 } }
+  - { id: blue_1s, op: sentinel2/l2a@1, inputs: [area], params: { product: blue, start: "2026-03-01", end: "2026-04-30", cloud_max: 20 } }
+  - { id: nir_1s, op: sentinel2/l2a@1, inputs: [area], params: { product: nir, start: "2026-03-01", end: "2026-04-30", cloud_max: 20 } }
+  - { id: red_1, op: core/composite@1, inputs: [red_1s], params: { stat: median } }
+  - { id: green_1, op: core/composite@1, inputs: [green_1s], params: { stat: median } }
+  - { id: blue_1, op: core/composite@1, inputs: [blue_1s], params: { stat: median } }
+  - { id: nir_1, op: core/composite@1, inputs: [nir_1s], params: { stat: median } }
+  # The end of the season, the same way.
+  - { id: red_2s, op: sentinel2/l2a@1, inputs: [area], params: { product: red, start: "2026-06-20", end: "2026-08-15", cloud_max: 20 } }
+  - { id: green_2s, op: sentinel2/l2a@1, inputs: [area], params: { product: green, start: "2026-06-20", end: "2026-08-15", cloud_max: 20 } }
+  - { id: blue_2s, op: sentinel2/l2a@1, inputs: [area], params: { product: blue, start: "2026-06-20", end: "2026-08-15", cloud_max: 20 } }
+  - { id: nir_2s, op: sentinel2/l2a@1, inputs: [area], params: { product: nir, start: "2026-06-20", end: "2026-08-15", cloud_max: 20 } }
+  - { id: red_2, op: core/composite@1, inputs: [red_2s], params: { stat: median } }
+  - { id: green_2, op: core/composite@1, inputs: [green_2s], params: { stat: median } }
+  - { id: blue_2, op: core/composite@1, inputs: [blue_2s], params: { stat: median } }
+  - { id: nir_2, op: core/composite@1, inputs: [nir_2s], params: { stat: median } }
+  # 0 neither, 1 inside a field, 2 a boundary.
+  - id: classes
+    op: model/ftw_field_boundaries_b3@1
+    inputs: [red_1, green_1, blue_1, nir_1, red_2, green_2, blue_2, nir_2]
+  # Each patch of field pixels is a field; those under a tenth of a hectare are left out.
+  - { id: fields, op: core/regions@1, inputs: [classes], params: { value: 1, min_area: 1000m2 } }

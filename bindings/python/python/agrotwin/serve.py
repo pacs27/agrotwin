@@ -64,7 +64,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from . import _native
+from . import _native, hub
 
 # What `/api/output` writes, and the extension of its files (trigger outputs say the same).
 _FILES = {"cog": "tif", "geojson": "geojson", "isoxml": "zip", "shp": "zip", "kml": "kml"}
@@ -141,6 +141,7 @@ class Server(ThreadingHTTPServer):
         web: str | Path | None = None,
         plugins: _native.Plugins | None = None,
         flows: list[str | Path] | None = None,
+        store=None,
     ):
         # Made at launch: every request that changes or runs something carries it (`_has_token`).
         self.token = secrets.token_urlsafe(32)
@@ -156,7 +157,9 @@ class Server(ThreadingHTTPServer):
         self.outputs.mkdir(parents=True, exist_ok=True)
         self.web = Path(web).resolve() if web is not None else None
         self.plugins = plugins if plugins is not None else _native.Plugins()
-        self.flow_errors = load_flows(self.plugins, flows or [])
+        # Where the shared models of `uses:` come from (`agrotwin.hub`); HuggingFace when `None`.
+        self.store = store
+        self.flow_errors = load_flows(self.plugins, flows or [], store)
         # The triggers last ticked and what they remember between ticks; new triggers start over.
         self._ticks: tuple[list, list] = ([], [])
         self._tick_lock = threading.Lock()
@@ -408,9 +411,12 @@ def kept_inputs(graph, folder: Path, inputs: dict | None = None, now: str | None
     return inputs
 
 
-def load_flows(plugins: _native.Plugins, folders: list[str | Path]) -> list[tuple[Path, str]]:
+def load_flows(
+    plugins: _native.Plugins, folders: list[str | Path], store=None
+) -> list[tuple[Path, str]]:
     """Registers the flows (`.twin.yaml` files with a `flow:` block) found in `folders`, a flow
-    after the flows it uses. Returns the files that are not flows the engine accepts, each with
+    after the flows it uses, and the shared models each names in `uses:` (fetched from `store`,
+    HuggingFace by default). Returns the files that are not flows the engine accepts, each with
     why; a folder that does not exist holds none."""
     files = sorted(
         f for d in folders if Path(d).is_dir() for f in Path(d).expanduser().glob("*.twin.yaml")
@@ -425,9 +431,13 @@ def load_flows(plugins: _native.Plugins, folders: list[str | Path]) -> list[tupl
         progress = False
         for f, text in list(pending.items()):
             try:
+                hub.use(_native.loads(text), plugins, store)
                 plugins.add_flow(text)
             except _native.AgrotwinError as e:
                 errors[f] = f"{getattr(e, 'detail', e)} (fix: {'; '.join(getattr(e, 'fix', []))})"
+                continue
+            except (hub.HubError, ImportError) as e:
+                errors[f] = str(e)
                 continue
             del pending[f]
             errors.pop(f, None)
@@ -548,8 +558,12 @@ class _Handler(BaseHTTPRequestHandler):
             )
         try:
             route = _ROUTES.get((method, path))
+            body = self._body(method) if route is not None else None
+            graph = body.get("graph") if isinstance(body, dict) else None
+            if isinstance(graph, dict) and graph.get("uses"):
+                hub.use(graph, self.server.plugins, self.server.store)
             if route is not None:
-                self._json(HTTPStatus.OK, route(self.server, self._body(method)))
+                self._json(HTTPStatus.OK, route(self.server, body))
             elif method == "GET" and path.startswith("/files/"):
                 self._file(self.server.outputs, path.removeprefix("/files/"))
             elif method == "GET" and not path.startswith("/api/"):
@@ -565,6 +579,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(HTTPStatus.UNPROCESSABLE_ENTITY, _error(e.code, e.where, e.detail, fix))
         except BadRequest as e:
             self._json(e.status, _error("BadRequest", None, e.detail, [e.fix]))
+        except hub.HubError as e:
+            self._json(
+                HTTPStatus.BAD_GATEWAY, _error("ModelUnavailable", "/uses", e.detail, [e.fix])
+            )
         except Exception as e:  # noqa: BLE001 - a graph that is not one, a bad input tuple
             self._json(
                 HTTPStatus.BAD_REQUEST,

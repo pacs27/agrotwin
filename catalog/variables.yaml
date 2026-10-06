@@ -114,6 +114,18 @@ variables:
     values: [0, 3] # CloudSEN12's classes: 0 clear, 1 thick cloud, 2 thin cloud, 3 cloud shadow
     cell_methods: { area: mode, time: point }
     upsample: { space: nearest, time: constant }
+  field_class:
+    id: agrotwin:field_class # what a field boundary model says a pixel is; not in CF v95
+    units: "1"
+    values: [0, 2] # Fields of The World's classes: 0 neither, 1 inside a field, 2 field boundary
+    cell_methods: { area: mode, time: point }
+    upsample: { space: nearest, time: constant }
+  region:
+    id: agrotwin:region # the number of a patch of connected pixels (core/regions@1); its GeoJSON is polygons
+    units: "1"
+    values: [1, 1000000000]
+    cell_methods: { area: mode, time: point }
+    upsample: { space: nearest, time: constant }
   lai:
     id: cf:leaf_area_index
     match: exact

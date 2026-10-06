@@ -822,6 +822,15 @@ fn canonical<'py>(
     from_json(py, &serde_json::to_value(graph).unwrap_or(Value::Null))
 }
 
+/// The `uses:` block of a graph in its one spelling (`{op: "hf://owner/repo@<commit>"}`), each
+/// reference pinned; read before its models are fetched, so the nodes need not be known yet.
+#[pyfunction]
+fn uses<'py>(py: Python<'py>, graph: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let graph = ir::from_value(&to_json(py, graph)?).map_err(|e| ir_error(py, e))?;
+    let uses = twin::uses(&graph).map_err(|e| engine_error(py, &e))?;
+    from_json(py, &serde_json::to_value(uses).unwrap_or(Value::Null))
+}
+
 /// `.twin.yaml` (or JSON) text as a graph: validated, params canonical, every node after its
 /// inputs, so a client can add the nodes one by one.
 #[pyfunction]
@@ -1410,16 +1419,18 @@ fn read_file<'py>(
     Ok(out)
 }
 
-/// Writes a raster where the extension says (`.tif` COG, `.geojson` points). `georef` is
+/// Writes a raster where the extension says (`.tif` COG, `.geojson` points, or polygons for a
+/// layer whose `variable` is `region`). `georef` is
 /// `{"geo_transform": [6 floats], "projection": "EPSG:32630"}`, as `read_file` returns it.
 #[pyfunction]
-#[pyo3(signature = (path, raster, georef=None, property="value"))]
+#[pyo3(signature = (path, raster, georef=None, property="value", variable=None))]
 fn write(
     py: Python<'_>,
     path: &str,
     raster: (usize, usize, Vec<f64>),
     georef: Option<&Bound<'_, PyDict>>,
     property: &str,
+    variable: Option<&str>,
 ) -> PyResult<()> {
     let raster = Raster::new(raster.0, raster.1, raster.2).map_err(|e| exec_error(py, &e))?;
     let georef = match georef {
@@ -1450,7 +1461,7 @@ fn write(
             })
         }
     };
-    agrotwin_engine::sink::write(path, &raster, georef.as_ref(), property)
+    agrotwin_engine::sink::write_layer(path, &raster, georef.as_ref(), property, variable)
         .map_err(|e| exec_error(py, &e))
 }
 
@@ -1458,6 +1469,7 @@ fn write(
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(add, m)?)?;
+    m.add_function(wrap_pyfunction!(uses, m)?)?;
     m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(read_file, m)?)?;
     m.add_function(wrap_pyfunction!(model_card, m)?)?;

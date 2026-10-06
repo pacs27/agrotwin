@@ -1,0 +1,6 @@
+# A model named by its repo alone could change under the twin: it is pinned to a commit.
+ir: agrotwin/1
+uses:
+  model/ftw_field_boundaries_b3@1: hf://paco/ftw-boundaries
+nodes:
+  - {id: ndvi, op: core/input@1, params: {units: '1'}}

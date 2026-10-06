@@ -173,3 +173,43 @@ def push(card: str, onnx: bytes, ref: str, store: Store, message: str | None = N
             r["repo"], folder, r["revision"], message or f"agrotwin: {stac['id']}"
         )
     return _native.model_ref(f"hf://{r['repo']}@{commit}")["ref"]
+
+
+# The models already registered from a `uses:` block, by the id of the `Plugins` they are in:
+# `{op: pinned reference}`, so a twin loaded again does not fetch them again.
+_USED: dict[int, dict[str, str]] = {}
+
+
+def use(graph: dict, plugins, store: Store | None = None) -> dict[str, str]:
+    """Registers in `plugins` the shared models a twin's `uses:` names (`{op: hf://...@<commit>}`),
+    each fetched from `store` (HuggingFace when `None`): only its card and ONNX weights, never
+    code. Returns the `uses:` block in its one spelling. A model already registered from the same
+    reference is not fetched again; an op the card does not give, or one registered from another
+    reference, is an error with a fix."""
+    uses = _native.canonical(
+        {
+            "ir": "agrotwin/1",
+            "uses": graph.get("uses") or {},
+            "nodes": [{"id": "x", "op": "core/const@1", "params": {"value": 0}}],
+        }
+    ).get("uses", {})
+    if not uses:
+        return {}
+    done = _USED.setdefault(id(plugins), {})
+    for op, ref in uses.items():
+        if done.get(op) == ref:
+            continue
+        if op in done:
+            raise HubError(
+                f"`{op}` is already the model of `{done[op]}`, not `{ref}`",
+                "use one version of a model per editor or service: pin the same commit in both twins",
+            )
+        card, weights, pinned = fetch(ref, store if store is not None else HubStore())
+        got = plugins.register_model(card.read_text(), str(weights))
+        if got != op:
+            raise HubError(
+                f"`{ref}` is the model `{got}`, not `{op}`",
+                f"write `{got}: {pinned}` under `uses:`, and `op: {got}` in its nodes",
+            )
+        done[op] = ref
+    return uses

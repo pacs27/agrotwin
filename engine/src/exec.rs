@@ -915,6 +915,7 @@ fn is_timed(node: &Node, plugins: &Registry) -> bool {
 /// axis and write another (or carry state along it).
 fn is_temporal(node: &Node, specs: &HashMap<String, Spec>, plugins: &Registry) -> bool {
     node.op.starts_with("core/resample@")
+        || node.op == "core/composite@1"
         || crate::logic::is_logic(&node.op)
         || node.op == "core/aggregate@1"
             && node.params.get("dim").and_then(|v| v.as_str()) == Some("time")
@@ -1025,7 +1026,7 @@ pub fn execute_series(
             .map(|n| n.id.clone())
             .collect();
         let (times, steps) = bind_steps(&g, &series, Some(&needed))?;
-        if times.is_empty() {
+        if times.is_empty() && node.op != "core/composite@1" {
             return Err(error(
                 Code::BadInput,
                 format!("`{}` works over time but its inputs have no times", node.id),
@@ -1059,6 +1060,8 @@ pub fn execute_series(
         let param = |name: &str| node.params.get(name).and_then(|v| v.as_str());
         let reduced = if crate::logic::is_logic(&node.op) {
             crate::logic::run(&node, &times, &rasters, specs[&source].freq.as_deref())?
+        } else if node.op == "core/composite@1" {
+            composite(&rasters, param("stat").unwrap_or("p50"))?
         } else if node.op.starts_with("core/resample@") {
             let method = param("method")
                 .or_else(|| {
@@ -1724,6 +1727,23 @@ fn reduce_time(times: &[i64], steps: &[Raster], to: &str, stat: &str) -> Result<
     Series::new(groups.iter().map(|(s, _)| *s).collect(), rasters)
 }
 
+/// `core/composite@1`: one raster with no time, each pixel `stat` of its values over `steps`
+/// that are not nodata (nodata where it has none).
+fn composite(steps: &[Raster], stat: &str) -> Result<Series, Error> {
+    let (w, h) = (steps[0].width, steps[0].height);
+    let data = (0..w * h)
+        .map(|p| {
+            let mut valid: Vec<f64> = steps
+                .iter()
+                .map(|r| r.data[p])
+                .filter(|v| !v.is_nan())
+                .collect();
+            crate::stats::reduce(&mut valid, stat)
+        })
+        .collect();
+    Series::new(Vec::new(), vec![Raster::new(w, h, data)?])
+}
+
 /// Per-zone accumulators filled tile by tile. Cells whose label or value is NaN are skipped.
 #[derive(Default)]
 struct Zonal {
@@ -2128,7 +2148,7 @@ impl Run<'_> {
     fn is_global(&self, i: usize) -> bool {
         let node = &self.graph.nodes[i];
         match node.op.as_str() {
-            "core/clean@1" | "core/management_zones@1" => true,
+            "core/clean@1" | "core/management_zones@1" | "core/regions@1" => true,
             op if crate::code::is_code(op) => true,
             op if self.plugins.get(op).is_some_and(|o| o.whole()) => true,
             "core/on@1" | "core/on@2" => self
@@ -2175,6 +2195,24 @@ impl Run<'_> {
                 let (points, how) = &self.cleans[&i];
                 let input = self.inputs_of(node, all(self.shape(i)), &mut memo)?;
                 crate::points::clean(points, &input[0], *how)
+            }
+            "core/regions@1" => {
+                let (w, h) = self.shape(i);
+                let input = self.inputs_of(node, all((w, h)), &mut memo)?;
+                let value = node
+                    .params
+                    .get("value")
+                    .and_then(serde_json::Value::as_f64)
+                    .unwrap_or(1.0);
+                let min_area = node
+                    .params
+                    .get("min_area")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|a| a.strip_suffix("m2")?.parse::<f64>().ok())
+                    .unwrap_or(0.0);
+                let pixel = graph::pixel_area_m2(&self.specs[&node.id]).unwrap_or(1.0);
+                let min_pixels = (min_area / pixel).ceil() as usize;
+                crate::rasterops::regions(&input[0], w, h, value, min_pixels)
             }
             "core/management_zones@1" => {
                 let cols = self.inputs_of(node, all(self.shape(i)), &mut memo)?;

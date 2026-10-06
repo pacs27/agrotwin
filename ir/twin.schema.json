@@ -18,6 +18,12 @@
       "propertyNames": { "$ref": "#/$defs/OpId" },
       "additionalProperties": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
     },
+    "uses": {
+      "description": "The shared models the twin runs: each model op with the HuggingFace reference its card and ONNX weights (never code) are fetched from, pinned to a commit (`hf://owner/repo@<commit>`). The engine writes every reference in that one spelling.",
+      "type": "object",
+      "propertyNames": { "allOf": [{ "$ref": "#/$defs/OpId" }, { "pattern": "^model/" }] },
+      "additionalProperties": { "type": "string" }
+    },
     "flow": { "$ref": "#/$defs/Flow" },
     "nodes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Node" } },
     "triggers": {
@@ -52,6 +58,11 @@
     }
   },
   "$defs": {
+    "FlowTarget": {
+      "description": "A param of a node of the flow, `<node>.<param>`.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$"
+    },
     "NodeId": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
     "OpId": {
       "description": "namespace/name@version. Changing semantics means a new version, never editing @1.",
@@ -74,7 +85,7 @@
           "items": { "$ref": "#/$defs/NodeId" }
         },
         "params": {
-          "description": "Params set from outside: each sets a param of a node, `<node>.<param>`.",
+          "description": "Params set from outside: each sets a param of a node, `<node>.<param>`, or the same value to several (a list of them, which take the same values).",
           "type": "object",
           "propertyNames": { "$ref": "#/$defs/NodeId" },
           "additionalProperties": {
@@ -83,8 +94,10 @@
             "additionalProperties": false,
             "properties": {
               "set": {
-                "type": "string",
-                "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$"
+                "oneOf": [
+                  { "$ref": "#/$defs/FlowTarget" },
+                  { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/FlowTarget" } }
+                ]
               },
               "summary": { "type": "string" }
             }

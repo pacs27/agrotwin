@@ -1,0 +1,2 @@
+fmt: true
+error: { code: InvalidParam, where: /uses/model~1ftw_field_boundaries_b3@1 }

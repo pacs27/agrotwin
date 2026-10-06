@@ -1,0 +1,6 @@
+# A composite reads `median` as `p50` and the words QGIS uses for the others; it has no time.
+ir: agrotwin/1
+nodes:
+  - { id: red, op: core/input@1, params: { units: "1", freq: P1D, crs: "EPSG:25830", resolution: 10m, bbox: [0, 0, 40, 30] } }
+  - { id: spring, op: core/composite@1, inputs: [red], params: { stat: " Median " } }
+  - { id: brightest, op: core/composite@1, inputs: [red], params: { stat: Maximum } }

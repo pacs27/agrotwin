@@ -1,0 +1,9 @@
+fmt: true
+text: |
+  ir: agrotwin/1
+
+  uses:
+    model/ftw_field_boundaries_b3@1: "hf://Paco/FTW-boundaries@0123456789abcdef0123456789abcdef01234567"
+
+  nodes:
+    - { id: ndvi, op: core/input@1, params: { units: "1" } }

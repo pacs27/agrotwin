@@ -1,0 +1,7 @@
+add: true
+specs:
+  fields: {kind: global, units: "1", variable: region, crs: "EPSG:25830", resolution: 10m}
+  small: {kind: global, variable: region}
+normalized:
+  fields: {min_area: 500m2, value: "1.0"}
+  small: {min_area: 500m2}

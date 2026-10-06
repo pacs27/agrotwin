@@ -49,7 +49,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import _native, notify
+from . import _native, hub, notify
 from .clock import Clock
 from .mqtt import Subscriber, matches
 from .serve import LOOPBACK, kept_inputs, load_flows
@@ -101,6 +101,7 @@ class Runner(ThreadingHTTPServer):
         clock: Clock | None = None,
         allow_write: list[str | Path] | None = None,
         devices: list[str] | None = None,
+        store=None,
     ):
         if not token and not is_local(host):
             raise ValueError(
@@ -129,7 +130,9 @@ class Runner(ThreadingHTTPServer):
         self.devices = [*(devices or []), *devices_from_env()]
         self.check = check
         self.plugins = plugins if plugins is not None else _native.Plugins()
-        self.flow_errors = load_flows(self.plugins, flows or [])
+        # Where the shared models of `uses:` come from (`agrotwin.hub`); HuggingFace when `None`.
+        self.store = store
+        self.flow_errors = load_flows(self.plugins, flows or [], store)
         self.clock = clock or Clock()
         self._tick_lock = threading.Lock()
         self._stop = threading.Event()
@@ -151,7 +154,9 @@ class Runner(ThreadingHTTPServer):
 
     def graph(self) -> dict:
         """The twin as it is saved now, every value canonical (its errors raised with a fix)."""
-        return _native.canonical(_native.loads(self.twin.read_text()), self.plugins)
+        graph = _native.loads(self.twin.read_text())
+        hub.use(graph, self.plugins, self.store)
+        return _native.canonical(graph, self.plugins)
 
     def start(self, tick: bool = True, listen: bool = True) -> Runner:
         """Serves, with `tick` ticks and with `listen` subscribes to the twin's MQTT topics, on
