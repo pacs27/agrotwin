@@ -1,0 +1,12 @@
+ir: agrotwin/1
+nodes:
+  - {id: ndvi, op: core/input@1, params: {units: '1', crs: 'EPSG:32630', resolution: 10m, bbox: [500000, 4000000, 500030, 4000020]}}
+  - {id: ndre, op: core/input@1, params: {units: '1', crs: 'EPSG:32630', resolution: 10m, bbox: [500000, 4000000, 500030, 4000020]}}
+  - id: gap
+    op: code/python@1
+    inputs: [ndvi, ndre]
+    params:
+      units: '1'
+      code: |
+        smooth = ndimage.uniform_filter(np.nan_to_num(ndvi), 3)
+        return np.where(ndre > 0, smooth - ndre, np.nan)

@@ -433,6 +433,7 @@ impl Session {
             "core/sample@1" => self.infer_sample(node, &inputs)?,
             "core/clean@1" => infer_clean(node, inputs[0])?,
             "core/management_zones@1" => infer_zones(node, &inputs)?,
+            op if crate::code::is_code(op) => infer_code(node, &inputs)?,
             "core/add@1" => infer_add(node, &inputs)?,
             "core/mul@1" => infer_mul(node, &inputs)?,
             _ => infer_convert(node, inputs[0])?,
@@ -2417,6 +2418,35 @@ pub(crate) fn zone_count(node: &Node) -> Result<usize, Error> {
 }
 
 /// `core/management_zones@1`: labels 1 to `n` on the grid its inputs share (see `zones.rs`).
+/// `code/python@1` ([`crate::code`]): grid inputs on one grid, the code checked in the sandbox;
+/// the result is in `units` (default the first input's), computed once over the whole grid.
+fn infer_code(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
+    check_params(node)?;
+    for (j, spec) in inputs.iter().enumerate() {
+        needs_grid(spec, &format!("/inputs/{j}"), crate::code::OP)?;
+    }
+    let shared = unify_inputs(inputs)?;
+    let units = match optional_str(node, "units")? {
+        Some(u) => {
+            Unit::parse(u).map_err(|e| unit_error("/params/units", e))?;
+            u.to_string()
+        }
+        None => inputs[0].units.clone(),
+    };
+    crate::code::check(node)?;
+    Ok(Spec {
+        variable: None,
+        units,
+        kind: Kind::Global,
+        freq: shared.freq,
+        crs: shared.crs,
+        resolution: shared.resolution,
+        bbox: shared.bbox,
+        points: None,
+        shape: None,
+    })
+}
+
 fn infer_zones(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
     check_params(node)?;
     zone_count(node)?;

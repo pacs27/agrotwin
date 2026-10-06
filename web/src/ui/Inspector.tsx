@@ -41,7 +41,7 @@ import { givesShapeOut, nextOps } from "../next";
 import { isCard, node, paramAt, readReplacement, rename, scenarioAt, setParam, setReplacement, showReplacement, type IrNode } from "../graph";
 import { multiline, placeholder, read, show } from "../params";
 import { addNext, change, drawField, fresh, loadField, paletteOf, remove, run, select, setPalette, showStep, status, type State } from "../store";
-import { CommitArea, CommitInput } from "./fields";
+import { CodeArea, CommitArea, CommitInput } from "./fields";
 import { CardPanel, HttpIn, HttpOut, isLive, MAPPED } from "./Http";
 import { EngineAlert, Prose } from "./Prose";
 import { TwinPanel } from "./TwinPanel";
@@ -303,6 +303,17 @@ function ParamField({ n, p, op, bad, state }: { n: IrNode; p: Param; op: OpDoc |
   }
   if (date) {
     return <CommitInput {...common} type="date" value={show(value).slice(0, 10)} />;
+  }
+  if (p.schema?.contentMediaType === "text/x-python") {
+    return (
+      <CodeArea
+        {...common}
+        value={typeof value === "string" ? value : ""}
+        commit={(text) => change(setParam(state.graph, n.id, p.name, text))}
+        description="Runs sealed off from your computer: numpy as np, math and scipy.ndimage as ndimage; Ctrl+Enter or leaving the box runs it."
+        inputWrapperOrder={["label", "description", "input", "error"]}
+      />
+    );
   }
   const words = p.schema?.enum?.filter((w): w is string => typeof w === "string");
   if (words?.length) {

@@ -48,3 +48,31 @@ export function CommitArea({ value, commit, ...props }: Commit & Omit<TextareaPr
     />
   );
 }
+
+/** A box for a node's code: Tab indents by four spaces instead of leaving the box, and
+ * Ctrl/Cmd+Enter sends it. */
+export function CodeArea({ value, commit, ...props }: Commit & Omit<TextareaProps, "value" | "onChange">) {
+  const { draft, setDraft, done } = useDraft(value, commit);
+  return (
+    <Textarea
+      spellCheck={false}
+      autosize
+      minRows={8}
+      maxRows={30}
+      {...props}
+      value={draft}
+      onChange={(e) => setDraft(e.currentTarget.value)}
+      onBlur={done}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) return done();
+        if (e.key !== "Tab" || e.shiftKey) return;
+        e.preventDefault();
+        const box = e.currentTarget;
+        const [start, end] = [box.selectionStart, box.selectionEnd];
+        setDraft(`${draft.slice(0, start)}    ${draft.slice(end)}`);
+        requestAnimationFrame(() => box.setSelectionRange(start + 4, start + 4));
+      }}
+      styles={{ input: { fontFamily: "var(--mantine-font-family-monospace)", fontSize: 12, tabSize: 4 } }}
+    />
+  );
+}

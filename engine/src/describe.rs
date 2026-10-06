@@ -393,6 +393,8 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
      "The rectangle, north up, that holds the shape."),
     ("core/fill_holes@1", "vector_geometry", "Delete holes",
      "The shape with its holes filled in, for example the plot with its pond and its trees included."),
+    ("code/python@1", "raster_calculator", "Python",
+     "Your own Python on the maps, as a function node in Node-RED: numpy, math and scipy.ndimage over the inputs. It is saved in the twin and runs sealed off from your computer, so twins with code can be shared."),
     ("core/reclassify@1", "raster_calculator", "Reclassify",
      "Ranges of values become classes by a table: NDVI below 0.3 is 1, from 0.3 to 0.6 is 2, above is 3."),
     ("core/focal@1", "raster_analysis", "Neighbourhood statistics",
@@ -967,6 +969,25 @@ fn build() -> Vec<Op> {
             )
             .default(json!(3))
             .reads(&[(json!("3"), json!(3)), (json!(3.0), json!(3))])],
+        ),
+        op(
+            "code/python@1",
+            "Python written in the twin, run in the operating system's sandbox (no network, no files written, no home folder or environment read, no program started) once over the whole grid: the body of a function whose arguments are the inputs, 2-D numpy arrays named by their node ids, and `grid` (`crs`, `transform`, `resolution`, `width`, `height`), with `np`, `math` and `ndimage` (scipy's) ready; it returns one value per pixel. It may import only numpy, math and scipy.ndimage.",
+            &[Global],
+            inputs(1, None, &["layer"]),
+            vec![
+                param(
+                    "code",
+                    "The body of the function, ending with `return <array>`, e.g. `return np.where(ndvi > 0.5, ndvi, np.nan)`.",
+                    json!({"type": "string", "contentMediaType": "text/x-python", "maxLength": 65536}),
+                )
+                .required(),
+                param(
+                    "units",
+                    "The result's units (UCUM); the first input's when left out.",
+                    json!({"type": "string"}),
+                ),
+            ],
         ),
         op(
             "core/sym_difference@1",

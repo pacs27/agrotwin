@@ -3,6 +3,7 @@
 pub mod adapter;
 pub mod cache;
 pub mod catalog;
+pub mod code;
 pub mod connector;
 pub mod connectors;
 pub mod debug;
@@ -45,6 +46,7 @@ pub mod raster_io;
 pub mod rasterops;
 pub mod reach;
 mod reproject;
+pub mod sandbox;
 pub mod sar;
 pub mod scenario;
 #[cfg(feature = "gdal")]

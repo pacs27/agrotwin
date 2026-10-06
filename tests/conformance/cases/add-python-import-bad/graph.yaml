@@ -1,0 +1,10 @@
+ir: agrotwin/1
+nodes:
+  - {id: ndvi, op: core/input@1, params: {units: '1', crs: 'EPSG:32630', resolution: 10m, bbox: [500000, 4000000, 500030, 4000020]}}
+  - id: steal
+    op: code/python@1
+    inputs: [ndvi]
+    params:
+      code: |
+        import os
+        return ndvi

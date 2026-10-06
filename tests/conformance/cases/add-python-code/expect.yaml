@@ -1,0 +1,5 @@
+# Python written in the twin is checked when it is added (in the sandbox) and gives a layer on its
+# inputs' grid, computed once over the whole grid.
+add: true
+specs:
+  gap: {kind: global, units: "1", crs: "EPSG:32630", resolution: 10m}

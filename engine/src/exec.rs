@@ -2086,6 +2086,7 @@ impl Run<'_> {
         let node = &self.graph.nodes[i];
         match node.op.as_str() {
             "core/clean@1" | "core/management_zones@1" => true,
+            op if crate::code::is_code(op) => true,
             op if self.plugins.get(op).is_some_and(|o| o.whole()) => true,
             "core/on@1" | "core/on@2" => self
                 .ons
@@ -2120,6 +2121,12 @@ impl Run<'_> {
                 let (w, h) = self.shape(i);
                 let region = all((w, h));
                 self.plugin_values(i, region, &mut memo)?
+            }
+            op if crate::code::is_code(op) => {
+                let (w, h) = self.shape(i);
+                let cols = self.inputs_of(node, all((w, h)), &mut memo)?;
+                let layers: Vec<&[f64]> = cols.iter().map(|c| c.as_slice()).collect();
+                crate::code::run(node, &layers, w, h, &self.specs[&node.id])?
             }
             "core/clean@1" => {
                 let (points, how) = &self.cleans[&i];

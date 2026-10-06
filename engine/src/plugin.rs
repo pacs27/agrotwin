@@ -185,7 +185,7 @@ pub struct About {
 }
 
 /// Namespaces a function may never take: the engine's and those of the models it registers.
-const RESERVED: &[&str] = &["core", "agrotwin", "model", "flow", "function"];
+const RESERVED: &[&str] = &["core", "agrotwin", "model", "flow", "function", "code"];
 
 /// The plugin ops a session knows besides the built-in ones. A new registry already holds the
 /// connectors built into the engine ([`crate::connectors`]).

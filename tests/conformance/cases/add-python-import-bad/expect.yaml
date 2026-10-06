@@ -1,0 +1,4 @@
+# A node's code may import only numpy, math and scipy.ndimage: refused at its code, with the line
+# and what to use. (The sandbox is what keeps the computer safe; this check only tells early.)
+add: true
+error: {code: InvalidParam, where: /nodes/1/params/code}

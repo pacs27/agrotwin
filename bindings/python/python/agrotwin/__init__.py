@@ -4,6 +4,12 @@
 alignment, validation, planning) lives in the engine and comes back as an `AgrotwinError`.
 """
 
+import os as _os
+import sys as _sys
+
+# A `code/python@1` node runs in this interpreter (inside the sandbox), which has numpy.
+_os.environ.setdefault("AGROTWIN_PYTHON", _sys.executable)
+
 from . import hub, ops
 from ._native import (
     AgrotwinError,
