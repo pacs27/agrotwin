@@ -1,4 +1,4 @@
-"""An example function with numpy: copy it to ~/.agrotwin/functions to use it in any twin."""
+"""An example function with numpy: copy it to ~/agrotwin/functions to use it in any twin."""
 
 from agrotwin.functions import function
 

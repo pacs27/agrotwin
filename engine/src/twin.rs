@@ -127,7 +127,7 @@ fn requires(graph: &Graph, plugins: &Registry) -> Result<BTreeMap<String, String
                             node.op
                         ),
                         fix: vec![format!(
-                            "a function is code that runs with your rights: get its .py from who made the twin, read it, and put it in ~/.agrotwin/functions only if you trust it"
+                            "a function is code that runs with your rights: get its .py from who made the twin, read it, and put it in ~/agrotwin/functions only if you trust it"
                         )],
                     });
                 }

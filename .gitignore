@@ -60,3 +60,7 @@ cache/
 .vscode/*
 !.vscode/extensions.json
 *.swp
+
+# --- Staged into the Python package only while `just wheel` builds ---
+bindings/python/python/agrotwin/web/
+bindings/python/python/agrotwin/share/

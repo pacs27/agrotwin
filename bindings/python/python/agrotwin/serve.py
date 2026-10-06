@@ -86,6 +86,9 @@ from . import _native, hub
 from . import models as models_
 from .console import Console, workspace
 
+# The web editor a wheel from `just wheel` carries (a checkout serves `web/dist` with `--web`).
+EDITOR = Path(__file__).parent / "web"
+
 # What `/api/output` writes, and the extension of its files (trigger outputs say the same).
 _FILES = {"cog": "tif", "geojson": "geojson", "isoxml": "zip", "shp": "zip", "kml": "kml"}
 # What `/api/import` keeps, and the ids it keeps it for (a file name, and a node id).
@@ -169,8 +172,9 @@ class Server(ThreadingHTTPServer):
         self.token = secrets.token_urlsafe(32)
         if console is not None and not _loopback(host):
             raise ValueError(f"the console is a shell of yours: serve it on 127.0.0.1, not {host}")
-        super().__init__((host, port), _Handler)
+        # Before binding: a port already taken closes the server on the way out (`server_close`).
         self.console = None
+        super().__init__((host, port), _Handler)
         if console is not None:
             folder = workspace(console)
             twin = twin if twin is not None else folder / "field.twin.yaml"
@@ -413,7 +417,7 @@ class Server(ThreadingHTTPServer):
         if self.models is None:
             raise BadRequest(
                 "this server keeps no models",
-                "start it with `agrotwin serve` (it keeps them in ~/.agrotwin/models.yaml)",
+                "start it with `agrotwin serve` (it keeps them in ~/agrotwin/models.yaml)",
             )
         ref = _field(body, "ref")
         if not isinstance(ref, str) or not ref.strip():

@@ -1,12 +1,12 @@
 """Functions: your own Python code as one step of a twin (D57), for what no built-in op does,
 with numpy, GDAL, scipy or anything installed where the twin runs.
 
-A function lives in a `.py` file in `~/.agrotwin/functions/` (or a folder given with
+A function lives in a `.py` file in `~/agrotwin/functions/` (or a folder given with
 `--functions DIR` to `agrotwin serve` and `agrotwin run`), never in the twin: a twin names it by
 its op id only, so a twin, a flow or a model shared with you never brings code that runs. Install
 a function only from someone you trust; it runs with your rights.
 
-    # ~/.agrotwin/functions/vigor.py
+    # ~/agrotwin/functions/vigor.py
     from agrotwin.functions import function
 
     @function("mine/vigor@1", title="Vigor", units="1", inputs=2, params=["gain"])
@@ -35,10 +35,10 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import _native
+from . import _native, home
 
 # Where functions installed for every twin live.
-FOLDER = Path.home() / ".agrotwin" / "functions"
+FOLDER = home.FUNCTIONS
 
 
 @dataclass

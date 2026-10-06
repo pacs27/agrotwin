@@ -144,8 +144,12 @@ pub fn check(node: &Node) -> Result<(), Error> {
     if code.len() > MAX {
         return Err(invalid(
             "/params/code",
-            format!("the code is {} KB, over the {} KB a node may hold", code.len() / 1024, MAX / 1024),
-            "split it into several nodes, or make it a function of your own (~/.agrotwin/functions)",
+            format!(
+                "the code is {} KB, over the {} KB a node may hold",
+                code.len() / 1024,
+                MAX / 1024
+            ),
+            "split it into several nodes, or make it a function of your own (~/agrotwin/functions)",
         ));
     }
     static CHECKED: OnceLock<Mutex<HashMap<String, Result<(), Failure>>>> = OnceLock::new();

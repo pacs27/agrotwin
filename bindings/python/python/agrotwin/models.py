@@ -1,6 +1,6 @@
 """The user's models: shared models added once by their link and kept for every twin.
 
-`~/.agrotwin/models.yaml` holds `{op: hf://owner/repo@<commit>}`, one line per model added with
+`~/agrotwin/models.yaml` holds `{op: hf://owner/repo@<commit>}`, one line per model added with
 `add` (the editor's "Add model", `POST /api/models`). The editor registers them all at launch, so
 they are in the palette of every twin; a twin that uses one gets its pinned reference in `uses:`
 when it is saved (`pin`), so the file alone says which version it runs and runs anywhere.
@@ -15,10 +15,10 @@ from pathlib import Path
 
 import yaml
 
-from . import _native, hub
+from . import _native, home, hub
 
 # The models added on this computer, for every twin.
-LIBRARY = Path.home() / ".agrotwin" / "models.yaml"
+LIBRARY = home.MODELS
 
 
 def read(path: Path) -> dict[str, str]:

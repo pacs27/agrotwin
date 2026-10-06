@@ -1,0 +1,17 @@
+# Built or fetched again inside the image.
+.git
+target
+dist
+**/node_modules
+**/.venv
+**/__pycache__
+web/dist
+bindings/python/python/agrotwin/web
+bindings/python/python/agrotwin/share
+bindings/python/python/agrotwin/*.so
+# Never into an image.
+.env
+.env.*
+secrets
+data
+cache

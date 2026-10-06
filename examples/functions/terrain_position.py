@@ -1,4 +1,4 @@
-"""An example function with GDAL: copy it to ~/.agrotwin/functions to use it in any twin.
+"""An example function with GDAL: copy it to ~/agrotwin/functions to use it in any twin.
 
 Needs GDAL's Python bindings where the twin runs, matching the system GDAL:
     uv pip install --python bindings/python/.venv/bin/python "gdal==$(gdal-config --version)"

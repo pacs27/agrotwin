@@ -10,6 +10,13 @@ import sys as _sys
 # A `code/python@1` node runs in this interpreter (inside the sandbox), which has numpy.
 _os.environ.setdefault("AGROTWIN_PYTHON", _sys.executable)
 
+# A wheel from `just wheel` carries GDAL and PROJ inside it, and their data in `share/`: point
+# them there before the engine loads, so they do not look for a GDAL installed on this computer.
+_share = _os.path.join(_os.path.dirname(__file__), "share")
+if _os.path.isdir(_share):
+    _os.environ.setdefault("PROJ_DATA", _os.path.join(_share, "proj"))
+    _os.environ.setdefault("GDAL_DATA", _os.path.join(_share, "gdal"))
+
 from . import hub, ops
 from ._native import (
     AgrotwinError,

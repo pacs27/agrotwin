@@ -272,7 +272,7 @@ impl Session {
                 let mut fix = format!("use one of: {}", known.join(", "));
                 if !node.op.starts_with("core/") {
                     fix = format!(
-                        "if `{}` is someone's function, it is code that runs with your rights: install its .py in ~/.agrotwin/functions only if you trust who wrote it; otherwise {fix}",
+                        "if `{}` is someone's function, it is code that runs with your rights: install its .py in ~/agrotwin/functions only if you trust who wrote it; otherwise {fix}",
                         node.op
                     );
                 }

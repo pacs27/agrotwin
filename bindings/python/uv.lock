@@ -10,11 +10,12 @@ resolution-markers = [
 [[package]]
 name = "agrotwin"
 source = { editable = "." }
+dependencies = [
+    { name = "numpy" },
+    { name = "pyyaml" },
+]
 
 [package.optional-dependencies]
-functions = [
-    { name = "numpy" },
-]
 hub = [
     { name = "huggingface-hub" },
 ]
@@ -39,13 +40,14 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "huggingface-hub", marker = "extra == 'hub'", specifier = ">=0.24" },
-    { name = "numpy", marker = "extra == 'functions'", specifier = ">=1.26" },
+    { name = "numpy", specifier = ">=1.26" },
     { name = "numpy", marker = "extra == 'train'", specifier = ">=1.26" },
     { name = "onnx", marker = "extra == 'train'", specifier = ">=1.16" },
+    { name = "pyyaml", specifier = ">=6" },
     { name = "scikit-learn", marker = "extra == 'train'", specifier = ">=1.5" },
     { name = "skl2onnx", marker = "extra == 'train'", specifier = ">=1.17" },
 ]
-provides-extras = ["functions", "hub", "train"]
+provides-extras = ["hub", "train"]
 
 [package.metadata.requires-dev]
 dev = [

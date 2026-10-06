@@ -5,16 +5,32 @@ build-backend = "maturin"
 [project]
 name = "agrotwin"
 description = "Declarative agronomic digital twin"
+readme = "README.md"
+keywords = ["agronomy", "digital twin", "precision agriculture", "remote sensing", "gis"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: GIS",
+]
 requires-python = ">=3.12"
 license = { text = "Apache-2.0" }
 dynamic = ["version"]
+# The user's models (`agrotwin/models.py`) are described in YAML; the user's functions and the
+# `code/python@1` nodes get their pixels as numpy arrays (that one runs in this interpreter too).
+dependencies = ["pyyaml>=6", "numpy>=1.26"]
+
+[project.urls]
+Repository = "https://github.com/pacs27/agrotwin"
+Issues = "https://github.com/pacs27/agrotwin/issues"
 
 [project.scripts]
 agrotwin = "agrotwin.__main__:main"
 
 [project.optional-dependencies]
 hub = ["huggingface_hub>=0.24"]
-functions = ["numpy>=1.26"]
 train = ["numpy>=1.26", "scikit-learn>=1.5", "skl2onnx>=1.17", "onnx>=1.16"]
 
 [dependency-groups]
@@ -24,8 +40,9 @@ dev = ["pytest>=8", "ruff>=0.8", "pyyaml>=6", "numpy>=1.26", "scikit-learn>=1.5"
 features = ["pyo3/extension-module"]
 python-source = "python"
 module-name = "agrotwin._native"
-# The extension links the system GDAL; bundling it into a wheel is a packaging step for later.
+# The extension links the system GDAL: `just wheel` (`wheel.py`) bundles it, with the editor.
 auditwheel = "skip"
+exclude = ["**/__pycache__/**"]
 
 [tool.ruff]
 line-length = 100

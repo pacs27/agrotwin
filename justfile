@@ -67,4 +67,10 @@ web:
 editor *args: web
     uv run --project bindings/python --with "huggingface_hub>=0.24" agrotwin serve --web web/dist --cache ~/.cache/agrotwin --console ~/agrotwin {{args}}
 
+# A wheel that installs and runs with nothing else on the computer: the editor, GDAL, PROJ and
+# GEOS inside (`dist/`). Installed with `uv tool install dist/agrotwin-*.whl`, `agrotwin app`
+# opens it.
+wheel *args:
+    uv run --no-project --python 3.12 bindings/python/wheel.py {{args}}
+
 check: fmt lint deny test conformance web

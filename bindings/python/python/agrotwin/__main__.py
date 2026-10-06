@@ -6,15 +6,16 @@ import argparse
 import json
 import sys
 import threading
+import webbrowser
 from pathlib import Path
 
-from . import _native, functions, hub, models
+from . import _native, functions, home, hub, models
 from .console import workspace
 from .runner import CHECK, Runner, token_from_env
-from .serve import Server, load_flows
+from .serve import EDITOR, Server, load_flows
 
 # Where flows installed for every twin live.
-FLOWS = Path.home() / ".agrotwin" / "flows"
+FLOWS = home.FLOWS
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -54,10 +55,24 @@ def main(argv: list[str] | None = None) -> int:
     check = commands.add_parser("check", help="check a twin: what each node gives, or the error")
     check.add_argument("twin", help="the .twin.yaml file to check")
     _plugin_args(check)
+    app = commands.add_parser(
+        "app", help="open the editor in your browser, on a folder of your twins (the installed app)"
+    )
+    app.add_argument(
+        "folder",
+        nargs="?",
+        default=str(home.HOME),
+        help=f"your folder ({home.HOME}, made if missing)",
+    )
+    app.add_argument("--port", type=int, default=8765, help="port (8765, or a free one if taken)")
+    app.add_argument("--no-browser", action="store_true", help="only print the address")
+    _plugin_args(app)
     space = commands.add_parser(
         "workspace", help="make a folder where a coding assistant builds twins"
     )
-    space.add_argument("folder", nargs="?", default="~/agrotwin", help="the folder (~/agrotwin)")
+    space.add_argument(
+        "folder", nargs="?", default=str(home.HOME), help=f"the folder ({home.HOME})"
+    )
     run = commands.add_parser(
         "run", help="run a twin as a service: answer its endpoints, tick its triggers"
     )
@@ -104,12 +119,16 @@ def main(argv: list[str] | None = None) -> int:
         help="a field device (Modbus) the twin may drive (repeatable; also AGROTWIN_DEVICES)",
     )
     args = parser.parse_args(argv)
+    for line in home.settle():
+        print(f"agrotwin: {line}", file=sys.stderr)
     if args.command == "run":
         return _run(args)
     if args.command == "ops":
         return _ops(args)
     if args.command == "check":
         return _check(args)
+    if args.command == "app":
+        return _app(args)
     if args.command == "workspace":
         print(
             f"{workspace(args.folder)}: type `codex`, `claude` or another assistant there to build a twin"
@@ -143,11 +162,60 @@ def _server(args) -> Server:
         twin=args.twin,
         cache=args.cache,
         outputs=args.outputs,
-        web=args.web,
+        web=args.web if args.web is not None or not EDITOR.is_dir() else EDITOR,
         flows=[FLOWS, *args.flows],
         console=args.console,
         models=models.LIBRARY,
     )
+
+
+def _app(args) -> int:
+    """`serve` as the installed app: the editor it carries, results kept between runs, the
+    console in the user's folder, and the browser opened on it."""
+    if not EDITOR.is_dir():
+        print(
+            "agrotwin app: this agrotwin carries no editor; in a checkout run `just editor`, "
+            "or install a wheel made by `just wheel`",
+            file=sys.stderr,
+        )
+        return 2
+    if Path(args.folder).expanduser().resolve() == home.HOME.resolve():
+        # The user's folder shows where flows and functions go, before there are any.
+        for folder in (home.FLOWS, home.FUNCTIONS):
+            folder.mkdir(parents=True, exist_ok=True)
+    plugins = _functions(args)
+
+    def server(port: int) -> Server:
+        return Server(
+            plugins=plugins,
+            port=port,
+            cache=home.CACHE,
+            web=EDITOR,
+            flows=[FLOWS, *args.flows],
+            console=args.folder,
+            models=models.LIBRARY,
+        )
+
+    try:
+        app = server(args.port)
+    except OSError:
+        # The port is taken (another agrotwin open, most likely): any free one serves as well.
+        app = server(0)
+    for path, why in app.flow_errors:
+        print(f"skipped flow {path}: {why}", file=sys.stderr)
+    print(
+        f"agrotwin {_native.version()} at {app.url}, on {app.console.folder} (Ctrl-C stops)",
+        flush=True,
+    )
+    if not args.no_browser:
+        webbrowser.open(app.url)
+    try:
+        app.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        app.server_close()
+    return 0
 
 
 def _plugin_args(parser) -> None:

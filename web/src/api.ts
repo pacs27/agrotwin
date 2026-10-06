@@ -229,7 +229,7 @@ export const api = {
   /** Keeps a GeoTIFF as the data of input node `id`; answers the params that place it. */
   importRaster: (id: string, filename: string, data: string) =>
     call<{ params: Record<string, unknown>; file: string; nodes?: string[] }>("POST", "/api/import", { id, filename, data }),
-  /** The models added on this computer (`~/.agrotwin/models.yaml`), and those that did not load. */
+  /** The models added on this computer (`~/agrotwin/models.yaml`), and those that did not load. */
   models: () => call<{ models: { op: string; ref: string }[]; errors: { op: string; ref: string; detail: string }[] }>("GET", "/api/models"),
   /** Adds a model by its HuggingFace link: fetched, pinned to its commit and kept for every twin. */
   addModel: (ref: string) => call<{ op: string; ref: string }>("POST", "/api/models", { ref }),

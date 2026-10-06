@@ -108,7 +108,7 @@ def test_a_twin_that_names_a_missing_function_says_it_is_code(folder):
 
 
 def test_only_the_folders_given_are_read(tmp_path, monkeypatch):
-    # A .py next to a shared twin is never loaded: only ~/.agrotwin/functions and --functions.
+    # A .py next to a shared twin is never loaded: only ~/agrotwin/functions and --functions.
     twin_dir = tmp_path / "shared"
     twin_dir.mkdir()
     (twin_dir / "vigor.py").write_text(VIGOR)

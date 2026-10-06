@@ -49,7 +49,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import _native, hub, notify
+from . import _native, home, hub, notify
 from .clock import Clock
 from .mqtt import Subscriber, matches
 from .serve import LOOPBACK, kept_inputs, load_flows
@@ -111,7 +111,7 @@ class Runner(ThreadingHTTPServer):
         self.twin = Path(twin).resolve()
         if not self.twin.is_file():
             raise FileNotFoundError(f"no twin file at {self.twin}")
-        folder = Path.home() / ".cache" / "agrotwin"
+        folder = home.CACHE
         if cache is None:
             cache = folder
         self.cache = cache if isinstance(cache, _native.Cache) else _native.Cache(str(cache))

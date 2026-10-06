@@ -161,7 +161,7 @@ pub const SECTORS: &[(&str, &str, &str)] = &[
     (
         "functions",
         "Functions",
-        "Your own code on maps, points and shapes: Python written in the twin (it runs sealed off from your computer, so it can be shared), and your own functions installed in ~/.agrotwin/functions (GDAL and anything else; a shared twin only names them).",
+        "Your own code on maps, points and shapes: Python written in the twin (it runs sealed off from your computer, so it can be shared), and your own functions installed in ~/agrotwin/functions (GDAL and anything else; a shared twin only names them).",
     ),
     (
         "models",
