@@ -12,6 +12,13 @@
 //!   into `T x T` tiles with overlap, scales each band with the card's `value_scaling`, runs the
 //!   model, merges the boxes with non-maximum suppression and counts one per box centre: the
 //!   result is a raster of counts (plants per pixel) that sums over any zone.
+//! - `segmentation`: one image input `[batch, B, T, T]` whose `bands` are B graph inputs, one
+//!   output `[batch, K, T, T]` with one variable and task `semantic-segmentation`. The adapter
+//!   cuts the window into `T x T` tiles with overlap, scales each band, runs the model and keeps
+//!   the middle of each tile (half the overlap is dropped on each side, but at the window's edge),
+//!   so seams do not depend on the tiling. With K > 1 the pixel is the class with the highest
+//!   score (`0..K`, as the card's `classification:classes` say); with K = 1, the value itself.
+//!   Nodata in any band is sent as 0 and is nodata out.
 
 use std::sync::Arc;
 
@@ -34,9 +41,13 @@ struct Detection {
     scaling: Vec<(f32, f32)>,
 }
 
+/// An image model on tiles: a detector (boxes out) or a segmenter (a value per pixel out).
+type Segmentation = Detection;
+
 enum Adapter {
     Pixel(Vec<Column>),
     Detection(Detection),
+    Segmentation(Segmentation),
 }
 
 /// What runs the numbers of a model: one `f32` tensor in, one of its outputs back.
@@ -163,19 +174,28 @@ fn scaling(card: &ModelCard, bands: usize) -> Result<Vec<(f32, f32)>, Error> {
         .collect()
 }
 
-fn detection(card: &ModelCard, input: &CardTensor) -> Result<Detection, Error> {
+/// The tiling of an image model (`detection` or `segmentation`, its `adapter` name): a square
+/// tile, its overlap and each band's scaling.
+fn tiled(card: &ModelCard, input: &CardTensor, adapter: &str) -> Result<Detection, Error> {
     let t = &input.shape;
+    // A segmenter's card may say `channel` where a detector's says `bands` (STAC MLM uses both).
+    let channel = input
+        .dim_order
+        .get(1)
+        .is_some_and(|d| d == "bands" || (adapter == "segmentation" && d == "channel"));
     let ok = t.len() == 4
         && t[0] == -1
         && t[1] == input.bands.len() as i64
         && t[2] == t[3]
         && t[2] > 0
-        && input.dim_order == ["batch", "bands", "height", "width"];
+        && channel
+        && input.dim_order[0] == "batch"
+        && input.dim_order[2..] == ["height", "width"];
     if !ok {
         return Err(err(
             Code::InvalidParam,
             "/properties/mlm:input/0/input",
-            "the `detection` adapter needs `shape: [-1, B, T, T]` with `dim_order: [batch, bands, height, width]` and B `bands`".to_string(),
+            format!("the `{adapter}` adapter needs `shape: [-1, B, T, T]` with `dim_order: [batch, bands, height, width]` and B `bands`"),
             "give the model a fixed square tile, e.g. `shape: [-1, 3, 1024, 1024]`",
         ));
     }
@@ -198,7 +218,7 @@ fn detection(card: &ModelCard, input: &CardTensor) -> Result<Detection, Error> {
             format!("set `patch: {tile}` or drop it"),
         ));
     }
-    if tiling["merge"].as_str().is_some_and(|m| m != "nms") {
+    if adapter == "detection" && tiling["merge"].as_str().is_some_and(|m| m != "nms") {
         return Err(err(
             Code::InvalidParam,
             "/properties/agrotwin:tiling/merge",
@@ -232,8 +252,17 @@ impl CardModel {
             .tasks
             .iter()
             .any(|t| t == "object-detection" || t == "detection");
+        let is_segmenter = card.tasks.iter().any(|t| t == "semantic-segmentation");
+        // `[-1, K, T, T]`: K values per pixel of the input's tile.
+        let per_pixel = |o: &CardTensor| {
+            o.shape.len() == 4
+                && o.shape[0] == -1
+                && o.shape[1] > 0
+                && o.shape[2..] == input.shape.get(2..).unwrap_or_default()[..]
+        };
         let (adapter, n_inputs) = if card.inputs.len() == 1
             && !is_detector
+            && !is_segmenter
             && rows(input, input.variables.len() as i64)
             && !input.variables.is_empty()
             && card.outputs.iter().all(|o| rows(o, 1))
@@ -253,14 +282,29 @@ impl CardModel {
             let n = columns.len();
             (Adapter::Pixel(columns), n)
         } else if one_each && is_detector && !input.bands.is_empty() && rows(output, 6) {
-            let d = detection(&card, input)?;
+            let d = tiled(&card, input, "detection")?;
             let n = d.bands.len();
             (Adapter::Detection(d), n)
+        } else if one_each && is_segmenter && !input.bands.is_empty() {
+            let d = tiled(&card, input, "segmentation")?;
+            if !per_pixel(output) {
+                return Err(err(
+                    Code::InvalidParam,
+                    "/properties/mlm:output/0/result",
+                    format!(
+                        "the `segmentation` adapter needs an output `[-1, K, {0}, {0}]`, the input's tile",
+                        d.tile
+                    ),
+                    "give the output K scores per pixel of the tile (or K = 1 for one value)",
+                ));
+            }
+            let n = d.bands.len();
+            (Adapter::Segmentation(d), n)
         } else {
             return Err(err(
                 Code::InvalidParam,
                 "/properties/mlm:input",
-                "no adapter fits this card: `pixel` needs an input `[-1, N]` with N `variables` and outputs `[-1, 1]`; `detection` needs `bands`, an image input and one output `[-1, 6]` with task `object-detection`".to_string(),
+                "no adapter fits this card: `pixel` needs an input `[-1, N]` with N `variables` and outputs `[-1, 1]`; `detection` needs `bands`, an image input and one output `[-1, 6]` with task `object-detection`; `segmentation` needs `bands`, an image input and one output `[-1, K, T, T]` with task `semantic-segmentation`".to_string(),
                 "reshape the model to one of those",
             ));
         };
@@ -571,6 +615,97 @@ impl CardModel {
     }
 }
 
+impl CardModel {
+    fn compute_segments(
+        &self,
+        d: &Segmentation,
+        inputs: &[&[f64]],
+        window: Window,
+    ) -> Result<Vec<f64>, PluginError> {
+        let (w, h, t) = (window.width, window.height, d.tile);
+        let stride = t - d.overlap;
+        let margin = d.overlap / 2;
+        // Tile starts along one side; the last tile ends at the edge when the side is long
+        // enough, so only a side shorter than a tile is padded.
+        let starts = |len: usize| -> Vec<usize> {
+            let mut s = vec![0];
+            while s.last().copied().unwrap_or(0) + t < len {
+                let next = s.last().copied().unwrap_or(0) + stride;
+                s.push(next.min(len - t));
+            }
+            s
+        };
+        let mut out = vec![f64::NAN; w * h];
+        for &ty in &starts(h) {
+            for &tx in &starts(w) {
+                let mut data = vec![0.0f32; d.bands.len() * t * t];
+                for (b, band) in inputs.iter().enumerate() {
+                    let (offset, scale) = d.scaling[b];
+                    for y in 0..t {
+                        for x in 0..t {
+                            // Past the window (a side shorter than a tile): its mirror image.
+                            let (sy, sx) = (mirror(ty + y, h), mirror(tx + x, w));
+                            let v = band[sy * w + sx];
+                            if !v.is_nan() {
+                                data[(b * t + y) * t + x] = (v as f32 - offset) / scale;
+                            }
+                        }
+                    }
+                }
+                let (shape, values) = self.run(vec![1, d.bands.len(), t, t], data, 0)?;
+                let k = shape.get(1).copied().unwrap_or(0) as usize;
+                if shape.len() != 4 || k == 0 || shape[2] as usize != t || shape[3] as usize != t {
+                    return Err(PluginError::new(
+                        format!("`{}` returned a tensor of shape {shape:?}", self.card.name),
+                        format!("a segmenter returns `[1, K, {t}, {t}]`: K scores per pixel"),
+                    ));
+                }
+                // Each tile keeps its middle; at the window's edge, up to the edge.
+                let keep = |s: usize, len: usize| {
+                    let lo = if s == 0 { 0 } else { margin };
+                    let hi = if s + t >= len { t } else { t - margin };
+                    lo..hi
+                };
+                for y in keep(ty, h) {
+                    for x in keep(tx, w) {
+                        let (py, px) = (ty + y, tx + x);
+                        if py >= h || px >= w {
+                            continue;
+                        }
+                        let at = |c: usize| values[(c * t + y) * t + x];
+                        let v = if k == 1 {
+                            f64::from(at(0))
+                        } else {
+                            (0..k).max_by(|&a, &b| at(a).total_cmp(&at(b))).unwrap_or(0) as f64
+                        };
+                        out[py * w + px] = v;
+                    }
+                }
+            }
+        }
+        for (p, v) in out.iter_mut().enumerate() {
+            if inputs.iter().any(|band| band[p].is_nan()) {
+                *v = f64::NAN;
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Index `i` folded back into `0..len` as a mirror (`len, len + 1` are `len - 2, len - 3`).
+fn mirror(i: usize, len: usize) -> usize {
+    if len <= 1 {
+        return 0;
+    }
+    let period = 2 * (len - 1);
+    let i = i % period;
+    if i < len {
+        i
+    } else {
+        period - i
+    }
+}
+
 /// Greedy non-maximum suppression: keep the best box, drop those that overlap it by more than
 /// `iou`, repeat.
 fn nms(mut boxes: Vec<[f32; 5]>, iou: f32) -> Vec<[f32; 5]> {
@@ -613,7 +748,7 @@ impl Operator for CardModel {
     fn halo(&self, _: &Params) -> usize {
         match &self.adapter {
             Adapter::Pixel(_) => 0,
-            Adapter::Detection(d) => d.overlap,
+            Adapter::Detection(d) | Adapter::Segmentation(d) => d.overlap,
         }
     }
 
@@ -629,7 +764,9 @@ impl Operator for CardModel {
             }
             match &self.adapter {
                 Adapter::Pixel(columns) => self.check_pixel_input(columns, j, spec)?,
-                Adapter::Detection(d) => self.check_image_input(d, j, spec)?,
+                Adapter::Detection(d) | Adapter::Segmentation(d) => {
+                    self.check_image_input(d, j, spec)?
+                }
             }
         }
         if matches!(self.adapter, Adapter::Detection(_)) {
@@ -670,6 +807,7 @@ impl Operator for CardModel {
                     .map_err(|e| PluginError::new(e.detail, e.fix.join("; ")))?;
                 self.compute_detections(d, inputs, window, min_score)
             }
+            Adapter::Segmentation(d) => self.compute_segments(d, inputs, window),
         }
     }
 }

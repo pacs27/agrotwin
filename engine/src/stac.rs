@@ -23,7 +23,7 @@ use serde_json::Value;
 use crate::connectors::{failed, get_json, period, Area, Fetch, Memo, AREA_PARAMS};
 use crate::graph::{Error, Spec};
 use crate::plugin::{Manifest, Operator, Params, PluginError, Window};
-use crate::spectral::{Mission, Product, Sensor};
+use crate::spectral::{CloudMask, Mission, Product, Sensor};
 use agrotwin_gdal::{warp_from, with_http, Image, Resample};
 
 /// Pages of search results followed at most (100 items each).
@@ -63,6 +63,20 @@ impl Mask {
             Mask::Scl => "scl",
             Mask::QaPixel => "qa_pixel",
             Mask::Fmask => "Fmask",
+        }
+    }
+
+    /// Whether a pixel whose mask band is `v` has data at all (`mask: none`): Sentinel-2's no data
+    /// (0) and saturated or defective (1) classes, Landsat's fill bit and HLS's fill (255) have
+    /// none; clouds and shadows have.
+    pub fn data(self, v: f64) -> bool {
+        if v.is_nan() {
+            return false;
+        }
+        match self {
+            Mask::Scl => v != 0.0 && v != 1.0,
+            Mask::QaPixel => (v as u32) & 1 == 0,
+            Mask::Fmask => v != 255.0,
         }
     }
 
@@ -233,6 +247,7 @@ impl Optical {
             params.push("product".to_string());
         }
         params.push("cloud_max".to_string());
+        params.push("mask".to_string());
         if source.halves {
             params.push("sensor".to_string());
         }
@@ -519,6 +534,7 @@ impl Operator for Optical {
     fn infer(&self, _: &[&Spec], params: &Params) -> Result<Spec, Error> {
         let area = self.area(params)?;
         period(params)?;
+        CloudMask::of(params)?;
         let product = self.product_in(params)?;
         Ok(area.spec(&product.variable(), product.units(), None))
     }
@@ -563,6 +579,10 @@ impl Operator for Optical {
     ) -> Result<Vec<f64>, PluginError> {
         let area = self.area(params).map_err(failed)?;
         let product = self.product_in(params).map_err(failed)?;
+        let keep = match CloudMask::of(params).map_err(failed)? {
+            CloudMask::Clouds => Mask::ground,
+            CloudMask::None => Mask::data,
+        };
         let scenes = self.scenes(params)?;
         let scene = scenes.iter().find(|s| s.time == time).ok_or_else(|| {
             PluginError::new(
@@ -646,7 +666,7 @@ impl Operator for Optical {
         for (bands, r) in bands_of.iter().zip(rasters.chunks(per_item)) {
             let mask = &r[names.len()];
             for (i, slot) in out.iter_mut().enumerate() {
-                if !slot.is_nan() || !self.source.mask.ground(mask[i]) {
+                if !slot.is_nan() || !keep(self.source.mask, mask[i]) {
                     continue;
                 }
                 for (k, band) in bands.iter().enumerate() {
@@ -669,6 +689,11 @@ mod tests {
     #[test]
     fn masks_say_what_is_ground() {
         assert!(Mask::Scl.ground(4.0) && !Mask::Scl.ground(9.0) && !Mask::Scl.ground(f64::NAN));
+        // `mask: none` keeps clouds (9) and shadows (3), not no data (0, 1, NaN).
+        assert!(Mask::Scl.data(9.0) && Mask::Scl.data(3.0) && Mask::Scl.data(4.0));
+        assert!(!Mask::Scl.data(0.0) && !Mask::Scl.data(1.0) && !Mask::Scl.data(f64::NAN));
+        assert!(Mask::QaPixel.data(22280.0) && !Mask::QaPixel.data(1.0));
+        assert!(Mask::Fmask.data(2.0) && !Mask::Fmask.data(255.0));
         // Landsat: 21824 is clear land, 21952 clear water; 22280 cloud, 23888 cloud shadow,
         // 1 fill, 55052 high-confidence cloud (dilated).
         assert!(Mask::QaPixel.ground(21824.0) && Mask::QaPixel.ground(21952.0));

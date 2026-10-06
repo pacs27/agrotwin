@@ -1,0 +1,14 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.951], [-3.001, 37.949]]]}
+  # every pixel with data, clouds too, for a step that finds the clouds itself: `raw` in any case
+  # is `none`
+  - {id: blue, op: sentinel2/l2a@1, inputs: [plot], params: {product: blue, mask: " RAW ", start: "2026-09-01", end: "2026-09-30"}}
+  # YAML's `false` is `none` and `true` is `clouds`, the default
+  - {id: nir, op: landsat/c2l2@1, inputs: [plot], params: {product: nir08, mask: false, start: "2026-09-01", end: "2026-09-30"}}
+  - {id: ndvi, op: hls/v2@1, inputs: [plot], params: {product: ndvi, mask: true, start: "2026-09-01", end: "2026-09-30"}}
+  # `Clouds` is the canonical `clouds`
+  - {id: old, op: sentinel2/ndvi@1, inputs: [plot], params: {mask: Clouds, start: "2026-09-01", end: "2026-09-30"}}

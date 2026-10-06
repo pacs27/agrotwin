@@ -303,3 +303,126 @@ fn detector_inputs_and_params_are_checked_at_graph_add() {
         (Code::UnitMismatch, "/inputs/0")
     );
 }
+
+const SEGMENTER: &str = "model/cloud_segmenter@1";
+
+fn segmenter() -> Arc<Registry> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/models");
+    let catalog = Catalog::builtin();
+    let card = std::fs::read_to_string(dir.join("cloud-segmenter.twin-model.yaml")).unwrap();
+    let card = ModelCard::parse(&card, &catalog).unwrap();
+    let model = OnnxModel::load(card, &dir.join("cloud-segmenter.onnx"), &catalog).unwrap();
+    let mut r = Registry::new();
+    r.register(model).unwrap();
+    Arc::new(r)
+}
+
+fn scene(resolution: &str) -> Vec<Node> {
+    vec![
+        layer("blue", "blue_reflectance", "1", resolution),
+        layer("nir", "nir_reflectance", "1", resolution),
+        node("clouds", SEGMENTER, &["blue", "nir"], json!({})),
+    ]
+}
+
+/// A 21 x 13 scene: a cloud (bright in blue) over the left third and in one pixel at the far
+/// corner; one pixel with no blue.
+fn cloudy() -> (HashMap<String, Raster>, Vec<f64>) {
+    let (w, h) = (21, 13);
+    let cloud = |x: usize, y: usize| x < 7 || (x, y) == (20, 12);
+    let mut blue = vec![0.05; w * h];
+    let mut want = vec![0.0; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            if cloud(x, y) {
+                blue[y * w + x] = 0.6;
+                want[y * w + x] = 1.0;
+            }
+        }
+    }
+    blue[5 * w + 10] = f64::NAN;
+    want[5 * w + 10] = f64::NAN;
+    let inputs = HashMap::from([
+        ("blue".to_string(), Raster::new(w, h, blue).unwrap()),
+        (
+            "nir".to_string(),
+            Raster::new(w, h, vec![0.3; w * h]).unwrap(),
+        ),
+    ]);
+    (inputs, want)
+}
+
+#[test]
+fn a_segmenter_gives_each_pixel_its_class_whatever_the_tiling() {
+    let mut s = Session::builtin().with_plugins(segmenter());
+    let mut last = None;
+    for n in scene("10m") {
+        last = Some(s.add(&n).unwrap());
+    }
+    let spec = last.unwrap().spec;
+    assert_eq!(
+        (spec.units.as_str(), spec.variable.as_deref()),
+        ("1", Some("cloud_class"))
+    );
+
+    let g = graph(scene("10m"));
+    let (inputs, want) = cloudy();
+    // Executor tiles smaller than, equal to and larger than the model's 8 px tile.
+    for tile in [3, 8, 64] {
+        let opts = Options {
+            tile,
+            plugins: segmenter(),
+            ..Options::default()
+        };
+        let out = execute(&g, &inputs, &["clouds"], opts).unwrap();
+        let got = &out["clouds"].data;
+        assert_eq!(got.len(), want.len());
+        for (i, (a, b)) in got.iter().zip(&want).enumerate() {
+            assert!(
+                a == b || (a.is_nan() && b.is_nan()),
+                "tile {tile}, pixel {i}: {a} vs {b}"
+            );
+        }
+    }
+}
+
+#[test]
+fn segmenter_inputs_and_cards_are_checked() {
+    // 100 m is outside the card's 10..60 m.
+    let nodes = scene("100m");
+    let mut s = Session::builtin().with_plugins(segmenter());
+    s.add(&nodes[0]).unwrap();
+    s.add(&nodes[1]).unwrap();
+    let e = s.add(&nodes[2]).unwrap_err();
+    assert_eq!(e.code, Code::Misaligned, "{e:?}");
+
+    // A band in metres is not a band.
+    let mut s = Session::builtin().with_plugins(segmenter());
+    let mut metres = layer("blue", "", "m", "10m");
+    metres.params.remove("variable");
+    s.add(&metres).unwrap();
+    s.add(&scene("10m")[1]).unwrap();
+    let e = s.add(&scene("10m")[2]).unwrap_err();
+    assert_eq!(
+        (e.code, e.r#where.as_str()),
+        (Code::UnitMismatch, "/inputs/0")
+    );
+
+    // An output that is not the input's tile fits no adapter.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/models");
+    let catalog = Catalog::builtin();
+    let text = std::fs::read_to_string(dir.join("cloud-segmenter.twin-model.yaml")).unwrap();
+    let text = text.replace(
+        "shape: [-1, 2, 8, 8], dim_order: [batch, class",
+        "shape: [-1, 2, 4, 4], dim_order: [batch, class",
+    );
+    let card = ModelCard::parse(&text, &catalog).unwrap();
+    let e = OnnxModel::load(card, &dir.join("cloud-segmenter.onnx"), &catalog)
+        .err()
+        .unwrap();
+    assert_eq!(
+        (e.code, e.r#where.as_str()),
+        (Code::InvalidParam, "/properties/mlm:output/0/result")
+    );
+    assert!(!e.fix.is_empty());
+}

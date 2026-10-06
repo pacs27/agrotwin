@@ -1348,6 +1348,15 @@ fn build_connectors() -> Vec<Op> {
         .default(json!(100))
         .reads(&[(json!("20"), json!(20.0)), (json!("20%"), json!(20.0))])
     };
+    let mask = || {
+        param(
+            "mask",
+            "What is left out of each scene: `clouds` (the default) makes clouds, their shadows and cirrus nodata, as the scene's own mask says; `none` keeps every pixel with data, for a step that finds the clouds itself (a cloud model).",
+            words(&["clouds", "none"]),
+        )
+        .default(json!("clouds"))
+        .reads(&[(json!(" RAW "), json!("none")), (json!(false), json!("none"))])
+    };
     ops.push(Op {
         replaced_by: Some("sentinel2/l2a@1"),
         ..connector(
@@ -1358,7 +1367,7 @@ fn build_connectors() -> Vec<Op> {
                 "How green and dense the crop is, from free satellite images every few days; spots under cloud are left empty.",
             ),
             ("satellite", "Sentinel-2"),
-            vec![cloud_max()],
+            vec![cloud_max(), mask()],
         )
     });
     use crate::spectral::Mission;
@@ -1399,6 +1408,7 @@ fn build_connectors() -> Vec<Op> {
                 &[(json!(" NDRE "), json!("ndre")), (json!("B08"), json!("nir"))],
             ),
             cloud_max(),
+            mask(),
         ],
     ));
     let mut landsat = connector(
@@ -1420,6 +1430,7 @@ fn build_connectors() -> Vec<Op> {
                 ],
             ),
             cloud_max(),
+            mask(),
         ],
     );
     if let Some(r) = landsat.params.iter_mut().find(|p| p.name == "resolution") {
@@ -1581,6 +1592,7 @@ fn build_connectors() -> Vec<Op> {
                 &[(json!(" NDVI "), json!("ndvi")), (json!("B8A"), json!("nir"))],
             ),
             cloud_max(),
+            mask(),
             param(
                 "sensor",
                 "Which scenes: `both` (the default: Landsat 8/9 and Sentinel-2, a scene every 2–3 days), `landsat` (HLSL30) or `sentinel2` (HLSS30).",

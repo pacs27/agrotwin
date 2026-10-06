@@ -523,6 +523,57 @@ impl Sensor {
     }
 }
 
+/// What an optical source leaves out of a scene (its `mask` param): the pixels its mask band says
+/// are cloud, cirrus or cloud shadow (`clouds`, the default), or nothing but the pixels with no
+/// data (`none`), for a step that finds the clouds itself (a cloud model).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudMask {
+    Clouds,
+    None,
+}
+
+impl CloudMask {
+    /// Its canonical word.
+    pub fn name(self) -> &'static str {
+        match self {
+            CloudMask::Clouds => "clouds",
+            CloudMask::None => "none",
+        }
+    }
+
+    /// Reads a word, trimmed and in any case: also `cloud`, `masked`, and `off`, `no`,
+    /// `unmasked`, `raw` for `none`.
+    pub fn parse(text: &str) -> Option<CloudMask> {
+        Some(match text.trim().to_ascii_lowercase().as_str() {
+            "clouds" | "cloud" | "masked" => CloudMask::Clouds,
+            "none" | "off" | "no" | "unmasked" | "raw" => CloudMask::None,
+            _ => return None,
+        })
+    }
+
+    /// The mask a node asks for (`clouds` when not given; YAML's `true` and `false` are `clouds`
+    /// and `none`), or an `InvalidParam` saying what to write.
+    pub fn of(params: &Params) -> Result<CloudMask, Error> {
+        let bad = |what: String| {
+            Error {
+            code: Code::InvalidParam,
+            r#where: "/params/mask".to_string(),
+            detail: format!("{what} is not a mask"),
+            fix: vec![
+                "write `mask` as `clouds` (the default: cloud, cirrus and shadow are nodata) or `none` (every pixel with data)"
+                    .to_string(),
+            ],
+        }
+        };
+        match params.get("mask") {
+            None | Some(Value::Null) | Some(Value::Bool(true)) => Ok(CloudMask::Clouds),
+            Some(Value::Bool(false)) => Ok(CloudMask::None),
+            Some(Value::String(t)) => CloudMask::parse(t).ok_or_else(|| bad(format!("`{t}`"))),
+            Some(other) => Err(bad(other.to_string())),
+        }
+    }
+}
+
 /// The Sentinel-2 product a node asks for (`ndvi` when not given), or an `InvalidParam`.
 pub fn product_of(params: &Params) -> Result<Product, Error> {
     Mission::Sentinel2.product_of(params)
@@ -531,6 +582,27 @@ pub fn product_of(params: &Params) -> Result<Product, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mask_reads_words_and_booleans() {
+        let of = |v: serde_json::Value| {
+            let mut p = Params::new();
+            p.insert("mask".to_string(), v);
+            CloudMask::of(&p)
+        };
+        assert_eq!(CloudMask::of(&Params::new()).unwrap(), CloudMask::Clouds);
+        assert_eq!(of(" None ".into()).unwrap(), CloudMask::None);
+        assert_eq!(of("RAW".into()).unwrap(), CloudMask::None);
+        assert_eq!(of(false.into()).unwrap(), CloudMask::None);
+        assert_eq!(of(true.into()).unwrap(), CloudMask::Clouds);
+        assert_eq!(of("cloud".into()).unwrap(), CloudMask::Clouds);
+        let e = of("scl".into()).unwrap_err();
+        assert_eq!(
+            (e.code, e.r#where.as_str()),
+            (Code::InvalidParam, "/params/mask")
+        );
+        assert!(of(1.into()).is_err());
+    }
 
     #[test]
     fn products_from_reflectance() {

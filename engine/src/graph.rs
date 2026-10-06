@@ -986,6 +986,28 @@ pub fn normalize_node(
                     set(&mut out, "sensor", sensor.name().to_string());
                 }
             }
+            // An optical source's `mask: " RAW "` is `none`, `false` is `none`, `true` `clouds`.
+            if out.params.contains_key("mask")
+                && !matches!(out.params.get("mask"), Some(Value::Null))
+            {
+                let from = match &out.params["mask"] {
+                    Value::String(t) => t.clone(),
+                    other => other.to_string(),
+                };
+                let to = crate::spectral::CloudMask::of(&out.params)?
+                    .name()
+                    .to_string();
+                if from != to {
+                    changed.insert(
+                        "mask".to_string(),
+                        Rewrite {
+                            from,
+                            to: to.clone(),
+                        },
+                    );
+                }
+                out.params.insert("mask".to_string(), Value::String(to));
+            }
             // `cloud_max: "20"` and `"20%"` are read as the percentage they are.
             if let Some(Value::String(t)) = out.params.get("cloud_max") {
                 let read = t.trim().trim_end_matches('%').trim().parse::<f64>();

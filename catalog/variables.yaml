@@ -108,6 +108,12 @@ variables:
     units: "1"
     cell_methods: { area: mean, time: point }
     upsample: { space: bilinear, time: linear }
+  cloud_class:
+    id: agrotwin:cloud_class # what a cloud model says a pixel is; not in CF v95
+    units: "1"
+    values: [0, 3] # CloudSEN12's classes: 0 clear, 1 thick cloud, 2 thin cloud, 3 cloud shadow
+    cell_methods: { area: mode, time: point }
+    upsample: { space: nearest, time: constant }
   lai:
     id: cf:leaf_area_index
     match: exact

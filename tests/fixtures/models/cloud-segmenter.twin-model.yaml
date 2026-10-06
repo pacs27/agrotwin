@@ -1,0 +1,24 @@
+# A toy cloud segmenter (see make_segmenter.py): a pixel brighter in blue than in NIR is a cloud.
+id: test/cloud-segmenter
+properties:
+  mlm:name: cloud-segmenter
+  mlm:architecture: band-comparison
+  mlm:tasks: [semantic-segmentation]
+  mlm:framework: onnxruntime
+  mlm:input:
+    - name: image
+      bands: [blue, nir]
+      input: { shape: [-1, 2, 8, 8], dim_order: [batch, channel, height, width], data_type: float32 }
+  mlm:output:
+    - name: scores
+      tasks: [semantic-segmentation]
+      result: { shape: [-1, 2, 8, 8], dim_order: [batch, class, height, width], data_type: float32 }
+      variables: [cloud_class]
+      classification:classes:
+        - { value: 0, name: clear }
+        - { value: 1, name: cloud }
+  agrotwin:res: 10 m
+  agrotwin:tiling: { patch: 8, overlap: 2 }
+  agrotwin:valid_for:
+    res_range: [10 m, 60 m]
+  license: CC0-1.0

@@ -1,0 +1,11 @@
+add: true
+specs:
+  blue: {kind: source, variable: blue_reflectance, units: "1"}
+  nir: {kind: source, variable: nir08_reflectance, units: "1"}
+  ndvi: {kind: source, variable: ndvi, units: "1"}
+  old: {kind: source, variable: ndvi, units: "1"}
+normalized:
+  blue: {mask: none, start: "2026-09-01T00:00:00Z"}
+  nir: {mask: none}
+  ndvi: {mask: clouds}
+  old: {mask: clouds}
