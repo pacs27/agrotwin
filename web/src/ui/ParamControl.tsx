@@ -5,7 +5,7 @@
 import { ActionIcon, Box, Button, Group, NumberInput, Select, Slider, Stack, TagsInput, Text } from "@mantine/core";
 import { IconPlus, IconX } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
-import type { Param, Variable } from "../api";
+import { api, type Param, type UnitChoice, type Variable } from "../api";
 import { lengthNumber, show, type Option, type Widget } from "../params";
 import { CommitInput } from "./fields";
 
@@ -23,6 +23,10 @@ interface Props {
   label: React.ReactNode;
   error?: boolean;
   variables: Variable[];
+  /** Every unit to pick from (describe's `units.choices`). */
+  units?: UnitChoice[];
+  /** The units of the layer on the port a `units` widget converts from, when it is known. */
+  fromUnits?: string;
   commit: (value: unknown) => void;
 }
 
@@ -39,6 +43,8 @@ export function ParamControl(props: Props) {
       return <LengthControl {...props} unit={widget.unit} negative={widget.negative} options={widget.options} />;
     case "time":
       return <TimeControl {...props} options={widget.options} />;
+    case "units":
+      return <UnitsControl {...props} />;
     case "variable":
       return <VariableControl {...props} />;
     case "numbers":
@@ -261,6 +267,69 @@ function VariableControl({ value, label, error, commit, variables }: Props) {
       placeholder="Choose what it measures…"
       searchable
       clearable
+      onChange={(v) => commit(v ?? undefined)}
+    />
+  );
+}
+
+/** What a group of units measures, by the dimension the engine writes. */
+const MEASURES: Record<string, string> = {
+  "1": "No units",
+  L: "Length, depth",
+  L2: "Area",
+  L3: "Volume",
+  M: "Mass",
+  "L-2 M": "Mass per area",
+  "L-2": "Count per area",
+  "L T-1": "Depth or speed per time",
+  "L3 T-1": "Flow",
+  "L-1 M T-2": "Pressure",
+  "M T-3": "Radiation (power per area)",
+  "M T-2": "Energy per area",
+  Θ: "Temperature",
+  A: "Angle",
+  T: "Time",
+};
+
+/**
+ * Units picked from a list, grouped by what they measure. Converting a layer, only the units it
+ * converts to, as the engine says (`x-convertible-from`).
+ */
+function UnitsControl({ p, value, label, error, commit, units = [], fromUnits, widget }: Props) {
+  const from = widget.kind === "units" ? widget.from : undefined;
+  const [like, setLike] = useState<UnitChoice[] | undefined>();
+  useEffect(() => {
+    setLike(undefined);
+    if (!from || !fromUnits) return;
+    let live = true;
+    api.units(fromUnits).then(
+      (list) => live && setLike(list),
+      () => live && setLike(undefined),
+    );
+    return () => {
+      live = false;
+    };
+  }, [from, fromUnits]);
+  const list = like?.length ? like : units;
+  const groups = new Map<string, { value: string; label: string }[]>();
+  for (const u of list) {
+    const group = MEASURES[u.dimension] ?? "Other";
+    groups.set(group, [...(groups.get(group) ?? []), { value: u.code, label: `${u.code} · ${u.title}` }]);
+  }
+  const current = show(value);
+  if (current && !list.some((u) => u.code === current)) groups.set("Written in the twin", [{ value: current, label: current }]);
+  const data = [...groups].map(([group, items]) => ({ group, items }));
+  return (
+    <Select
+      label={label}
+      error={error}
+      data={data}
+      value={current || null}
+      placeholder={p.default !== undefined ? `${show(p.default)} (default)` : fromUnits && from ? `From ${fromUnits} to…` : "Choose the units…"}
+      searchable
+      clearable={!p.required}
+      allowDeselect={false}
+      nothingFoundMessage="No such units"
       onChange={(v) => commit(v ?? undefined)}
     />
   );

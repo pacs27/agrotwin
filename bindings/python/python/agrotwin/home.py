@@ -5,6 +5,7 @@
       flows/               flows used as one step in every twin
       functions/           the user's own Python functions (code that runs with their rights)
       models.yaml          the shared models added with "Add model", pinned
+      favourites.yaml      the steps starred in the editor's palette, listed first
       AGENTS.md            the guide for a coding assistant in the editor's Console tab
       CLAUDE.md, .claude/  the same, for Claude Code
 
@@ -23,6 +24,8 @@ HOME = Path(os.environ.get("AGROTWIN_HOME") or "~/agrotwin").expanduser()
 FLOWS = HOME / "flows"
 FUNCTIONS = HOME / "functions"
 MODELS = HOME / "models.yaml"
+# The steps the user starred in the palette (`Server.favourites`).
+FAVOURITES = HOME / "favourites.yaml"
 # Results kept between runs, and the triggers' state.
 CACHE = Path.home() / ".cache" / "agrotwin"
 # Where flows, functions and models lived before (D48-D66).

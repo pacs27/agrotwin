@@ -74,6 +74,10 @@ fn a_node_s_python_runs_over_the_whole_grid_with_its_georeference() {
     let east = twin("return np.broadcast_to(grid.transform[0] + (np.arange(grid.width) + 0.5) * grid.transform[1], ndvi.shape)");
     let out = execute(&east, &inputs(), &["out"], Options::default()).unwrap();
     assert_eq!(out["out"].data[..3], [500005.0, 500015.0, 500025.0]);
+    // Array methods that numpy runs through modules of its own work too.
+    let spread = twin("x = ndre[~np.isnan(ndre)]\nreturn x.std() / x.mean() + 0 * ndvi");
+    let out = execute(&spread, &inputs(), &["out"], Options::default()).unwrap();
+    assert!(out["out"].data[0] > 0.0, "{:?}", out["out"].data);
 }
 
 #[test]

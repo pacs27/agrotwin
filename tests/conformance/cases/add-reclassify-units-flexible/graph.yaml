@@ -1,0 +1,13 @@
+ir: agrotwin/1
+nodes:
+  - { id: ndvi, op: core/input@1, params: { units: "1", variable: ndvi } }
+  # a rate for each range of NDVI, its units with spaces around: read trimmed
+  - id: rate
+    op: core/reclassify@2
+    inputs: [ndvi]
+    params:
+      units: " kg/ha "
+      table:
+        - { min: 0.6, value: 60 }
+        - { max: 0.3, value: 120 }
+        - { min: 0.3, max: 0.6, value: 90 }

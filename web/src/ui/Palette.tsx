@@ -2,7 +2,7 @@
 // that drags onto the canvas (it lands where it is dropped) or is added by a click; the cursor
 // over one says what it is for.
 
-import { Accordion, ActionIcon, Box, CloseButton, Group, ScrollArea, Skeleton, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
+import { Accordion, ActionIcon, Badge, Box, CloseButton, Group, ScrollArea, Skeleton, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
 import {
   IconArrowBarRight,
   IconArrowBarToRight,
@@ -16,12 +16,14 @@ import {
   IconPlugConnected,
   IconPlus,
   IconSearch,
+  IconStar,
+  IconStarFilled,
 } from "@tabler/icons-react";
 import { useMemo, useRef, useState } from "react";
 import { opTip, sectorColor } from "../explain";
 import type { OpDoc } from "../api";
-import { sections } from "../palette";
-import { add, addModel, HTTP_IN, HTTP_OUT, importRaster, SIDES, type State } from "../store";
+import { hidden, opName, sections, starred, topTags } from "../palette";
+import { add, addModel, HTTP_IN, HTTP_OUT, importRaster, SIDES, toggleFavourite, type State } from "../store";
 import { OP_DRAG } from "./drag";
 import { Tip } from "../tip";
 import { opIcon } from "./opIcons";
@@ -42,33 +44,71 @@ function Ops({ ops, state }: { ops: OpDoc[]; state: State }) {
   const sectors = state.describe?.sectors ?? [];
   return (
     <>
-      {ops.map((o) => (
-        <UnstyledButton
-          key={o.op}
-          className="op"
-          draggable
-          onDragStart={(e) => {
-            tip.hide();
-            e.dataTransfer.setData(OP_DRAG, o.op);
-            e.dataTransfer.effectAllowed = "copy";
-            e.dataTransfer.setDragImage(e.currentTarget, 16, 14);
-          }}
-          onClick={() => {
-            tip.hide();
-            void add(o.op);
-          }}
-          onPointerMove={(e) => tip.show(o.op, () => opTip(o, sectors.find((s) => s.key === o.sector)), e)}
-          onPointerLeave={() => tip.hide()}
-          aria-label={`Add ${o.title}`}
-        >
-          <OpIcon op={o} />
-          <Text size="sm" truncate style={{ flex: 1 }}>
-            {o.title}
-          </Text>
-          <IconPlus size={14} className="op-add" />
-        </UnstyledButton>
-      ))}
+      {ops.map((o) => {
+        const fav = state.favourites.includes(opName(o.op));
+        return (
+          <Box key={o.op} className={fav ? "op-row starred" : "op-row"}>
+            <UnstyledButton
+              className="op"
+              draggable
+              onDragStart={(e) => {
+                tip.hide();
+                e.dataTransfer.setData(OP_DRAG, o.op);
+                e.dataTransfer.effectAllowed = "copy";
+                e.dataTransfer.setDragImage(e.currentTarget, 16, 14);
+              }}
+              onClick={() => {
+                tip.hide();
+                void add(o.op);
+              }}
+              onPointerMove={(e) => tip.show(o.op, () => opTip(o, sectors.find((s) => s.key === o.sector)), e)}
+              onPointerLeave={() => tip.hide()}
+              aria-label={`Add ${o.title}`}
+            >
+              <OpIcon op={o} />
+              <Text size="sm" truncate style={{ flex: 1 }}>
+                {o.title}
+              </Text>
+              <IconPlus size={14} className="op-add" />
+            </UnstyledButton>
+            <ActionIcon
+              className="op-star"
+              size="sm"
+              variant="subtle"
+              color={fav ? "yellow" : "gray"}
+              onClick={() => void toggleFavourite(o.op)}
+              aria-label={fav ? `Remove ${o.title} from favourites` : `Add ${o.title} to favourites`}
+              title={fav ? "Remove from favourites" : "Add to favourites: listed first, always"}
+            >
+              {fav ? <IconStarFilled size={13} /> : <IconStar size={13} />}
+            </ActionIcon>
+          </Box>
+        );
+      })}
     </>
+  );
+}
+
+/** Chips under the search box: the tags most steps share; a click searches for one. */
+function Tags({ tags, query, setQuery }: { tags: string[]; query: string; setQuery: (q: string) => void }) {
+  if (!tags.length) return null;
+  const q = query.trim().toLowerCase();
+  return (
+    <Group gap={4} px="sm" pb={6} className="palette-tags">
+      {tags.map((t) => (
+        <Badge
+          key={t}
+          size="sm"
+          radius="sm"
+          variant={q === t.toLowerCase() ? "filled" : "light"}
+          color="gray"
+          style={{ cursor: "pointer", textTransform: "none" }}
+          onClick={() => setQuery(q === t.toLowerCase() ? "" : t)}
+        >
+          {t}
+        </Badge>
+      ))}
+    </Group>
   );
 }
 
@@ -243,17 +283,22 @@ export function Palette({ state }: { state: State }) {
   const doc = state.describe;
   const list = useMemo(() => {
     if (!doc) return [];
-    const found = sections(doc, query);
+    const found = sections(doc, query, state.favourites);
     // Models is always there, even empty, so a model can be added; a search that names it keeps it.
     const models = doc.sectors.find((s) => s.key === "models");
     const named = !query.trim() || `${models?.title} ${models?.summary} huggingface`.toLowerCase().includes(query.trim().toLowerCase());
     if (!models || found.some((s) => s.sector.key === "models") || !named) return found;
     const order = (k: string) => doc.sectors.findIndex((s) => s.key === k);
     return [...found, { sector: models, groups: [] }].sort((a, b) => order(a.sector.key) - order(b.sector.key));
-  }, [doc, query]);
+  }, [doc, query, state.favourites]);
+  const favourites = useMemo(() => (doc ? starred(doc, state.favourites) : []), [doc, state.favourites]);
+  const tags = useMemo(() => (doc ? topTags(doc, 10) : []), [doc]);
+  const more = doc ? hidden(doc) : 0;
   const [open, setOpen] = useState<string[] | undefined>(undefined);
   // Everything open until the user folds a sector; a search opens what it finds.
-  const value = query ? ["inputs", "outputs", ...list.map((s) => s.sector.key)] : (open ?? ["inputs", "outputs", ...list.map((s) => s.sector.key)]);
+  const value = query
+    ? ["inputs", "outputs", ...list.map((s) => s.sector.key)]
+    : (open ?? ["favourites", "inputs", "outputs", ...list.map((s) => s.sector.key)]);
 
   return (
     <Stack gap={0} h="100%">
@@ -267,6 +312,7 @@ export function Palette({ state }: { state: State }) {
           spellCheck={false}
         />
       </Box>
+      {doc && <Tags tags={tags} query={query} setQuery={setQuery} />}
       <ScrollArea style={{ flex: 1 }} type="hover" scrollbarSize={8} px="xs" pb="md">
         {!doc && (
           <Stack gap={8} p="xs">
@@ -281,6 +327,21 @@ export function Palette({ state }: { state: State }) {
           </Text>
         )}
         <Accordion multiple value={value} onChange={setOpen} variant="default" chevronPosition="right" className="palette">
+          {doc && !query && favourites.length > 0 && (
+            <Accordion.Item value="favourites">
+              <Accordion.Control title="The steps you starred: always here, first">
+                <Group gap={8} wrap="nowrap">
+                  <IconStarFilled size={11} color="var(--mantine-color-yellow-6)" />
+                  <Text size="xs" fw={700} tt="uppercase" c="dimmed" style={{ letterSpacing: "0.06em" }}>
+                    Favourites
+                  </Text>
+                </Group>
+              </Accordion.Control>
+              <Accordion.Panel>
+                <Ops ops={favourites} state={state} />
+              </Accordion.Panel>
+            </Accordion.Item>
+          )}
           {doc && (
             <PseudoSection value="inputs" title="Inputs" hint="Where a flow starts: a request, a test message, a time of day" color="#4c8fd6" items={matching(INPUTS, query)} />
           )}
@@ -305,6 +366,11 @@ export function Palette({ state }: { state: State }) {
             <PseudoSection value="outputs" title="Outputs" hint="What the twin does with a step: show it, answer a URL, write a file, send a message" color="#5a9e4b" items={matching(OUTPUTS, query)} />
           )}
         </Accordion>
+        {doc && !query && more > 0 && (
+          <Text size="xs" c="dimmed" ta="center" mt="sm" px="sm">
+            {more} more specialist steps are listed when you search (streams, curvature, landforms…). Star one to keep it here.
+          </Text>
+        )}
       </ScrollArea>
     </Stack>
   );

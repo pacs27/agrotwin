@@ -6,7 +6,9 @@
 //!   for each port), the kinds it can have and its params.
 //! - A param has a JSON Schema of its **canonical** form (what `graph.add` writes back, and what
 //!   a client should write), a default when it has one, and `spellings`: other ways the engine
-//!   reads it and what it writes for each (`{"from": "12min", "to": "PT12M"}`). The tests run
+//!   reads it and what it writes for each (`{"from": "12min", "to": "PT12M"}`). Units are
+//!   `format: ucum`, picked from `units.choices`; `x-convertible-from: <port>` narrows them to
+//!   those the layer on that port converts to ([`units::choices_like`]). The tests run
 //!   every spelling through `normalize_node`, so this document cannot drift from the engine.
 //! - `sectors`: what the ops work on, in the order a palette lists them (sources, vector,
 //!   raster, as in QGIS); each op names its `sector`, and has a `title` and a `help` in
@@ -15,7 +17,8 @@
 //!   the groups of the QGIS Processing toolbox); an op in one names its `group`, a source its
 //!   `family` (the constellation or service, `Sentinel-2`), and a built-in op the QGIS algorithm
 //!   it does the same as (`qgis`). `also` lists other sectors a palette shows the op in.
-//! - `variables`: the catalog, `units`: the UCUM atoms and prefixes the engine knows, `triggers`:
+//! - `variables`: the catalog, `units`: the UCUM atoms and prefixes the engine knows and the
+//!   `choices` an editor lists (code, plain words, dimension) instead of a free text box, `triggers`:
 //!   what a twin can write by itself and where, `endpoints`: what a running twin answers.
 //!
 //! The table of built-in ops here is also what `graph.add` checks a node's input count and
@@ -260,7 +263,7 @@ pub const GROUPS: &[(&str, &str, &str, &str)] = &[
         "raster_terrain",
         "raster",
         "Raster terrain analysis",
-        "Slope, aspect, hillshade and ruggedness of any elevation raster.",
+        "Slope, aspect, hillshade and ruggedness of any elevation raster; search for curvature, landforms and topographic position.",
     ),
     (
         "raster_hydrology",
@@ -298,6 +301,7 @@ pub const GROUPS: &[(&str, &str, &str, &str)] = &[
         "Time",
         "How often there is a value, and what happens over time: fill in, summarise, held for a while, an alarm that switches on and off, a change.",
     ),
+
 ];
 
 /// The sector and group of a place in [`ABOUT`]: a group key, or a sector with no group.
@@ -568,6 +572,18 @@ const TAGS: &[(&str, &[&str])] = &[
         &["classes", "ranges", "table", "categories", "thresholds"],
     ),
     (
+        "core/reclassify@2",
+        &[
+            "classes",
+            "ranges",
+            "table",
+            "categories",
+            "thresholds",
+            "rates",
+            "prescription",
+        ],
+    ),
+    (
         "core/focal@1",
         &[
             "neighbourhood",
@@ -809,6 +825,7 @@ const QGIS: &[(&str, &str)] = &[
     ("core/clip@1", "Raster calculator (min / max)"),
     ("core/convert@1", "Raster calculator (units)"),
     ("core/reclassify@1", "Reclassify by table"),
+    ("core/reclassify@2", "Reclassify by table"),
     ("core/focal_mean@1", "r.neighbors (average)"),
     ("core/focal@1", "r.neighbors"),
     ("core/fill_nodata@1", "Fill nodata"),
@@ -910,6 +927,8 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
      "Your own Python on any data: maps come as numpy arrays, points (sensors, samples) as their values with their places, shapes (a plot, a zone) as GeoJSON and a mask over the map. numpy, math and scipy.ndimage are ready. It is saved in the twin and runs sealed off from your computer, so twins with code can be shared."),
     ("core/reclassify@1", "raster_calculator", "Reclassify",
      "Ranges of values become classes by a table: NDVI below 0.3 is 1, from 0.3 to 0.6 is 2, above is 3."),
+    ("core/reclassify@2", "raster_calculator", "Reclassify",
+     "Ranges of values become classes by a table, each with its value and units: NDVI below 0.3 gets 120 kg/ha, from 0.3 to 0.6 gets 90, above gets 60. A prescription in one step."),
     ("core/focal@1", "raster_analysis", "Neighbourhood statistics",
      "Each pixel becomes the lowest, highest, mean, median, sum, spread or range of the pixels around it."),
     ("core/fill_nodata@1", "raster_analysis", "Fill nodata",
@@ -972,7 +991,7 @@ fn units() -> Param {
     param(
         "units",
         "UCUM units of the values (`kg/ha`, `mm`, `Cel`, `1` for no units).",
-        json!({"type": "string", "examples": ["1", "mm", "kg/ha", "Cel", "m3/m3"]}),
+        json!({"type": "string", "format": "ucum", "examples": ["1", "mm", "kg/ha", "Cel", "m3/m3"]}),
     )
     .default(json!("1"))
 }
@@ -1211,8 +1230,8 @@ fn build() -> Vec<Op> {
             inputs(1, Some(1), &["layer"]),
             vec![param(
                 "to",
-                "The UCUM units to convert to.",
-                json!({"type": "string", "examples": ["mm", "m3/ha", "Cel"]}),
+                "The UCUM units to convert to, of the same quantity as the layer's.",
+                json!({"type": "string", "format": "ucum", "x-convertible-from": "layer", "examples": ["mm", "m3/ha", "Cel"]}),
             )
             .required()],
         ),
@@ -1573,7 +1592,7 @@ fn build() -> Vec<Op> {
                 param(
                     "units",
                     "The result's units (UCUM); the first input's when left out.",
-                    json!({"type": "string"}),
+                    json!({"type": "string", "format": "ucum"}),
                 ),
             ],
         ),
@@ -1633,6 +1652,30 @@ fn build() -> Vec<Op> {
                 json!([{"min": null, "max": 0.3, "value": 1}, {"min": 0.3, "value": 2}]),
                 json!([[null, 0.3, 1.0], [0.3, null, 2.0]]),
             )])],
+        ),
+        op(
+            "core/reclassify@2",
+            "As `core/reclassify@1`, the values in `units`: each value replaced by the `value` of the row whose `[min, max)` holds it; nodata where no row does.",
+            &[Pointwise],
+            inputs(1, Some(1), &["layer"]),
+            vec![
+                param(
+                "table",
+                "Rows `[min, max, value]`: values from `min` (included) to `max` (not included) become `value`; `null` for no lowest or highest. Rows must not overlap.",
+                json!({"type": "array", "minItems": 1, "items": {"type": "array", "minItems": 3, "maxItems": 3}}),
+            )
+            .required()
+            .reads(&[(
+                json!([{"min": null, "max": 0.3, "value": 1}, {"min": 0.3, "value": 2}]),
+                json!([[null, 0.3, 1.0], [0.3, null, 2.0]]),
+            )]),
+                param(
+                    "units",
+                    "UCUM units of the values (`kg/ha`, `L/ha`, `{seed}/ha`); no units when not given.",
+                    json!({"type": "string", "format": "ucum", "examples": ["kg/ha", "L/ha", "m3/ha", "{seed}/ha", "1"]}),
+                )
+                .reads(&[(json!(" kg/ha "), json!("kg/ha"))]),
+            ],
         ),
         op(
             "core/focal@1",
@@ -1712,7 +1755,7 @@ fn build() -> Vec<Op> {
                 param(
                     "units",
                     "The units of the rates (UCUM: `kg/ha`, `{seed}/ha`).",
-                    json!({"type": "string", "examples": ["kg/ha", "{seed}/ha", "L/ha", "t/ha"]}),
+                    json!({"type": "string", "format": "ucum", "examples": ["kg/ha", "{seed}/ha", "L/ha", "t/ha"]}),
                 )
                 .required(),
             ],
@@ -2515,7 +2558,7 @@ pub fn describe(catalog: &Catalog, plugins: &Arc<Registry>) -> Value {
             .collect::<Vec<_>>(),
         "ops": ops,
         "variables": variables,
-        "units": {"atoms": atoms, "prefixes": prefixes},
+        "units": {"atoms": atoms, "prefixes": prefixes, "choices": units::choices()},
         "triggers": trigger::describe(),
         "endpoints": crate::endpoint::describe(),
         "debug": crate::debug::describe(),

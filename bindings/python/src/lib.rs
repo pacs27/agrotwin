@@ -862,6 +862,22 @@ fn scenario<'py>(
     Ok((graph, s.renamed).into_pyobject(py)?.into_any())
 }
 
+/// The graph with flow node `node` split into its steps, one level down (the editor's "Split
+/// into steps"): the result keeps the node's id, the other steps their ids inside the flow.
+#[pyfunction]
+#[pyo3(signature = (graph, node, plugins=None))]
+fn split<'py>(
+    py: Python<'py>,
+    graph: &Bound<'py, PyAny>,
+    node: &str,
+    plugins: Option<&Bound<'py, Plugins>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let graph = graph_of(py, graph)?;
+    let g = agrotwin_engine::flow::split(&graph, node, registry_of(plugins))
+        .map_err(|e| engine_error(py, &e))?;
+    from_json(py, &serde_json::to_value(g).unwrap_or(Value::Null))
+}
+
 /// The triggers of a graph (`[{"every": "monday 07:00", "layer": "etc", "format": "geojson",
 /// "uri": "file:///reports/"}, ...]`), checked against it and written canonically.
 #[pyfunction]
@@ -1027,6 +1043,14 @@ fn describe<'py>(
     let doc =
         agrotwin_engine::describe::describe(&catalog::Catalog::builtin(), &registry_of(plugins));
     from_json(py, &doc)
+}
+
+/// The units a layer in `units` converts to, from the units an editor lists (`describe`'s
+/// `units.choices`): `[{code, title, dimension}]`, empty when `units` does not parse.
+#[pyfunction]
+fn unit_choices<'py>(py: Python<'py>, units: &str) -> PyResult<Bound<'py, PyAny>> {
+    let list = agrotwin_engine::units::choices_like(units).unwrap_or_default();
+    from_json(py, &serde_json::to_value(list).unwrap_or(Value::Null))
 }
 
 /// Writes a layer now: `item` is `{layer, format, uri, options}` as a trigger writes it, with
@@ -1480,6 +1504,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(canonical, m)?)?;
     m.add_function(wrap_pyfunction!(loads, m)?)?;
     m.add_function(wrap_pyfunction!(scenario, m)?)?;
+    m.add_function(wrap_pyfunction!(split, m)?)?;
     m.add_function(wrap_pyfunction!(triggers, m)?)?;
     m.add_function(wrap_pyfunction!(tick, m)?)?;
     m.add_function(wrap_pyfunction!(next_time, m)?)?;
@@ -1487,6 +1512,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(normalized, m)?)?;
     m.add_function(wrap_pyfunction!(plan, m)?)?;
     m.add_function(wrap_pyfunction!(describe, m)?)?;
+    m.add_function(wrap_pyfunction!(unit_choices, m)?)?;
     m.add_function(wrap_pyfunction!(connectors, m)?)?;
     m.add_function(wrap_pyfunction!(output, m)?)?;
     m.add_function(wrap_pyfunction!(view, m)?)?;

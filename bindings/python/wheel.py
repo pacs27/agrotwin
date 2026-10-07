@@ -26,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 PACKAGE = HERE / "python" / "agrotwin"
 # Staged into the package only while the wheel builds, and gone after (they are gitignored).
-STAGED = (PACKAGE / "web", PACKAGE / "share")
+STAGED = (PACKAGE / "web", PACKAGE / "share", PACKAGE / "examples")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -65,14 +65,20 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _stage() -> None:
-    web, share = STAGED
+    web, share, examples = STAGED
     shutil.copytree(ROOT / "web" / "dist", web)
+    # The example twins the editor offers to start from (`serve.EXAMPLES`).
+    examples.mkdir()
+    for twin in (ROOT / "examples").glob("*.twin.yaml"):
+        shutil.copy(twin, examples / twin.name)
     shutil.copytree(_output("gdal-config", "--datadir"), share / "gdal")
     shutil.copytree(
         _output("pkg-config", "--variable=datadir", "proj"),
         share / "proj",
         ignore=shutil.ignore_patterns("*.tif"),
     )
+    # The licences of code adapted into the engine (`engine/src/hydro.rs`), which must travel with it.
+    shutil.copy(ROOT / "THIRD_PARTY.md", share / "THIRD_PARTY.md")
 
 
 def _repair(wheel: Path, out: Path) -> None:

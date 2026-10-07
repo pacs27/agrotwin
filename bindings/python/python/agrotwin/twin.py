@@ -912,9 +912,12 @@ class Layer:
         params |= {k: v for k, v in (("raw", raw), ("initial", initial)) if v is not None}
         return self.twin._new("core/water_balance@1", [self], **params)
 
-    def reclassify(self, table) -> Layer:
-        """Classes by a table of rows `[min, max, value]` (min included, max not, None open)."""
-        return self.twin._new("core/reclassify@1", [self], table=table)
+    def reclassify(self, table, units: str | None = None) -> Layer:
+        """Classes by a table of rows `[min, max, value]` (min included, max not, None open);
+        with `units` the values are rates in them (`kg/ha`): a prescription in one step."""
+        if units is None:
+            return self.twin._new("core/reclassify@1", [self], table=table)
+        return self.twin._new("core/reclassify@2", [self], table=table, units=units)
 
     def slope(self) -> Layer:
         return self.twin._new("core/slope@1", [self])

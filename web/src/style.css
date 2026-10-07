@@ -149,6 +149,26 @@ code {
 .op:hover .op-add {
   color: var(--mantine-primary-color-filled);
 }
+/* An op and its star: the star shows on hover, and always on a favourite. */
+.op-row {
+  position: relative;
+}
+.op-row .op {
+  padding-right: 42px;
+}
+.op-row .op-star {
+  position: absolute;
+  top: 50%;
+  right: 24px;
+  transform: translateY(-50%);
+  opacity: 0;
+  transition: opacity 80ms;
+}
+.op-row:hover .op-star,
+.op-row.starred .op-star,
+.op-row .op-star:focus-visible {
+  opacity: 1;
+}
 
 .node .draw-slot {
   fill: none;

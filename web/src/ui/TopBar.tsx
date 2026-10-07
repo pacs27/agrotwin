@@ -24,9 +24,10 @@ import {
   IconLayoutSidebarRight,
   IconMoon,
   IconPlayerPlayFilled,
+  IconPlayerStopFilled,
   IconSun,
 } from "@tabler/icons-react";
-import { openEmpty, runAll, save, showScenario, type State } from "../store";
+import { openEmpty, runAll, save, showScenario, stop, type State } from "../store";
 import { ShareMenu } from "./ShareMenu";
 import { TwinPicker } from "./TwinPicker";
 
@@ -109,6 +110,19 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
             Run
           </Button>
         </Tooltip>
+        {state.busy && (
+          <Tooltip label="Stop now: the server starts again and frees its memory; the twin stays as it is">
+            <Button
+              color="red"
+              variant="light"
+              leftSection={<IconPlayerStopFilled size={14} />}
+              onClick={() => void stop()}
+              radius="xl"
+            >
+              Stop
+            </Button>
+          </Tooltip>
+        )}
         {scenarios.length > 0 && (
           <Select
             size="xs"

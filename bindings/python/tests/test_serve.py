@@ -9,10 +9,12 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import agrotwin
 import pytest
 
+EXAMPLES = Path(__file__).resolve().parents[3] / "examples"
 GRID = {"crs": "EPSG:32630", "resolution": "10m", "bbox": [500000, 4200000, 500030, 4200020]}
 DAYS = ["2026-09-01", "2026-09-02"]
 NDVI = [3, 2, [0.5] * 5 + [None] + [0.6] * 6, DAYS]
@@ -72,6 +74,16 @@ def test_the_server_describes_the_engine_and_adds_nodes(server):
 
     status, plan = call(server, "/api/plan", {"graph": graph()})
     assert status == 200 and plan == agrotwin.plan(graph())
+
+
+def test_units_are_offered_by_what_a_layer_converts_to(server):
+    status, units = call(server, "/api/units", {"like": "L.m2/ha"})
+    assert status == 200 and [u["code"] for u in units] == ["mL", "L", "hL", "m3"]
+    assert call(server, "/api/units", {"like": "kg/"}) == (200, [])
+    _, doc = call(server, "/api/describe")
+    assert {"code": "kg/ha", "title": "kilograms per hectare", "dimension": "L-2 M"} in doc[
+        "units"
+    ]["choices"]
 
 
 def test_a_run_answers_values_and_what_it_computed(server):
@@ -152,6 +164,29 @@ def test_the_twin_file_is_loaded_and_saved_canonically(server, tmp_path):
     assert status == 200 and again == loaded
     status, answer = call(server, "/api/load", {"text": "nodes: 3"})
     assert status == 422 and answer["error"]["fix"]
+
+
+def test_the_editor_s_draft_is_what_the_console_reads_of_its_page(server, tmp_path, monkeypatch):
+    """The editor sends what it shows, saved or not; only the token reads it back, and
+    `agrotwin draft` prints it as a twin, never writing the file."""
+    status, empty = call(server, "/api/draft")
+    assert status == 200 and empty == {"graph": None}
+    body = {"graph": graph(), "file": "field.twin.yaml", "dirty": True, "selected": "kc"}
+    assert call(server, "/api/draft", body, method="PUT")[0] == 200
+    status, draft = call(server, "/api/draft")
+    assert status == 200 and draft["dirty"] and draft["selected"] == "kc" and draft["at"]
+    assert draft["graph"] == body["graph"]
+    status, _ = call(server, "/api/draft", headers={"Authorization": "Bearer nope"})
+    assert status == 401
+    assert not (tmp_path / "field.twin.yaml").exists()
+
+    monkeypatch.setenv("AGROTWIN_URL", server.url)
+    monkeypatch.setenv("AGROTWIN_TOKEN", server.token)
+    out = subprocess.run(
+        [sys.executable, "-m", "agrotwin", "draft"], capture_output=True, text=True, check=True
+    ).stdout
+    assert "field.twin.yaml" in out and "not saved" in out and "# Selected: kc" in out
+    assert "id: kc, op: core/expr@1" in out
 
 
 def test_open_lists_the_twins_of_the_folder_and_save_writes_the_one_opened(server, tmp_path):
@@ -310,6 +345,39 @@ def test_the_command_starts_a_server():
         proc.terminate()
         proc.wait(timeout=10)
     assert proc.returncode is not None
+
+
+def test_stop_starts_the_same_server_again_with_a_new_token():
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "agrotwin", "serve", "--port", "0"],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+
+    def token(url):
+        with urllib.request.urlopen(url + "/api/describe") as r:
+            return r.headers["Set-Cookie"].split("=", 1)[1].split(";")[0]
+
+    try:
+        url = proc.stdout.readline().split(" serving at ")[1].split()[0]
+        first = token(url)
+        req = urllib.request.Request(
+            url + "/api/restart", data=b"{}", headers={"Authorization": f"Bearer {first}"}
+        )
+        with urllib.request.urlopen(req) as r:
+            assert json.loads(r.read()) == {"restarting": True}
+        # The same process, on the same port: what it was computing and its memory are gone.
+        again = proc.stdout.readline().split(" serving at ")[1].split()[0]
+        assert again == url and proc.poll() is None
+        assert token(url) != first
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+
+
+def test_a_server_not_started_by_the_command_does_not_restart(server):
+    status, answer = call(server, "/api/restart", {})
+    assert status == 400 and "Ctrl-C" in answer["error"]["fix"][0]
 
 
 def test_a_geotiff_is_imported_for_an_input_and_read_when_it_runs(server, tmp_path):
@@ -553,3 +621,106 @@ def test_the_console_is_a_shell_in_the_workspace_for_whoever_has_the_token(tmp_p
 def test_the_console_is_only_offered_on_a_loopback_address(tmp_path):
     with pytest.raises(ValueError, match="127.0.0.1"):
         agrotwin.Server(host="0.0.0.0", port=0, console=tmp_path)
+
+
+def test_favourites_are_kept_in_the_users_folder(tmp_path):
+    kept = tmp_path / "home" / "favourites.yaml"
+    s = agrotwin.Server(port=0, outputs=tmp_path / "out", favourites=kept).start()
+    try:
+        assert call(s, "/api/favourites") == (200, {"ops": [], "kept": True})
+        # Names without their version, once each, in the order given.
+        body = {"ops": ["terrain/wetness@1", "core/slope@1", "terrain/wetness"]}
+        status, answer = call(s, "/api/favourites", body, method="PUT")
+        assert status == 200 and answer["ops"] == ["terrain/wetness", "core/slope"]
+        assert call(s, "/api/favourites")[1]["ops"] == ["terrain/wetness", "core/slope"]
+        assert "terrain/wetness" in kept.read_text()
+        status, answer = call(s, "/api/favourites", {"ops": "terrain/wetness"}, method="PUT")
+        assert status == 400 and answer["error"]["fix"]
+    finally:
+        s.shutdown()
+        s.server_close()
+
+
+def test_a_server_without_a_folder_keeps_no_favourites(server):
+    assert call(server, "/api/favourites") == (200, {"ops": [], "kept": False})
+    status, answer = call(server, "/api/favourites", {"ops": []}, method="PUT")
+    assert status == 400 and "agrotwin app" in answer["error"]["fix"][0]
+
+
+def test_an_example_opens_as_a_new_twin_of_the_folder(tmp_path):
+    examples = tmp_path / "examples"
+    examples.mkdir()
+    shutil.copy(EXAMPLES / "water_on_the_ground.twin.yaml", examples)
+    folder = tmp_path / "farm"
+    folder.mkdir()
+    (folder / "water_on_the_ground.twin.yaml").write_text("ir: agrotwin/1\nnodes: []\n")
+    s = agrotwin.Server(
+        port=0, twin=folder / "field.twin.yaml", outputs=tmp_path / "out", examples=examples
+    ).start()
+    try:
+        status, twins = call(s, "/api/twins")
+        assert status == 200 and twins["files"] == [
+            "field.twin.yaml",
+            "water_on_the_ground.twin.yaml",
+        ]
+        (example,) = twins["examples"]
+        assert example["name"] == "water_on_the_ground.twin.yaml"
+        assert example["about"] == "Where does water gather, stand and run on the field?"
+        # The folder already has one of that name: the example opens as `... 2`, unsaved.
+        status, opened = call(s, "/api/twins/example", {"name": example["name"]}, method="POST")
+        assert status == 200 and opened["current"] == "water_on_the_ground 2.twin.yaml"
+        assert {n["op"] for n in opened["graph"]["nodes"]} >= {"terrain/wetness@1", "core/mask@1"}
+        assert not (folder / "water_on_the_ground 2.twin.yaml").exists()
+        call(s, "/api/twin", {"graph": opened["graph"]}, method="PUT")
+        assert (folder / "water_on_the_ground 2.twin.yaml").is_file()
+        assert (examples / "water_on_the_ground.twin.yaml").read_text().startswith("# Where")
+        status, answer = call(
+            s, "/api/twins/example", {"name": "../secret.twin.yaml"}, method="POST"
+        )
+        assert status == 404 and answer["error"]["fix"]
+    finally:
+        s.shutdown()
+        s.server_close()
+
+
+def test_a_flow_node_splits_into_its_steps(server):
+    shape = {
+        "type": "Polygon",
+        "coordinates": [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.655]]],
+    }
+    g = {
+        "ir": "agrotwin/1",
+        "nodes": [
+            {"id": "plot", "op": "core/shape@1", "params": {"geometry": shape}},
+            {
+                "id": "trees",
+                "op": "agrotwin/count_trees@1",
+                "inputs": ["plot"],
+                "params": {"darkest": 120},
+            },
+        ],
+    }
+    status, split = call(server, "/api/split", {"graph": g, "node": "trees"})
+    assert status == 200
+    nodes = {n["id"]: n for n in split["nodes"]}
+    assert list(nodes) == [
+        "plot",
+        "red",
+        "green",
+        "blue",
+        "darkest",
+        "crown",
+        "cover",
+        "tree_tops",
+        "trees",
+    ]
+    # The flow's params are in the steps they set, and the result keeps the node's id.
+    assert nodes["darkest"]["params"]["value"] == 120
+    assert nodes["trees"]["op"] == "core/aggregate@1" and nodes["trees"]["inputs"] == [
+        "tree_tops",
+        "plot",
+    ]
+    assert agrotwin.add(split)
+
+    status, answer = call(server, "/api/split", {"graph": split, "node": "crown"})
+    assert status == 422 and answer["error"]["code"] == "InvalidParam"

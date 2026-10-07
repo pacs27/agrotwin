@@ -50,12 +50,23 @@ export interface OpDoc {
   qgis?: string;
   /** The op that does this one's job now; the palette leaves this one out (twins using it still run). */
   replaced_by?: string;
+  /** A specialist step: the palette lists it only when searched for, or when starred. */
+  search_only?: boolean;
+  /** Other words it is looked for by (`runoff`, `USLE`): searched and shown as chips. */
+  tags?: string[];
   /** A flow's steps inside, in the order they run: each is drawn as `<node>__<id>`, the result
    * (`result: true`) as the node itself. */
   steps?: { id: string; op: string; title: string; result?: boolean }[];
   /** A user's function (origin `function`): the file it was read from on this computer, the
    * SHA-256 of its text and the text itself, shown read only. */
   function?: { file: string; sha256: string; code: string };
+}
+
+export interface UnitChoice {
+  code: string;
+  title: string;
+  /** As the engine writes it: `L3` for a volume, `L-2 M` for kg/ha, `1` for none. */
+  dimension: string;
 }
 
 export interface Variable {
@@ -89,6 +100,8 @@ export interface Describe {
   groups?: Group[];
   ops: OpDoc[];
   variables: Variable[];
+  /** `choices`: the units an editor lists for a `format: ucum` param. */
+  units?: { choices?: UnitChoice[] };
   triggers: TriggerDoc;
   endpoints?: EndpointDoc;
 }
@@ -140,6 +153,8 @@ export interface TwinFiles {
   folder: string;
   files: string[];
   current: string;
+  /** Example twins that come with agrotwin, to start from: what each is about in one sentence. */
+  examples?: { name: string; about: string }[];
 }
 
 /** A tick of the saved twin: what fired (`trigger` is its index), and when each fires next. */
@@ -200,13 +215,19 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 export const api = {
   describe: () => call<Describe>("GET", "/api/describe"),
   add: (graph: Graph) => call<Added>("POST", "/api/add", { graph }),
-  output: (graph: Graph, layer: string, format: string, series: boolean, scenario?: string) =>
-    call<{ files: string[]; report: Report }>("POST", "/api/output", { graph, layer, format, series, scenario }),
+  /** The units a layer in `like` converts to, of describe's `units.choices`. */
+  units: (like: string) => call<UnitChoice[]>("POST", "/api/units", { like }),
+  output: (graph: Graph, layer: string, format: string, series: boolean, scenario?: string, options?: Record<string, unknown>) =>
+    call<{ files: string[]; report: Report }>("POST", "/api/output", { graph, layer, format, series, scenario, options }),
   view: (graph: Graph, layer: string, scenario?: string) =>
     call<ViewAnswer & { report: Report }>("POST", "/api/view", { graph, layer, scenario }),
+  /** Stops whatever the server computes at once (it starts itself again, freeing the memory). */
+  restart: () => call<{ restarting: boolean }>("POST", "/api/restart"),
   tick: (now?: string) => call<Ticked>("POST", "/api/tick", now ? { now } : {}),
   load: (text: string) => call<Graph>("POST", "/api/load", { text }),
   dump: (graph: Graph) => call<{ text: string }>("POST", "/api/dump", { graph }),
+  /** The graph with flow node `node` split into its steps (the engine's `flow::split`). */
+  split: (graph: Graph, node: string) => call<Graph>("POST", "/api/split", { graph, node }),
   twin: () => call<Graph>("GET", "/api/twin"),
   saveTwin: (graph: Graph) => call<{ text: string; stamp: number }>("PUT", "/api/twin", { graph }),
   /** The `.twin.yaml` files in the twin file's folder, and the one open. */
@@ -217,6 +238,11 @@ export const api = {
   renameTwin: (to: string, from?: string) => call<TwinFiles & { name: string }>("POST", "/api/twins/rename", { to, from }),
   /** Opens a new, empty twin `name` of that folder; the first Save writes it. */
   newTwin: (name: string) => call<TwinFiles>("POST", "/api/twins/new", { name }),
+  /** Opens an example as a new, unsaved twin of the folder: the first Save writes the user's copy. */
+  openExample: (name: string) => call<TwinFiles & { graph: Graph }>("POST", "/api/twins/example", { name }),
+  /** What the editor shows now, saved or not, for the console's assistant (`agrotwin draft`). */
+  putDraft: (draft: { graph: Graph; file?: string; dirty: boolean; selected?: string }) =>
+    call<object>("PUT", "/api/draft", draft),
   /** When the twin file last changed (`null` while there is none). */
   twinStamp: () => call<{ stamp: number | null }>("GET", "/api/twin/stamp"),
   /** Starts the console's shell (or sizes it); 404 when the server has no console. */
@@ -233,4 +259,8 @@ export const api = {
   models: () => call<{ models: { op: string; ref: string }[]; errors: { op: string; ref: string; detail: string }[] }>("GET", "/api/models"),
   /** Adds a model by its HuggingFace link: fetched, pinned to its commit and kept for every twin. */
   addModel: (ref: string) => call<{ op: string; ref: string }>("POST", "/api/models", { ref }),
+  /** The ops starred in the palette, by name without version; `kept` is false when the server keeps none. */
+  favourites: () => call<{ ops: string[]; kept: boolean }>("GET", "/api/favourites"),
+  /** Stars exactly these ops (`~/agrotwin/favourites.yaml`). */
+  putFavourites: (ops: string[]) => call<{ ops: string[]; kept: boolean }>("PUT", "/api/favourites", { ops }),
 };

@@ -64,3 +64,4 @@ cache/
 # --- Staged into the Python package only while `just wheel` builds ---
 bindings/python/python/agrotwin/web/
 bindings/python/python/agrotwin/share/
+bindings/python/python/agrotwin/examples/

@@ -41,6 +41,8 @@ describe("widgetOf", () => {
   it("offers examples to pick, catalog variables, numbers and tables", () => {
     expect(widgetOf({ name: "freq", schema: { type: "string", examples: ["P1D"] } })).toEqual({ kind: "choice", options: [{ value: "P1D", label: "Every day" }] });
     expect(widgetOf({ name: "variable", schema: { type: "string" } })).toEqual({ kind: "variable" });
+    expect(widgetOf({ name: "units", schema: { type: "string", format: "ucum", examples: ["kg/ha"] } })).toEqual({ kind: "units", from: undefined });
+    expect(widgetOf({ name: "to", schema: { type: "string", format: "ucum", "x-convertible-from": "layer" } })).toEqual({ kind: "units", from: "layer" });
     expect(widgetOf({ name: "rates", schema: { type: "array", items: { type: "number" } } })).toEqual({ kind: "numbers" });
     expect(widgetOf({ name: "table", schema: { type: "array", items: { type: "array" } } })).toEqual({ kind: "table" });
     expect(widgetOf({ name: "expr", schema: { type: "string" } })).toEqual({ kind: "text" });

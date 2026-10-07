@@ -64,6 +64,8 @@ interface Shown {
   blocks: Block[];
   scale: Scale;
   time: number;
+  /** Drawn as a dot at each pixel that is not 0 (what a count counted), not as an image. */
+  marks: boolean;
 }
 
 export class ResultMap {
@@ -125,6 +127,7 @@ export class ResultMap {
       this.map.addSource("cell", { type: "geojson", data: EMPTY });
       this.map.addSource("draft", { type: "geojson", data: EMPTY });
       this.map.addSource("handles", { type: "geojson", data: EMPTY });
+      this.map.addSource("marks", { type: "geojson", data: EMPTY });
       this.map.addLayer({
         id: "fields-fill",
         type: "fill",
@@ -139,6 +142,18 @@ export class ResultMap {
           "line-color": SHAPE_COLOR,
           "line-width": ["case", ["get", "selected"], 3.5, 2],
           "line-dasharray": [2, 1],
+        },
+      });
+      // What a count counted: a dot at each of its pixels, over the fields.
+      this.map.addLayer({
+        id: "marks",
+        type: "circle",
+        source: "marks",
+        paint: {
+          "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 2, 17, 4, 20, 7],
+          "circle-color": "#ffd166",
+          "circle-stroke-color": "#1b1b1b",
+          "circle-stroke-width": 1,
         },
       });
       // The pixel under the pointer: a dark edge inside a light one reads on any colour.
@@ -249,6 +264,7 @@ export class ResultMap {
   /** How much the values hide of the map under them, from 0 to 1. */
   setOpacity(opacity: number): void {
     this.opacity = opacity;
+    if (this.shown?.marks) return;
     for (const id of this.sources) this.map.setPaintProperty(id, "raster-opacity", this.opacity);
   }
 
@@ -361,8 +377,16 @@ export class ResultMap {
   /**
    * A layer's pixels, every time on one colour scale. The time on show stays when the layer before
    * had as many (comparing the steps of a twin), else its latest; the view moves only to a new place.
+   * With `marks`, a dot at each pixel that is not 0 instead of the image (the trees a count found).
    */
-  async show(layer: string, raster: Raster, spec: Spec | undefined, stops?: string[], span?: [number, number]): Promise<void> {
+  async show(
+    layer: string,
+    raster: Raster,
+    spec: Spec | undefined,
+    stops?: string[],
+    span?: [number, number],
+    marks = false,
+  ): Promise<void> {
     await this.ready();
     const before = this.shown;
     this.clear();
@@ -373,6 +397,7 @@ export class ResultMap {
       blocks: blocks(raster),
       scale: scaleOf(raster.steps, stops, span),
       time: before && before.raster.steps.length === raster.steps.length ? before.time : raster.steps.length - 1,
+      marks,
     };
     this.shown = shown;
     shown.blocks.forEach((b, i) => {
@@ -385,7 +410,7 @@ export class ResultMap {
           id,
           type: "raster",
           source: id,
-          paint: { "raster-resampling": "nearest", "raster-fade-duration": 0, "raster-opacity": this.opacity },
+          paint: { "raster-resampling": "nearest", "raster-fade-duration": 0, "raster-opacity": marks ? 0 : this.opacity },
         },
         "fields-fill",
       );
@@ -412,6 +437,7 @@ export class ResultMap {
       const image = new ImageData(paint(shown.raster, k, b, shown.scale), b.width, b.height);
       (this.map.getSource(`values-${i}`) as ImageSource | undefined)?.updateImage({ image });
     });
+    this.source("marks").setData((shown.marks ? marksOf(shown, k) : EMPTY) as never);
     this.probe.hidden = true;
     this.onShow({ layer: shown.layer, units: shown.units, scale: shown.scale, times: shown.raster.times, time: k });
   }
@@ -448,6 +474,7 @@ export class ResultMap {
       if (this.map.getSource(id)) this.map.removeSource(id);
     }
     this.sources = [];
+    if (this.map.getSource("marks")) this.source("marks").setData(EMPTY as never);
     this.hover(undefined);
     this.onShow(undefined);
   }
@@ -499,6 +526,24 @@ export class ResultMap {
 }
 
 /** The polygon of the corners clicked so far, once there are three. */
+/** A point at the middle of each pixel of time `k` that is neither 0 nor nodata, with its value. */
+function marksOf(shown: Shown, k: number): Fc {
+  const { raster, blocks: bs } = shown;
+  const values = raster.steps[k];
+  const features: unknown[] = [];
+  for (let row = 0; row < raster.height; row++) {
+    for (let col = 0; col < raster.width; col++) {
+      const v = values[row * raster.width + col];
+      if (!Number.isFinite(v) || v === 0) continue;
+      const ring = cellCorners(bs, col, row);
+      if (!ring) continue;
+      const at = [ring.reduce((s, p) => s + p[0], 0) / ring.length, ring.reduce((s, p) => s + p[1], 0) / ring.length];
+      features.push({ type: "Feature", properties: { value: v }, geometry: { type: "Point", coordinates: at } });
+    }
+  }
+  return { type: "FeatureCollection", features };
+}
+
 function polygonOf(points: number[][]): Polygon | undefined {
   // A double click also clicked twice: the same place is one vertex.
   const pts = points.filter((p, i) => i === 0 || p[0] !== points[i - 1][0] || p[1] !== points[i - 1][1]);

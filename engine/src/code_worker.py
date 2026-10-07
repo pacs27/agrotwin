@@ -130,7 +130,9 @@ class Shape:
 
 
 def _import(name, globals=None, locals=None, fromlist=(), level=0):
-    if level or name not in MODULES:
+    # The code's own imports were checked above; numpy and scipy also import their own parts
+    # while they run (`ndarray.std` imports `numpy._core._methods`) through this hook.
+    if level or not (name in MODULES or name.split(".")[0] in ("numpy", "scipy")):
         raise ImportError(f"`{name}` cannot be imported here")
     return __import__(name, globals, locals, fromlist, level)
 

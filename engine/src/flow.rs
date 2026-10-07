@@ -390,6 +390,82 @@ pub fn expand(graph: &Graph, plugins: &Registry) -> Graph {
     }
 }
 
+/// `graph` with flow node `id` split into its steps, one level down (a flow inside stays one node,
+/// to split in turn): what the editor's "Split into steps" does. The result keeps the node's id,
+/// so what reads it reads the last step; every other step takes its id inside the flow (`cover`),
+/// or `<node>_<step>` when the graph already has that id, and a formula names its inputs by
+/// those ids. The flow's params are written into the steps they set.
+pub fn split(graph: &Graph, id: &str, plugins: Arc<Registry>) -> Result<Graph, Error> {
+    let graph = graph::normalize_graph(graph)?;
+    Session::builtin()
+        .with_plugins(plugins.clone())
+        .add_graph(&graph)?;
+    let fail = |detail: String, fix: &str| Error {
+        code: Code::InvalidParam,
+        r#where: "/node".to_string(),
+        detail,
+        fix: vec![fix.to_string()],
+    };
+    let Some(at) = graph.nodes.iter().position(|n| n.id == id) else {
+        return Err(fail(
+            format!("`{id}` is not a node of the graph"),
+            "name one of its nodes",
+        ));
+    };
+    let node = &graph.nodes[at];
+    let Some(flow) = plugins
+        .flow(&node.op)
+        .map(|f| f.as_ref())
+        .or_else(|| builtin().iter().find(|f| f.op == node.op))
+    else {
+        return Err(fail(
+            format!("`{id}` ({}) is one step, not a flow", node.op),
+            "split a node whose op is a flow (the Flows group of the palette)",
+        ));
+    };
+    let steps = flow.expand(node);
+    let mut taken: std::collections::HashSet<String> =
+        graph.nodes.iter().map(|n| n.id.clone()).collect();
+    let mut names: HashMap<String, String> = HashMap::new();
+    for (inner, n) in &steps {
+        if n.id == node.id {
+            continue;
+        }
+        let mut new = inner.clone();
+        if taken.contains(&new) {
+            new = format!("{id}_{inner}");
+            let mut k = 2;
+            while taken.contains(&new) {
+                new = format!("{id}_{inner}_{k}");
+                k += 1;
+            }
+        }
+        taken.insert(new.clone());
+        names.insert(n.id.clone(), new);
+    }
+    let rename = |x: &String| names.get(x).cloned().unwrap_or_else(|| x.clone());
+    let split: Vec<Node> = steps
+        .into_iter()
+        .map(|(_, mut n)| {
+            n.id = rename(&n.id);
+            n.inputs = n.inputs.iter().map(rename).collect();
+            if n.op == "core/expr@1" {
+                if let Some(Value::String(text)) = n.params.get("expr") {
+                    let text = Expr::rename(text, &names).expect("the flow's formula parses");
+                    n.params.insert("expr".into(), Value::String(text));
+                }
+            }
+            n
+        })
+        .collect();
+    let mut nodes = graph.nodes.clone();
+    nodes.splice(at..=at, split);
+    Ok(Graph {
+        nodes,
+        ..graph.clone()
+    })
+}
+
 /// The op of a flow as `describe` lists it: in the `flows` sector, its ports named after its
 /// input nodes.
 pub fn describe(flow: &Flow) -> describe::Op {
@@ -537,6 +613,34 @@ nodes:
             text.contains("window: { set: [a.radius, b.radius] }"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn split_puts_the_steps_of_a_flow_node_in_the_graph() {
+        let plugins = plugins();
+        // `k` is taken: that step becomes `s_k`.
+        let nodes = json!([input(), {"id": "k", "op": "core/const@1", "params": {"value": 1}},
+            {"id": "s", "op": "acme/scaled@1", "inputs": ["a"], "params": {"factor": 3}},
+            {"id": "after", "op": "core/expr@1", "inputs": ["s", "k"], "params": {"expr": "s + k"}}]);
+        let out = split(&graph(nodes.clone()), "s", plugins.clone()).unwrap();
+        let ids: Vec<&str> = out.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, ["a", "k", "s_k", "smooth", "s", "after"]);
+        assert_eq!(out.nodes[2].params["value"], json!(3));
+        assert_eq!(out.nodes[3].inputs, ["a"]);
+        assert_eq!(out.nodes[4].params["expr"], json!("smooth * s_k"));
+        // The same values as the flow node.
+        let a = Raster::new(3, 1, vec![1.0, 2.0, 6.0]).unwrap();
+        let options = || Options {
+            plugins: plugins.clone(),
+            ..Options::default()
+        };
+        let inputs = HashMap::from([("a".to_string(), a)]);
+        let before = execute(&graph(nodes), &inputs, &["after"], options()).unwrap();
+        let after = execute(&out, &inputs, &["after"], options()).unwrap();
+        assert_eq!(before["after"].data, after["after"].data);
+        // Only a flow splits.
+        let e = split(&out, "smooth", plugins).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{e:?}");
     }
 
     #[test]
@@ -774,9 +878,6 @@ nodes:
                     "agrotwin/irrigation_need@1"
                 ]
             );
-            let flow = &builtin()[0];
-            assert_eq!(flow.kind, Kind::Reduce);
-            assert!(flow.inputs[0].shape);
             let flow = &builtin()[0];
             assert_eq!(flow.kind, Kind::Reduce);
             assert!(flow.inputs[0].shape);

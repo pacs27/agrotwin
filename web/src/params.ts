@@ -50,6 +50,7 @@ export type Widget =
   | { kind: "number"; min?: number; max?: number; integer: boolean }
   | { kind: "length"; unit: "m" | "m2"; negative: boolean; options: Option[] }
   | { kind: "time"; options: Option[] }
+  | { kind: "units"; from?: string }
   | { kind: "variable" }
   | { kind: "numbers" }
   | { kind: "table" }
@@ -65,6 +66,10 @@ export function widgetOf(p: Param): Widget {
   const examples = (s.examples ?? []).filter((e): e is string => typeof e === "string");
   if (s.enum?.length) return { kind: "choice", options: s.enum.map((v) => ({ value: String(v), label: choiceWords(p.name, String(v)) })) };
   if (p.name === "variable" && s.type === "string") return { kind: "variable" };
+  if (s.format === "ucum") {
+    const from = s["x-convertible-from"];
+    return { kind: "units", from: typeof from === "string" ? from : undefined };
+  }
   if (Array.isArray(s.anyOf) && examples.includes("now")) {
     return { kind: "time", options: examples.filter((e) => e.startsWith("now")).map((e) => ({ value: e, label: timeWords(e) })) };
   }

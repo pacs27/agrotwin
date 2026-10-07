@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: ndvi, op: core/input@1, params: { units: "1", variable: ndvi } }
+  # `kilos` is not a UCUM unit
+  - { id: rate, op: core/reclassify@2, inputs: [ndvi], params: { units: kilos/ha, table: [[null, 0.5, 100], [0.5, null, 60]] } }

@@ -145,6 +145,14 @@ This folder holds a **twin**: `field.twin.yaml`, a graph of nodes the agrotwin w
 editor reloads it by itself; if it has unsaved changes it asks first. Talk to the user in their
 language; write the twin (ids, comments) in English.
 
+## What the user sees
+
+The file is the twin as last saved; the editor may show more (a polygon just drawn, a param just
+typed). `agrotwin draft` prints the twin as the editor shows it now, with which file is open,
+whether it has unsaved changes and which node is selected. Read it first when the user speaks of
+what is on screen ("this field", "the polygon I drew", "the selected node", "why does it not
+load"). To keep what they drew, write it into the file: the editor then takes it.
+
 ## What to do when asked for nodes
 
 1. Find the op: `agrotwin ops` lists every one by sector (sources, vector, raster, flows,
@@ -201,7 +209,7 @@ CLAUDE_MD = "@AGENTS.md\n"
 SETTINGS = """\
 {
   "permissions": {
-    "allow": ["Bash(agrotwin ops:*)", "Bash(agrotwin check:*)", "Edit(field.twin.yaml)"]
+    "allow": ["Bash(agrotwin ops:*)", "Bash(agrotwin check:*)", "Bash(agrotwin draft:*)", "Edit(field.twin.yaml)"]
   }
 }
 """

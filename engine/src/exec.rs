@@ -299,7 +299,7 @@ struct Run<'a> {
     /// The shape each `core/mask@1` node keeps (and each per-zone aggregate over one shape sums
     /// over), in the CRS of its grid, and that grid.
     masks: HashMap<usize, (crate::field::Boundary, grid::Bbox, f64)>,
-    /// The table of each `core/reclassify@1` node, by node index.
+    /// The table of each `core/reclassify@1` or `@2` node, by node index.
     tables: HashMap<usize, crate::rasterops::Table>,
     /// What each terrain op computes and on what ground, by node index.
     reliefs: HashMap<usize, Ground>,
@@ -404,7 +404,7 @@ pub fn execute(
             strips.insert(i, (*b, res, lay));
             continue;
         }
-        if node.op == "core/reclassify@1" {
+        if node.op == "core/reclassify@1" || node.op == "core/reclassify@2" {
             let table = crate::rasterops::Table::read(&node.params["table"])
                 .map_err(|e| error(Code::Invalid, e.detail, e.fix.join("; ")))?;
             tables.insert(i, table);
@@ -2067,7 +2067,7 @@ impl Run<'_> {
                 let a = self.eval(self.index[node.inputs[0].as_str()], wide, cache)?;
                 focal_mean(&a, wide, region, r)
             }
-            "core/reclassify@1" => {
+            "core/reclassify@1" | "core/reclassify@2" => {
                 let a = self.eval(self.index[node.inputs[0].as_str()], region, cache)?;
                 let table = &self.tables[&i];
                 a.iter().map(|&x| table.apply(x)).collect()

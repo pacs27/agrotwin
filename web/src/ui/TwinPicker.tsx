@@ -1,6 +1,7 @@
 // The twin open, by name, in the top bar: a dropdown of the twins in the server's folder with a
 // search box, where a click opens one, the pencil (or a double click on the name) renames it, and
-// a name nothing matches becomes a new twin.
+// a name nothing matches becomes a new twin. Below them, apart, the examples that come with
+// agrotwin: one opens as a new twin of the folder, which Save keeps as the user's own copy.
 
 import {
   ActionIcon,
@@ -9,7 +10,6 @@ import {
   FileButton,
   Group,
   Popover,
-  ScrollArea,
   Text,
   TextInput,
   Tooltip,
@@ -18,6 +18,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import {
   IconCheck,
+  IconBook2,
   IconClipboard,
   IconChevronDown,
   IconFileUpload,
@@ -27,7 +28,7 @@ import {
   IconSearch,
 } from "@tabler/icons-react";
 import { twinFromText } from "../share";
-import { listTwins, newTwin, openFile, openText, openTwin, renameTwin, status, type State } from "../store";
+import { listTwins, newTwin, openExample, openFile, openText, openTwin, renameTwin, status, type State } from "../store";
 
 const EXT = ".twin.yaml";
 const bare = (f: string) => (f.endsWith(EXT) ? f.slice(0, -EXT.length) : f);
@@ -63,10 +64,15 @@ export function TwinPicker({ state, careful }: Props) {
   const words = query.trim().toLowerCase();
   const files = (twins?.files ?? []).filter((f) => bare(f).toLowerCase().includes(words));
   const exact = (twins?.files ?? []).some((f) => bare(f).toLowerCase() === bare(words));
+  const examples = (twins?.examples ?? []).filter((e) => `${bare(e.name).replace(/_/g, " ")} ${e.about}`.toLowerCase().includes(words));
 
   const open = (f: string) => {
     setOpened(false);
     if (f !== current) careful(`Open ${bare(f)}?`, () => void openTwin(f));
+  };
+  const example = (name: string) => {
+    setOpened(false);
+    careful(`Open the example ${bare(name)}?`, () => void openExample(name));
   };
   const create = () => {
     const name = query.trim();
@@ -141,7 +147,7 @@ export function TwinPicker({ state, careful }: Props) {
 
   return (
     <Group gap={0} wrap="nowrap">
-      <Popover opened={opened} onChange={setOpened} position="bottom-start" width={320} shadow="md" trapFocus>
+      <Popover opened={opened} onChange={setOpened} position="bottom-start" width={360} shadow="md" trapFocus>
         <Popover.Target>
           <Button
             variant="subtle"
@@ -168,13 +174,19 @@ export function TwinPicker({ state, careful }: Props) {
             onKeyDown={(e) => {
               if (e.key !== "Enter") return;
               if (files.length) open(files[0]);
+              else if (examples.length) example(examples[0].name);
               else if (words) create();
             }}
           />
-          <Text size="xs" c="dimmed" px={6} pt={8} pb={4} style={{ overflowWrap: "anywhere" }}>
-            {twins.folder}
-          </Text>
-          <ScrollArea.Autosize mah={320} type="auto">
+          <Box mah={420} style={{ overflowY: "auto", overflowX: "hidden" }}>
+          <Box px={6} pt={8} pb={4}>
+            <Text size="xs" fw={700} tt="uppercase" c="dimmed" style={{ letterSpacing: "0.06em" }}>
+              Your twins
+            </Text>
+            <Text size="xs" c="dimmed" truncate title={twins.folder}>
+              {twins.folder}
+            </Text>
+          </Box>
             {files.map((f) =>
               renaming?.file === f ? (
                 <Box key={f} px={4} py={2}>
@@ -207,10 +219,35 @@ export function TwinPicker({ state, careful }: Props) {
             )}
             {!files.length && !words && (
               <Text size="sm" c="dimmed" px={6} py={4}>
-                No twins here yet: type a name to start one.
+                No twins here yet: type a name to start one, or open an example.
               </Text>
             )}
-          </ScrollArea.Autosize>
+            {examples.length > 0 && (
+              <Box mt={6} pt={4} style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}>
+                <Text size="xs" fw={700} tt="uppercase" c="dimmed" px={6} pt={4} pb={2} style={{ letterSpacing: "0.06em" }}>
+                  Examples
+                </Text>
+                <Text size="xs" c="dimmed" px={6} pb={4}>
+                  Come with agrotwin; one opens as a new twin, and Save keeps your copy.
+                </Text>
+                {examples.map((e) => (
+                  <UnstyledButton key={e.name} onClick={() => example(e.name)} className="twin-row-open" title={e.about}>
+                    <Group gap={8} wrap="nowrap" align="flex-start">
+                      <IconBook2 size={14} style={{ flex: "none", marginTop: 3 }} color="var(--mantine-color-dimmed)" />
+                      <Box style={{ minWidth: 0, flex: 1 }}>
+                        <Text size="sm" truncate>
+                          {bare(e.name).replace(/_/g, " ")}
+                        </Text>
+                        <Text size="xs" c="dimmed" lineClamp={2}>
+                          {e.about}
+                        </Text>
+                      </Box>
+                    </Group>
+                  </UnstyledButton>
+                ))}
+              </Box>
+            )}
+          </Box>
           {words && !exact && (
             <UnstyledButton onClick={create} className="twin-row-open" mt={2}>
               <Group gap={8} wrap="nowrap">

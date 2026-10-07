@@ -3,6 +3,7 @@
 // specs and errors are always the engine's. React reads it through `useStore`.
 
 import { useSyncExternalStore } from "react";
+import { cuts, sortedValues, tableOf, wholeValues } from "./classes";
 import {
   api,
   ApiError,
@@ -69,6 +70,8 @@ export interface Result {
   /** A step of one value per zone (a count, a mean over a field): the values in words. */
   value?: string;
   why?: string;
+  /** `raster` is drawn as a dot at each pixel that is not 0: a count's raster is what it counted. */
+  marks?: boolean;
 }
 
 export const state = {
@@ -111,6 +114,8 @@ export const state = {
   computing: new Set<string>(),
   /** The palette each node's map is drawn with, when the user picked one (`colors.ts`). */
   palettes: rememberedPalettes(),
+  /** The ops starred in the palette, names without version (`~/agrotwin/favourites.yaml`). */
+  favourites: [] as string[],
 };
 export type State = typeof state;
 
@@ -188,9 +193,54 @@ export function setPalette(id: string, palette: string): void {
   emit();
 }
 
-/** Puts node `id`'s pixels on the map, in its palette. */
+/** Puts node `id`'s pixels on the map, in its palette; tree tops and what a count counted as dots. */
 function showOnMap(id: string, raster: Raster): Promise<void> | undefined {
-  return map?.show(id, raster, state.specs[id], stopsOf(paletteOf(id)), spanOf(paletteOf(id)));
+  const marks = state.results[id]?.marks || opOf(id) === "core/peaks@1";
+  return map?.show(id, raster, state.specs[id], stopsOf(paletteOf(id)), spanOf(paletteOf(id)), marks);
+}
+
+/** The op of node `id`, or of a step inside a flow node (`<node>__<step>`). */
+function opOf(id: string): string | undefined {
+  const n = state.graph.nodes.find((n) => n.id === id);
+  if (n) return n.op;
+  const [flow, step] = id.split("__");
+  const f = state.graph.nodes.find((n) => n.id === flow);
+  return step ? state.ops.get(f?.op ?? "")?.steps?.find((s) => s.id === step)?.op : undefined;
+}
+
+/**
+ * The layer a count adds up, to draw what it counted: the values of a sum per zone, or inside a
+ * flow whose result is one, its last step on a grid before the result (`tree_tops`).
+ */
+function countedOf(id: string): string | undefined {
+  const n = state.graph.nodes.find((n) => n.id === id);
+  if (!n) return undefined;
+  const grid = (x: string | undefined) => x && state.specs[x] && !["shape", "reduce"].includes(state.specs[x].kind ?? "");
+  const sums = (op: string | undefined, params?: Record<string, unknown>) =>
+    op === "core/aggregate@1" && (!params || ["sum", "count"].includes(String(params.stat ?? "")));
+  if (sums(n.op, n.params)) return grid(n.inputs?.[0]) ? n.inputs![0] : undefined;
+  const steps = state.ops.get(n.op)?.steps;
+  if (!steps || !sums(steps.find((s) => s.result)?.op)) return undefined;
+  return steps
+    .filter((s) => !s.result)
+    .map((s) => `${id}__${s.id}`)
+    .reverse()
+    .find(grid);
+}
+
+/** Whether a layer reads as things counted: whole numbers, and few pixels that are not 0. */
+function countable(raster: Raster): boolean {
+  let some = 0;
+  let all = 0;
+  for (const step of raster.steps) {
+    for (const v of step) {
+      if (!Number.isFinite(v)) continue;
+      all++;
+      if (v < 0 || v !== Math.round(v)) return false;
+      if (v !== 0) some++;
+    }
+  }
+  return some > 0 && some <= 0.2 * all;
 }
 
 // --- the canvas and the map ----------------------------------------------------------------
@@ -303,7 +353,11 @@ async function compute(id: string): Promise<Result> {
   try {
     if (state.specs[id]?.kind === "reduce") {
       const value = await zoneValues(id);
-      const r: Result = { sig, value };
+      // A count brings what it counted, to draw on the map (the trees, as dots).
+      const counted = countedOf(id);
+      const answer = counted ? await api.view(toIr(state.graph), counted, state.scenario).catch(() => undefined) : undefined;
+      const raster = answer && decode(answer);
+      const r: Result = { sig, value, ...(raster && countable(raster) ? { raster, marks: true } : {}) };
       state.results = { ...state.results, [id]: r };
       return r;
     }
@@ -348,6 +402,17 @@ async function computeSteps(ids: string[]): Promise<void> {
   }
 }
 
+// The twin as last opened or saved: it has changes (`dirty`) only while it differs from this, so
+// an edit undone, or a field left with the value it had, asks nothing when leaving.
+let savedIr = "";
+// An example opened as a twin of the folder and not saved yet: Tick saves it first.
+let unsavedCopy = false;
+
+function markSaved(): void {
+  savedIr = JSON.stringify(toIr(state.graph));
+  state.dirty = false;
+}
+
 /** A new graph: kept for undo, checked by the engine, drawn. `select: null` clears the selection. */
 export function change(graph: Graph, select?: string | null, record = true): void {
   if (record) {
@@ -355,7 +420,7 @@ export function change(graph: Graph, select?: string | null, record = true): voi
     redo.length = 0;
   }
   state.graph = graph;
-  state.dirty = true;
+  state.dirty = JSON.stringify(toIr(graph)) !== savedIr;
   if (state.scenario && !graph.scenarios?.[state.scenario]) state.scenario = undefined;
   if (select !== undefined) state.selected = select ?? undefined;
   const gone = isSide(state.selected)
@@ -429,7 +494,7 @@ export async function run(id: string): Promise<void> {
     if (raster && (state.selected === id || !state.selected)) await showOnMap(id, raster);
     const secs = ((performance.now() - started) / 1000).toFixed(1);
     status(
-      raster
+      raster && r.value === undefined
         ? `${id}${of}: ${raster.width}×${raster.height} pixels, ${raster.steps.length} time${raster.steps.length === 1 ? "" : "s"} in ${secs} s. Click any step to see it on the map.`
         : `${id}${of}: ${r.value} in ${secs} s.`,
       "ok",
@@ -446,6 +511,41 @@ export async function run(id: string): Promise<void> {
   }
 }
 
+/**
+ * Stops what is computing: the server starts itself again, its memory freed at once. Its first
+ * answer brings the new token; then it is told again which twin is open, and the graph here stays.
+ */
+export async function stop(): Promise<void> {
+  status("Stopping: the server starts again…", "busy");
+  try {
+    await api.restart();
+  } catch (e) {
+    return refused(e);
+  }
+  for (let i = 0; i < 120; i++) {
+    await new Promise((r) => setTimeout(r, 500));
+    try {
+      await api.describe();
+    } catch {
+      continue; // still starting
+    }
+    const current = state.twins?.current;
+    if (current) {
+      // A twin not written yet (new, or an example) is opened again as new.
+      await api
+        .openTwin(current)
+        .then((r) => (twinStamp = r.stamp))
+        .catch(() => api.newTwin(current))
+        .catch(() => undefined);
+    }
+    state.busy = false;
+    state.computing.clear();
+    status("Stopped. Run again when you are ready.", "ok");
+    return;
+  }
+  status("The server did not come back: start it again from the terminal.", "bad");
+}
+
 /** Computes `id`, a step inside a flow node (`<node>__<step>`), and draws it on the map. */
 export async function showStep(id: string): Promise<void> {
   state.busy = true;
@@ -454,7 +554,7 @@ export async function showStep(id: string): Promise<void> {
     const had = fresh(id);
     const r = had?.raster || had?.value !== undefined ? had : await compute(id);
     if (r.raster) await showOnMap(id, r.raster);
-    status(r.raster ? `${id}: on the map.` : `${id}: ${r.value}.`, "ok");
+    status(r.value !== undefined ? `${id}: ${r.value}.` : `${id}: on the map.`, "ok");
   } catch (e) {
     refused(e, id);
   } finally {
@@ -493,10 +593,13 @@ export async function runAll(): Promise<void> {
 }
 
 /** A node of `op` after `from`, already reading it, placed to its right. */
-export function addNext(from: string, op: OpDoc, place?: Point): void {
+export function addNext(from: string, op: OpDoc, place?: Point, params?: Record<string, unknown>): string | undefined {
   const shape = givesShapeOut(state.ops.get(state.graph.nodes.find((n) => n.id === from)?.op ?? ""), state.specs[from]);
-  const done = addAfter(state.graph, from, op, shape, starting(op, new Date()));
-  if (typeof done === "string") return status(done, "bad");
+  const done = addAfter(state.graph, from, op, shape, { ...starting(op, new Date()), ...params });
+  if (typeof done === "string") {
+    status(done, "bad");
+    return undefined;
+  }
   const [graph, id] = done;
   const at = editor.at.get(from) ?? { x: 0, y: 0 };
   const taken = (y: number) => [...editor.at.values()].some((p) => Math.abs(p.x - (at.x + GAP_X)) < 40 && Math.abs(p.y - y) < 60);
@@ -507,6 +610,27 @@ export function addNext(from: string, op: OpDoc, place?: Point): void {
   change(graph, id);
   const dates = starting(op, new Date()).start ? " Its dates are the last 30 days; change them on the right." : "";
   status(`Added ${op.title}, reading ${from}.${dates} Run to see its result.`, "ok");
+  return id;
+}
+
+/**
+ * Adds classes and rates (`core/reclassify@2`) after map `from`, computing it first: one class per
+ * zone when it holds a few whole numbers (management zones), else three of the same area. Each
+ * class starts with its number as its value; the panel turns them into rates.
+ */
+export async function addClasses(from: string): Promise<void> {
+  const op = state.ops.get("core/reclassify@2");
+  if (!op) return status("This engine has no core/reclassify@2.", "bad");
+  if (!fresh(from)?.raster) await run(from);
+  const raster = fresh(from)?.raster;
+  if (!raster) return;
+  const sorted = sortedValues(raster.steps);
+  const whole = wholeValues(sorted, 7);
+  const rows = tableOf(cuts(sorted, whole?.length ?? 3, whole ? "each" : "area"), []);
+  const id = addNext(from, op, undefined, { table: rows });
+  if (!id) return;
+  await run(id);
+  status(`Added ${id}: ${rows.length} classes of ${from}. Give each one its rate on the right.`, "ok");
 }
 
 export function showScenario(name: string | undefined): void {
@@ -518,7 +642,7 @@ export function showScenario(name: string | undefined): void {
 
 /** Saves the twin, then ticks what the saved file says: the server takes no triggers from a request. */
 export async function tick(): Promise<void> {
-  if (state.dirty && !(await save())) return;
+  if ((state.dirty || unsavedCopy) && !(await save())) return;
   state.busy = true;
   status("Ticking the saved twin…", "busy");
   try {
@@ -618,7 +742,10 @@ export async function add(op: string, client?: Point): Promise<void> {
     const shapes = state.graph.nodes.filter((n) => shapeOf(n.id)).map((n) => n.id);
     const fits = (id: string | undefined) => id !== undefined && nextOps([doc], shapeOf(id)).length > 0;
     const from = [state.selected, shapes.length === 1 ? shapes[0] : undefined].find(fits);
-    if (from) return addNext(from, doc, place);
+    if (from) {
+      addNext(from, doc, place);
+      return;
+    }
   }
   const [graph, id] = addNode(state.graph, op, doc ? starting(doc, new Date()) : {});
   editor.at.set(id, place ?? editor.centre());
@@ -630,6 +757,22 @@ export async function add(op: string, client?: Point): Promise<void> {
  * server fetches its card and weights, pins the commit and keeps it for every twin; it then shows
  * in the palette's Models and a node of it lands on the canvas. Saving pins it in the twin's `uses:`.
  */
+/** Stars or unstars an op in the palette; the server keeps the stars in the user's folder. */
+export async function toggleFavourite(op: string): Promise<void> {
+  const name = op.split("@")[0];
+  const was = state.favourites;
+  state.favourites = was.includes(name) ? was.filter((f) => f !== name) : [...was, name];
+  emit();
+  try {
+    state.favourites = (await api.putFavourites(state.favourites)).ops;
+    emit();
+  } catch (e) {
+    state.favourites = was;
+    emit();
+    status(e instanceof ApiError ? `${e.error.detail} (${e.error.fix[0] ?? ""})` : String(e), "bad");
+  }
+}
+
 export async function addModel(ref: string): Promise<boolean> {
   status("Downloading the model…", "busy");
   try {
@@ -711,7 +854,7 @@ export const SIDES = {
   "side:inject": { kind: "inject", title: "Inject", what: "A test message for a live input; ▶ sends it." },
   "side:schedule": { kind: "schedule", title: "Schedule", what: "When the outputs wired to it fire: daily, monday 07:00, 1h." },
   "side:debug": { kind: "debug", title: "Debug", what: "Shows what a step holds in the Debug tab and on the console of agrotwin run." },
-  "side:file": { kind: "output", title: "Write file", what: "Writes a layer as GeoJSON, a GeoTIFF or ISOXML when it fires." },
+  "side:file": { kind: "output", title: "Write file", what: "A layer as a file: a prescription for the machine (Shapefile, KML, ISOXML), a GeoTIFF or GeoJSON; download it, or wire what fires it." },
   "side:notify": { kind: "output", title: "Notify", what: "Sends an email, an MQTT or HTTP message or a Telegram when it fires." },
   "side:modbus": { kind: "output", title: "Modbus", what: "Writes a value to a register of a device (a PLC, a valve controller) when it fires." },
 } as const;
@@ -730,7 +873,7 @@ function addSide(op: SideOp, place: Point | undefined): void {
   const id = `${kind === "output" ? "out" : kind === "schedule" ? "every" : kind}:new:${++sideCount}`;
   const l: LooseSide = { id, kind };
   if (op === "side:schedule") l.every = "daily";
-  if (op === "side:file") l.trigger = { format: "geojson" };
+  if (op === "side:file") l.trigger = { format: "shp" };
   if (op === "side:notify") l.trigger = { notify: [{ to: "" }] };
   if (op === "side:modbus") l.trigger = { format: "modbus" };
   setSideLoose([...state.sideLoose, l]);
@@ -751,6 +894,12 @@ function addSide(op: SideOp, place: Point | undefined): void {
           ? "Wire a step's dot into the debug."
           : "Wire the layer to write into the top dot, and what fires it into the bottom one: a condition, a live input or a schedule.",
   );
+}
+
+/** Side node `op` added after step `from`, already wired to it. */
+export function addSideAfter(from: string, op: SideOp): void {
+  state.selected = from;
+  addSide(op, undefined);
 }
 
 /** A wire between a step and a side node, or a schedule and an output. */
@@ -984,6 +1133,56 @@ export function paste(): void {
   status(`Pasted ${id}, a copy of ${copied.id} without its inputs. Connect it to use it.`, "ok");
 }
 
+/**
+ * Writes step `id` as a file for a machine or another program (`shp` and `kml` prescriptions with
+ * their `options`: working width, heading, units, calibration) in the scenario shown, and
+ * downloads it as `<id>.<ext>`.
+ */
+export async function download(id: string, format: string, options: Record<string, unknown>): Promise<void> {
+  state.busy = true;
+  status(`Writing ${id} as ${format}…`, "busy");
+  emit();
+  try {
+    const opts = Object.keys(options).length ? options : undefined;
+    const { files, report } = await api.output(toIr(state.graph), id, format, false, state.scenario, opts);
+    state.report = { ...state.report, ...report };
+    const ext = files[0].split(".").pop();
+    const a = document.createElement("a");
+    a.href = files[0];
+    a.download = `${id}${state.scenario ? `-${state.scenario}` : ""}.${ext}`;
+    a.click();
+    state.error = undefined;
+    status(`Downloaded ${a.download}.`, "ok");
+  } catch (e) {
+    refused(e, id);
+  } finally {
+    state.busy = false;
+    emit();
+  }
+}
+
+/**
+ * Puts the steps of flow node `id` in the graph in its place, as ordinary nodes to see and change
+ * (the engine splits it: the last step keeps the node's id, so what read it reads that step).
+ */
+export async function splitFlow(id: string): Promise<void> {
+  const n = state.graph.nodes.find((m) => m.id === id);
+  if (!n) return;
+  try {
+    const split = await api.split(toIr(state.graph), id);
+    const nodes = split.nodes.map((s) => ({ ...state.graph.nodes.find((m) => m.id === s.id), ...s }));
+    const steps = nodes.length - state.graph.nodes.length + 1;
+    const graph = { ...state.graph, nodes };
+    change(graph, id);
+    editor.place(graph, true);
+    remember(editor.at);
+    editor.fit();
+    status(`Split ${id} into its ${steps} steps: each is a node you can change. Undo puts it back.`, "ok");
+  } catch (e) {
+    refused(e, id);
+  }
+}
+
 export function arrange(): void {
   editor.place(state.graph, true);
   remember(editor.at);
@@ -1014,7 +1213,8 @@ export async function save(): Promise<boolean> {
       URL.revokeObjectURL(a.href);
       status("Downloaded field.twin.yaml.", "ok");
     }
-    state.dirty = false;
+    markSaved();
+    unsavedCopy = false;
     emit();
     return true;
   } catch (e) {
@@ -1045,7 +1245,8 @@ function open(graph: Graph, what: string, file?: string): void {
   setSideLoose([]);
   focusShapes = true;
   change(graph, null, false);
-  state.dirty = false;
+  markSaved();
+  unsavedCopy = false;
   editor.fit();
   status(`Opened ${what}.`);
 }
@@ -1135,6 +1336,22 @@ export async function newTwin(name: string): Promise<void> {
   }
 }
 
+/** Example `name` as a new twin of the server's folder: unsaved, the first Save writes the copy. */
+export async function openExample(name: string): Promise<void> {
+  try {
+    const { graph, ...twins } = await api.openExample(name);
+    state.twins = twins;
+    twinStamp = null;
+    state.twinFile = true;
+    open(graph, `the example ${name} (Save keeps your copy as ${twins.current})`, twins.current);
+    // Not in the folder until saved, but leaving it untouched loses nothing: the dropdown opens it again.
+    unsavedCopy = true;
+    emit();
+  } catch (e) {
+    status(e instanceof ApiError ? `${e.error.code}: ${e.error.detail}` : String(e), "bad");
+  }
+}
+
 export function openEmpty(): void {
   open(emptyGraph(), "an empty twin");
 }
@@ -1163,7 +1380,7 @@ async function followTwin(): Promise<void> {
     const graph = await api.twin();
     twinStamp = stamp;
     change(graph);
-    state.dirty = false;
+    markSaved();
     emit();
     status("The twin file changed on disk: read again (Undo goes back).", "ok");
   } catch (e) {
@@ -1171,6 +1388,27 @@ async function followTwin(): Promise<void> {
     if (twinWarned !== stamp) status(e instanceof ApiError ? `The twin file: ${e.error.code}: ${e.error.detail}` : String(e), "bad");
     twinWarned = stamp;
   }
+}
+
+// --- draft ---------------------------------------------------------------------------------
+
+// What this page shows, sent to the server a moment after it changes, so the assistant in the
+// console reads the work as it is (`agrotwin draft`), not only as it was last saved.
+let draftSent = "";
+let draftTimer: ReturnType<typeof setTimeout> | undefined;
+
+function sendDraft(): void {
+  const draft = { graph: toIr(state.graph), file: state.file, dirty: state.dirty, selected: state.selected };
+  const text = JSON.stringify(draft);
+  if (text === draftSent) return;
+  draftSent = text;
+  // An older server without the route, or one restarting: the next change tries again.
+  api.putDraft(draft).catch(() => (draftSent = ""));
+}
+
+function followDraft(): void {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(sendDraft, 600);
 }
 
 // --- keys ----------------------------------------------------------------------------------
@@ -1221,6 +1459,14 @@ export async function start(): Promise<void> {
   } catch (e) {
     return status(e instanceof ApiError ? `${e.error.detail}: ${e.error.fix[0]}` : String(e), "bad");
   }
+  // Stars are a convenience: an older server without them leaves the palette as it is.
+  api
+    .favourites()
+    .then(({ ops }) => {
+      state.favourites = ops;
+      emit();
+    })
+    .catch(() => undefined);
   try {
     twinStamp = (await api.twinStamp()).stamp;
     const graph = await api.twin();
@@ -1228,11 +1474,17 @@ export async function start(): Promise<void> {
     await listTwins();
     // A link to another twin of the folder (`?twin=ndvi`) opens that one.
     const asked = new URL(location.href).searchParams.get("twin")?.trim();
-    const file = asked && state.twins?.files.find((f) => f.replace(TWIN_EXT, "") === asked.replace(TWIN_EXT, ""));
+    const same = (f: string) => !!asked && f.replace(TWIN_EXT, "") === asked.replace(TWIN_EXT, "");
+    const file = state.twins?.files.find(same);
+    // An example opened and not saved yet is in no folder: the link opens the example again.
+    const example = !file ? state.twins?.examples?.find((e) => same(e.name))?.name : undefined;
     if (file && file !== state.twins?.current) await openTwin(file);
+    else if (example) await openExample(example);
     else open(graph, state.twins?.current ?? "the twin file of the server", state.twins?.current);
-    if (asked && !file) status(`No twin ${asked} in ${state.twins?.folder ?? "the server's folder"}: opened ${state.twins?.current}.`, "bad");
+    if (asked && !file && !example) status(`No twin ${asked} in ${state.twins?.folder ?? "the server's folder"}: opened ${state.twins?.current}.`, "bad");
     setInterval(() => void followTwin(), 1500);
+    subscribe(followDraft);
+    sendDraft();
   } catch (e) {
     if (!(e instanceof ApiError && e.status === 404)) throw e;
     status("No twin file: start with `agrotwin serve field.twin.yaml` to save to one, or Download.");

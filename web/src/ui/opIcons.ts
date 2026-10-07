@@ -3,6 +3,9 @@
 
 import {
   IconBrain,
+  IconDroplet,
+  IconMountainOff,
+  IconRipple,
   IconAdjustmentsHorizontal,
   IconArrowsJoin,
   IconArrowsMaximize,
@@ -87,6 +90,10 @@ const BY_OP: Record<string, Icon> = {
   "core/aspect": IconCompass,
   "core/hillshade": IconSun,
   "core/ruggedness": IconWaveSine,
+  "terrain/wetness": IconDroplet,
+  "terrain/upslope_area": IconRipple,
+  "terrain/ponding": IconBucketDroplet,
+  "terrain/erosion": IconMountainOff,
   "sentinel2/ndvi": IconPlant,
   "openmeteo/et0": IconDropletHalf2,
   "openmeteo/rain": IconCloudRain,

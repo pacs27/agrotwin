@@ -312,6 +312,9 @@ def test_the_qgis_raster_ops():
     assert classes.spec["units"] == "1"
     w, h, data = classes.load({"dem": [[90.0, 100.0, 120.0]] * 3})
     assert (w, h, data) == (3, 3, [1.0, 2.0, 2.0] * 3)
+    rates = dem.reclassify([[None, 100, 120], [100, None, 80]], units="kg/ha")
+    assert rates.spec["units"] == "kg/ha"
+    assert rates.load({"dem": [[90.0, 100.0, 120.0]] * 3})[2] == [120.0, 80.0, 80.0] * 3
 
 
 def test_water_on_the_ground():

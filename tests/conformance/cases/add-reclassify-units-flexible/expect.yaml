@@ -1,0 +1,5 @@
+add: true
+specs:
+  rate: {kind: pointwise, units: kg/ha}
+normalized:
+  rate: {units: kg/ha, table: "[[null,0.3,120.0],[0.3,0.6,90.0],[0.6,null,60.0]]"}

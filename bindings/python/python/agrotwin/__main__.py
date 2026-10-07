@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import threading
+import urllib.request
 import webbrowser
 from pathlib import Path
+
+import yaml
 
 from . import _native, functions, home, hub, models
 from .console import workspace
 from .runner import CHECK, Runner, token_from_env
-from .serve import EDITOR, Server, load_flows
+from .serve import EDITOR, EXAMPLES, Server, load_flows
 
 # Where flows installed for every twin live.
 FLOWS = home.FLOWS
@@ -55,6 +59,12 @@ def main(argv: list[str] | None = None) -> int:
     check = commands.add_parser("check", help="check a twin: what each node gives, or the error")
     check.add_argument("twin", help="the .twin.yaml file to check")
     _plugin_args(check)
+    draft = commands.add_parser(
+        "draft",
+        help="the twin as the editor shows it now, saved or not (in the editor's console)",
+    )
+    draft.add_argument("--json", action="store_true", help="the editor's answer as JSON")
+    _plugin_args(draft)
     app = commands.add_parser(
         "app", help="open the editor in your browser, on a folder of your twins (the installed app)"
     )
@@ -127,6 +137,8 @@ def main(argv: list[str] | None = None) -> int:
         return _ops(args)
     if args.command == "check":
         return _check(args)
+    if args.command == "draft":
+        return _draft(args)
     if args.command == "app":
         return _app(args)
     if args.command == "workspace":
@@ -137,6 +149,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         server = _server(args)
+        server.relaunch = _relaunch(server)
     except ValueError as e:
         print(f"agrotwin serve: {e}", file=sys.stderr)
         return 2
@@ -154,6 +167,12 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _relaunch(server: Server, *extra: str) -> list[str]:
+    """The command that started this process, on the port `server` took, to start it again."""
+    port = str(server.server_address[1])
+    return [sys.executable, *sys.orig_argv[1:], "--port", port, *extra]
+
+
 def _server(args) -> Server:
     return Server(
         plugins=_functions(args),
@@ -166,6 +185,8 @@ def _server(args) -> Server:
         flows=[FLOWS, *args.flows],
         console=args.console,
         models=models.LIBRARY,
+        favourites=home.FAVOURITES,
+        examples=EXAMPLES,
     )
 
 
@@ -194,6 +215,8 @@ def _app(args) -> int:
             flows=[FLOWS, *args.flows],
             console=args.folder,
             models=models.LIBRARY,
+            favourites=home.FAVOURITES,
+            examples=EXAMPLES,
         )
 
     try:
@@ -201,6 +224,7 @@ def _app(args) -> int:
     except OSError:
         # The port is taken (another agrotwin open, most likely): any free one serves as well.
         app = server(0)
+    app.relaunch = _relaunch(app, "--no-browser")
     for path, why in app.flow_errors:
         print(f"skipped flow {path}: {why}", file=sys.stderr)
     print(
@@ -239,7 +263,10 @@ def _ops(args) -> int:
     if exact:
         print(_op_in_full(exact[0]))
         return 0
-    found = [o for o in doc["ops"] if not q or q in json.dumps(o).lower()]
+    # A search-only op (a specialist step: streams, curvature...) is listed only when searched for.
+    found = [
+        o for o in doc["ops"] if (q in json.dumps(o).lower() if q else not o.get("search_only"))
+    ]
     if not found:
         print(f"no op matches `{q}`: run `agrotwin ops` to see them all", file=sys.stderr)
         return 1
@@ -248,7 +275,11 @@ def _ops(args) -> int:
         if ops:
             print(f"\n{sector['title']}: {sector['summary']}")
             for o in ops:
-                print(f"  {o['op']:<28} {o.get('title', '')}: {o.get('summary', '')}")
+                summary = o.get("summary", "").split("\n")[0]
+                print(f"  {o['op']:<28} {o.get('title', '')}: {summary}")
+    hidden = sum(1 for o in doc["ops"] if o.get("search_only"))
+    if hidden and not q:
+        print(f"\n{hidden} more specialist steps are listed when searched: `agrotwin ops <words>`.")
     print("\n`agrotwin ops <op>` gives its inputs and params.")
     return 0
 
@@ -274,6 +305,45 @@ def _op_in_full(o: dict) -> str:
         need = "required" if p.get("required") else "optional"
         lines.append(f"  {p['name']} ({need}): " + "; ".join(a for a in about if a))
     return "\n".join(lines)
+
+
+def _draft(args) -> int:
+    """What the editor that started this console shows now (`GET /api/draft`): its graph as a
+    `.twin.yaml`, after comments saying which file it is, whether it is saved and what is selected."""
+    url, token = os.environ.get("AGROTWIN_URL"), os.environ.get("AGROTWIN_TOKEN")
+    if not url or not token:
+        print(
+            "agrotwin draft: no editor here; run it in the Console tab of `agrotwin serve --console`",
+            file=sys.stderr,
+        )
+        return 2
+    req = urllib.request.Request(f"{url}/api/draft", headers={"Authorization": f"Bearer {token}"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            draft = json.load(r)
+    except (OSError, ValueError) as e:
+        print(f"agrotwin draft: the editor at {url} did not answer: {e}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(draft, indent=2))
+        return 0
+    graph = draft.get("graph")
+    if graph is None:
+        print(
+            "agrotwin draft: the editor has sent nothing yet (is its page open?)", file=sys.stderr
+        )
+        return 1
+    file = draft.get("file") or "(a twin not in the folder)"
+    saved = "has changes not saved" if draft.get("dirty") else "is saved: the same as the file"
+    print(f"# The editor shows {file} as of {draft.get('at')}; it {saved}.")
+    if draft.get("selected"):
+        print(f"# Selected: {draft['selected']}")
+    try:
+        print(_native.dump(graph, _plugins(args)), end="")
+    except _native.AgrotwinError:
+        # Half made (a param being typed, an op not wired): as it is.
+        print(yaml.safe_dump(graph, sort_keys=False, allow_unicode=True), end="")
+    return 0
 
 
 def _check(args) -> int:

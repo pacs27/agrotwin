@@ -1,0 +1,4 @@
+ir: agrotwin/1
+nodes:
+  - { id: ndvi, op: core/input@1, params: { units: "1" } }
+  - { id: rate, op: core/reclassify@2, inputs: [ndvi], params: { units: L/ha, table: [[null, 0.3, 200], [0.3, 0.6, 300], [0.6, null, 400]] } }

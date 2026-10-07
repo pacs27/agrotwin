@@ -423,6 +423,93 @@ impl Unit {
     }
 }
 
+/// The units a client offers to pick from, in its canonical spelling, with a few plain words:
+/// what an editor lists instead of a free text box. Any other UCUM expression the engine parses
+/// is still accepted; these are the ones a farm uses.
+const CHOICES: &[(&str, &str)] = &[
+    ("1", "no units (an index, a ratio)"),
+    ("%", "percent"),
+    ("{count}", "a count"),
+    ("mm", "millimetres (rain, irrigation)"),
+    ("cm", "centimetres"),
+    ("m", "metres"),
+    ("km", "kilometres"),
+    ("m2", "square metres"),
+    ("ha", "hectares"),
+    ("km2", "square kilometres"),
+    ("mL", "millilitres"),
+    ("L", "litres"),
+    ("hL", "hectolitres"),
+    ("m3", "cubic metres"),
+    ("g", "grams"),
+    ("kg", "kilograms"),
+    ("t", "tonnes"),
+    ("L/ha", "litres per hectare"),
+    ("m3/ha", "cubic metres per hectare"),
+    ("L/m2", "litres per square metre"),
+    ("mL/ha", "millilitres per hectare"),
+    ("g/ha", "grams per hectare"),
+    ("kg/ha", "kilograms per hectare"),
+    ("t/ha", "tonnes per hectare"),
+    ("{seed}/ha", "seeds per hectare"),
+    ("{plant}/ha", "plants per hectare"),
+    ("{tree}/ha", "trees per hectare"),
+    ("{seed}/m2", "seeds per square metre"),
+    ("{plant}/m2", "plants per square metre"),
+    ("mm/h", "millimetres per hour"),
+    ("mm/d", "millimetres per day"),
+    ("L/h", "litres per hour"),
+    ("L/s", "litres per second"),
+    ("m3/h", "cubic metres per hour"),
+    ("m/s", "metres per second"),
+    ("km/h", "kilometres per hour"),
+    ("mm/m", "millimetres per metre of soil"),
+    ("m3/m3", "volume per volume (soil moisture)"),
+    ("Cel", "degrees Celsius"),
+    ("K", "kelvin"),
+    ("deg", "degrees (angle)"),
+    ("W/m2", "watts per square metre"),
+    ("MJ/m2", "megajoules per square metre"),
+    ("kPa", "kilopascals"),
+    ("bar", "bar"),
+    ("s", "seconds"),
+    ("min", "minutes"),
+    ("h", "hours"),
+    ("d", "days"),
+];
+
+/// One of [`CHOICES`]: its code, plain words and dimension (as [`Unit::dimension`] writes it).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Choice {
+    pub code: &'static str,
+    pub title: &'static str,
+    pub dimension: String,
+}
+
+/// Every unit a client offers to pick from.
+pub fn choices() -> Vec<Choice> {
+    CHOICES
+        .iter()
+        .filter_map(|(code, title)| {
+            let unit = Unit::parse(code).ok()?;
+            Some(Choice {
+                code,
+                title,
+                dimension: unit.dimension(),
+            })
+        })
+        .collect()
+}
+
+/// The units a layer in `units` converts to (what `core/convert@1` may take as `to`).
+pub fn choices_like(units: &str) -> Result<Vec<Choice>, UnitError> {
+    let dimension = Unit::parse(units)?.dimension();
+    Ok(choices()
+        .into_iter()
+        .filter(|c| c.dimension == dimension)
+        .collect())
+}
+
 /// Converts `value` between two unit expressions.
 pub fn convert(value: f64, from: &str, to: &str) -> Result<f64, UnitError> {
     Unit::parse(from)?.convert(value, &Unit::parse(to)?)
@@ -513,6 +600,22 @@ mod tests {
                 "{value} {from} -> {to}: got {got}, want {want}"
             );
         }
+    }
+
+    #[test]
+    fn every_choice_parses_and_converts_within_its_dimension() {
+        assert_eq!(choices().len(), CHOICES.len(), "a choice does not parse");
+        let volume: Vec<&str> = choices_like("L.m2/ha")
+            .unwrap()
+            .iter()
+            .map(|c| c.code)
+            .collect();
+        assert_eq!(volume, ["mL", "L", "hL", "m3"]);
+        assert!(choices_like("mm")
+            .unwrap()
+            .iter()
+            .any(|c| c.code == "m3/ha"));
+        assert!(choices_like("kg/").is_err());
     }
 
     #[test]

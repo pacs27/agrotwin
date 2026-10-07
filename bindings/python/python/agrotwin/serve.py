@@ -7,6 +7,7 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
     GET  /api/describe            ops, ports, params, catalog, units, triggers
     POST /api/add      {graph}    the spec of every node and the twin's triggers, endpoints and scenarios
                                   canonical, or the first error
+    POST /api/units    {like}     the units a layer in `like` converts to (of describe's choices)
     POST /api/plan     {graph}    the steps the engine would run, without reading data
     POST /api/run      {graph, want?, inputs?}            values of the wanted layers
     POST /api/output   {graph, layer, format, series?, options?, inputs?, scenario?}
@@ -18,6 +19,8 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
                                   corners of its blocks (`agrotwin_engine::view`)
     POST /api/load     {text}     `.twin.yaml` text as a graph
     POST /api/dump     {graph}    a graph as canonical `.twin.yaml` text
+    POST /api/split    {graph, node}
+                                  the graph with flow node `node` split into its steps
     GET  /api/twin                the twin file the server was started with, as a graph
     PUT  /api/twin     {graph}    writes that file, canonically
     GET  /api/twins               the `.twin.yaml` files in the twin file's folder (the workspace
@@ -28,6 +31,14 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
                                   stays open; `olive grove` names `olive grove.twin.yaml`
     POST /api/twins/new  {name}   opens a new, empty twin `name` of that folder, written by the
                                   first `PUT /api/twin`
+    POST /api/twins/example {name}
+                                  opens example `name` (`GET /api/twins` lists them under
+                                  `examples`, each with what it is `about`) as a new twin of that
+                                  folder, unsaved: the first `PUT /api/twin` writes the user's copy
+    PUT  /api/draft    {graph, file?, dirty?, selected?}
+                                  what the editor shows now, saved or not (kept in memory only),
+                                  so the console's assistant sees the page the user sees
+    GET  /api/draft               that, with `at` (when it was sent); `{graph: null}` before any
     GET  /api/twin/stamp          when that file last changed (`null` while there is none), so
                                   the editor reloads it after another program edits it
     POST /api/tick     {now?}     ticks the triggers saved in that file once, at `now` (default:
@@ -39,10 +50,16 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
                                   or one per band of a multi-band file (`id_red`, `id_green`,
                                   `id_nir`, or `id_b4` where GDAL does not name the band), each
                                   kept as its own one-band file
+    GET  /api/favourites          the ops starred in the palette, `{ops: ["terrain/wetness"], kept}`
+    PUT  /api/favourites {ops}    stars these ops (names without version) in
+                                  ~/agrotwin/favourites.yaml; the palette lists them first
     GET  /api/console             the console's output as server-sent events (`data:` is
                                   base64 of the terminal's bytes), from what it keeps
     POST /api/console  {cols, rows}               starts the console's shell, or sizes it
     POST /api/console/input  {data}               types `data` into it
+    POST /api/restart             stops whatever is computing at once, freeing its memory: the
+                                  server starts itself again in the same process (`execv`), on
+                                  the same port, with a new token (the editor reloads its page)
     GET  /files/<path>            a file written by /api/output
     GET  /<path>                  the web editor (`web`), when there is one
 
@@ -55,7 +72,7 @@ it does not serve. The server listens on 127.0.0.1 by default and writes only un
 outputs, its folder of data and its twin file, and where the triggers saved in that file write: `/api/tick` takes
 no graph, so a request cannot choose a path or a device. The console (`console=`, a workspace
 folder) is a shell of the user's: it is offered only on a loopback address, and every route of it,
-`GET` too, needs the token.
+`GET` too, needs the token; so does `GET /api/draft`.
 """
 
 from __future__ import annotations
@@ -75,6 +92,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from datetime import UTC, datetime
 from http import HTTPStatus
 from http.cookies import SimpleCookie
@@ -82,12 +100,23 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+import yaml
+
 from . import _native, hub
 from . import models as models_
 from .console import Console, workspace
 
 # The web editor a wheel from `just wheel` carries (a checkout serves `web/dist` with `--web`).
 EDITOR = Path(__file__).parent / "web"
+# The example twins: inside an installed wheel (`wheel.py` puts them there), else the checkout's.
+EXAMPLES = next(
+    (
+        p
+        for p in (Path(__file__).parent / "examples", Path(__file__).parents[4] / "examples")
+        if p.is_dir()
+    ),
+    None,
+)
 
 # What `/api/output` writes, and the extension of its files (trigger outputs say the same).
 _FILES = {"cog": "tif", "geojson": "geojson", "isoxml": "zip", "shp": "zip", "kml": "kml"}
@@ -167,6 +196,8 @@ class Server(ThreadingHTTPServer):
         console: str | Path | None = None,
         store=None,
         models: str | Path | None = None,
+        favourites: str | Path | None = None,
+        examples: str | Path | None = None,
     ):
         # Made at launch: every request that changes or runs something carries it (`_has_token`).
         self.token = secrets.token_urlsafe(32)
@@ -200,9 +231,18 @@ class Server(ThreadingHTTPServer):
         # The user's models (`agrotwin.models`), in the palette of every twin; none when `None`.
         self.models = Path(models) if models is not None else None
         self.model_errors = models_.load(self.plugins, self.models, store) if self.models else []
+        # The steps starred in the palette (`~/agrotwin/favourites.yaml`); none kept when `None`.
+        self.favourites_file = Path(favourites) if favourites is not None else None
+        # Example twins to start from (`examples/`); they are read, never written.
+        self.examples = Path(examples) if examples is not None else None
         # The triggers last ticked and what they remember between ticks; new triggers start over.
         self._ticks: tuple[list, list] = ([], [])
         self._tick_lock = threading.Lock()
+        # The command line that starts this same server again (`agrotwin serve`/`app` set it),
+        # for `/api/restart`; a server started otherwise (tests, notebooks) cannot restart.
+        self.relaunch: list[str] | None = None
+        # What the editor shows now, saved or not (`PUT /api/draft`); never written to disk.
+        self.draft: dict = {"graph": None}
 
     @property
     def url(self) -> str:
@@ -221,10 +261,35 @@ class Server(ThreadingHTTPServer):
         if hasattr(self, "_tmp"):
             self._tmp.cleanup()
 
+    def restart(self, _body) -> dict:
+        """Answers, then replaces the process with a new one of the same command: a run the
+        engine is in the middle of cannot be interrupted, but its threads and memory go with it."""
+        if self.relaunch is None:
+            raise BadRequest(
+                "this server was not started by `agrotwin serve` or `agrotwin app`",
+                "stop it (Ctrl-C) and start it again",
+            )
+        threading.Thread(target=self._relaunch, daemon=True).start()
+        return {"restarting": True}
+
+    def _relaunch(self) -> None:
+        time.sleep(0.2)  # the answer leaves first
+        if self.console is not None:
+            self.console.close()
+        if hasattr(self, "_tmp"):
+            self._tmp.cleanup()
+        print("agrotwin: stopped by the editor, starting again", file=sys.stderr, flush=True)
+        sys.stdout.flush()
+        # The listening socket is not inherited (Python opens sockets close-on-exec).
+        os.execv(self.relaunch[0], self.relaunch)
+
     # --- routes: each one asks the engine once ----------------------------------------------
 
     def describe(self, _body) -> dict:
         return _native.describe(self.plugins)
+
+    def units(self, body) -> list:
+        return _native.unit_choices(str(_field(body, "like")))
 
     def add(self, body) -> dict:
         graph = _field(body, "graph")
@@ -306,6 +371,9 @@ class Server(ThreadingHTTPServer):
             )
         return _native.scenario(graph, scenarios[name], self.plugins)[0]
 
+    def split(self, body) -> dict:
+        return _native.split(_field(body, "graph"), _field(body, "node"), self.plugins)
+
     def load(self, body) -> dict:
         return _native.loads(_field(body, "text"))
 
@@ -338,7 +406,41 @@ class Server(ThreadingHTTPServer):
         files = sorted(files)
         home = Path.home()
         shown = f"~/{folder.relative_to(home)}" if folder.is_relative_to(home) else str(folder)
-        return {"folder": shown, "files": files, "current": path.name}
+        return {
+            "folder": shown,
+            "files": files,
+            "current": path.name,
+            "examples": [{"name": p.name, "about": _about(p)} for p in self._examples()],
+        }
+
+    def _examples(self) -> list[Path]:
+        if self.examples is None or not self.examples.is_dir():
+            return []
+        return sorted(p for p in self.examples.glob("*.twin.yaml") if p.is_file())
+
+    def open_example(self, body) -> dict:
+        """Opens example `name` as a new twin of the twin file's folder, under the same name (or
+        `name 2`... when the folder has one): unsaved until the first `PUT /api/twin` writes it,
+        so the examples stay as they are and the folder gets only what the user keeps."""
+        name = _field(body, "name")
+        found = next((p for p in self._examples() if p.name == name), None)
+        if found is None:
+            raise BadRequest(
+                f"`{name}` is not an example",
+                "send the name of one `GET /api/twins` lists under `examples`",
+                HTTPStatus.NOT_FOUND,
+            )
+        graph = _native.loads(found.read_text())
+        folder = self._twin_file().parent
+        stem, n = found.name[: -len(_TWIN)], 1
+        path = folder / found.name
+        while path.exists():
+            n += 1
+            path = folder / f"{stem} {n}{_TWIN}"
+        with self._tick_lock:
+            self.twin = path
+            self._ticks = ([], [])
+        return {"graph": graph, **self.twins(None)}
 
     def open_twin(self, body) -> dict:
         """Only a file of the same folder: the folder of data and where triggers write stay put."""
@@ -434,6 +536,49 @@ class Server(ThreadingHTTPServer):
             raise BadRequest("this server keeps no models", "start it with `agrotwin serve`")
         models_.remove(_field(body, "op"), self.models)
         return self.list_models(None)
+
+    def favourites(self, _body) -> dict:
+        """The ops starred in the palette, by name without version (`terrain/wetness`), so a
+        newer version stays starred."""
+        path = self.favourites_file
+        if path is None or not path.exists():
+            return {"ops": [], "kept": path is not None}
+        got = yaml.safe_load(path.read_text()) or []
+        ops = [o for o in got if isinstance(o, str)] if isinstance(got, list) else []
+        return {"ops": ops, "kept": True}
+
+    def put_favourites(self, body) -> dict:
+        ops = _field(body, "ops")
+        if not isinstance(ops, list) or not all(isinstance(o, str) and o.strip() for o in ops):
+            raise BadRequest(
+                "`ops` is not a list of op names", 'send `{"ops": ["terrain/wetness"]}`'
+            )
+        if self.favourites_file is None:
+            raise BadRequest(
+                "this server keeps no favourites",
+                "start it with `agrotwin serve` or `agrotwin app` (they keep them in ~/agrotwin/favourites.yaml)",
+            )
+        names = list(dict.fromkeys(o.strip().split("@")[0] for o in ops))
+        self.favourites_file.parent.mkdir(parents=True, exist_ok=True)
+        head = "# The steps starred in the editor's palette, listed first (agrotwin).\n"
+        self.favourites_file.write_text(head + yaml.safe_dump(names, sort_keys=False))
+        return {"ops": names, "kept": True}
+
+    def put_draft(self, body) -> dict:
+        graph = _field(body, "graph")
+        if not isinstance(graph, dict):
+            raise BadRequest("`graph` is not a graph", "send the graph the editor shows")
+        self.draft = {
+            "graph": graph,
+            "file": body.get("file"),
+            "dirty": bool(body.get("dirty")),
+            "selected": body.get("selected"),
+            "at": datetime.now(UTC).isoformat(timespec="seconds"),
+        }
+        return {}
+
+    def get_draft(self, _body) -> dict:
+        return self.draft
 
     def twin_stamp(self, _body) -> dict:
         path = self._twin_file()
@@ -555,24 +700,32 @@ class Server(ThreadingHTTPServer):
 _ROUTES = {
     ("GET", "/api/describe"): Server.describe,
     ("POST", "/api/add"): Server.add,
+    ("POST", "/api/units"): Server.units,
     ("POST", "/api/plan"): Server.plan,
     ("POST", "/api/run"): Server.run,
+    ("POST", "/api/restart"): Server.restart,
     ("POST", "/api/output"): Server.output,
     ("POST", "/api/view"): Server.view,
     ("POST", "/api/load"): Server.load,
     ("POST", "/api/dump"): Server.dump,
+    ("POST", "/api/split"): Server.split,
     ("GET", "/api/twin"): Server.get_twin,
     ("PUT", "/api/twin"): Server.put_twin,
     ("GET", "/api/twin/stamp"): Server.twin_stamp,
+    ("GET", "/api/draft"): Server.get_draft,
+    ("PUT", "/api/draft"): Server.put_draft,
     ("GET", "/api/twins"): Server.twins,
     ("POST", "/api/twins/open"): Server.open_twin,
     ("POST", "/api/twins/rename"): Server.rename_twin,
     ("POST", "/api/twins/new"): Server.new_twin,
+    ("POST", "/api/twins/example"): Server.open_example,
     ("POST", "/api/console"): Server.console_start,
     ("POST", "/api/console/input"): Server.console_input,
     ("POST", "/api/tick"): Server.tick,
     ("POST", "/api/import"): Server.import_,
     ("GET", "/api/models"): Server.list_models,
+    ("GET", "/api/favourites"): Server.favourites,
+    ("PUT", "/api/favourites"): Server.put_favourites,
     ("POST", "/api/models"): Server.add_model,
     ("POST", "/api/models/remove"): Server.remove_model,
     ("POST", "/api/debug"): Server.debug,
@@ -671,6 +824,18 @@ def _field(body, name: str):
 _TWIN = ".twin.yaml"
 
 
+def _about(path: Path) -> str:
+    """What an example is about: the first sentence of the comment it starts with."""
+    lines = []
+    for line in path.read_text().splitlines():
+        if not line.startswith("#") or not line.strip("# "):
+            break
+        lines.append(line.lstrip("#").strip())
+    text = " ".join(lines)
+    ends = [i for i in (text.find("? "), text.find(". ")) if i >= 0]
+    return text[: min(ends) + 1] if ends else text
+
+
 def _twin_name(name, folder: Path) -> str:
     """A twin file's name as `name` says it: `olive grove`, `olive grove.twin.yaml` (and
     `olive grove.yaml`) all name `olive grove.twin.yaml`; never a path."""
@@ -767,7 +932,8 @@ class _Handler(BaseHTTPRequestHandler):
             fix = "open the editor at http://127.0.0.1:<port>/ itself; other sites may not use it"
             return self._json(HTTPStatus.FORBIDDEN, _error("Forbidden", None, why, [fix]))
         console = path == "/api/console"
-        if (method != "GET" or console) and not self._has_token():
+        # The draft is the user's unsaved work: read only with the token, like the console.
+        if (method != "GET" or console or path == "/api/draft") and not self._has_token():
             return self._json(
                 HTTPStatus.UNAUTHORIZED,
                 _error(

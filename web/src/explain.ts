@@ -106,7 +106,9 @@ export function nodeTip({ node: n, op, spec, failed }: NodeTip): string {
 export function opTip(op: OpDoc, sector: Sector | undefined): string {
   return `<div class="tip-head"><i style="background:${sectorColor(op.sector)}"></i><b>${esc(op.title)}</b>
       <span>${esc(sector?.title ?? op.sector)}</span></div>
-    <p>${prose(op.help || op.summary)}</p>${op.qgis ? `<p class="tip-qgis">In QGIS: ${esc(op.qgis)}</p>` : ""}<small>Drag it onto the canvas, or click to add it.</small>`;
+    <p>${prose(op.help || op.summary)}</p>${op.qgis ? `<p class="tip-qgis">In QGIS: ${esc(op.qgis)}</p>` : ""}${
+      op.tags?.length ? `<p class="tip-qgis">Also: ${esc(op.tags.join(", "))}</p>` : ""
+    }<small>Drag it onto the canvas, or click to add it. The star keeps it in Favourites.</small>`;
 }
 
 /** The ops a palette lists: the newest version of each, in the engine's order, but none the engine says another replaced. */

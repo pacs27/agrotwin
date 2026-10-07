@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Describe, OpDoc } from "./api";
-import { sections } from "./palette";
+import { hidden, sections, starred, topTags } from "./palette";
 
 function op(id: string, sector: string, more: Partial<OpDoc> = {}): OpDoc {
   return {
@@ -68,6 +68,35 @@ describe("palette", () => {
     const weather = sections(doc, "weather")[0].groups;
     expect(weather.map((g) => g.group?.key)).toEqual(["weather"]);
     expect(sections(doc, "nothing like it")).toEqual([]);
+  });
+
+  it("lists a search-only op only while searching, or when starred", () => {
+    const fill = op("terrain/fill_depressions@1", "zones", { title: "Fill depressions", search_only: true, tags: ["sinks", "water"] });
+    const all = { ...doc, ops: [...doc.ops, fill] };
+    const ids = (q?: string, favs: string[] = []) =>
+      sections(all, q, favs).flatMap((s) => s.groups.flatMap((g) => g.families.flatMap((f) => f.ops.map((o) => o.op))));
+    expect(ids()).not.toContain("terrain/fill_depressions@1");
+    expect(ids("fill dep")).toEqual(["terrain/fill_depressions@1"]);
+    expect(ids(undefined, ["terrain/fill_depressions"])).toContain("terrain/fill_depressions@1");
+    expect(hidden(all)).toBe(1);
+  });
+
+  it("searches tags, and every word of a query in any order", () => {
+    const wet = op("terrain/wetness@1", "zones", { title: "Wetness index", tags: ["waterlogging", "TWI"] });
+    const all = { ...doc, ops: [...doc.ops, wet] };
+    const ids = (q: string) => sections(all, q).flatMap((s) => s.groups.flatMap((g) => g.families.flatMap((f) => f.ops.map((o) => o.op))));
+    expect(ids("waterlogging")).toEqual(["terrain/wetness@1"]);
+    expect(ids("twi wetness")).toEqual(["terrain/wetness@1"]);
+    expect(ids("twi rain")).toEqual([]);
+  });
+
+  it("lists favourites in the order starred, newest version, and the most shared tags", () => {
+    const a = op("terrain/ponding@1", "zones", { tags: ["water", "sinks"] });
+    const b = op("terrain/wetness@1", "zones", { tags: ["water", "TWI"] });
+    const b2 = op("terrain/wetness@2", "zones", { tags: ["water", "TWI"] });
+    const all = { ...doc, ops: [...doc.ops, a, b, b2] };
+    expect(starred(all, ["terrain/wetness", "terrain/ponding", "gone/op"]).map((o) => o.op)).toEqual(["terrain/wetness@2", "terrain/ponding@1"]);
+    expect(topTags(all)).toEqual(["water"]);
   });
 
   it("finds an op by the name of its QGIS algorithm", () => {

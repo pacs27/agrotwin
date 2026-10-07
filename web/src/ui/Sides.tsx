@@ -2,12 +2,12 @@
 // its entry in the twin's blocks; what it is wired to is drawn on the canvas, not chosen here.
 
 import { Button, Code, Group, Paper, Select, Stack, Text, ActionIcon, Tooltip } from "@mantine/core";
-import { IconClockPlay, IconPlayerPlay, IconPlus, IconRefresh, IconTrash } from "@tabler/icons-react";
+import { IconClockPlay, IconDownload, IconPlayerPlay, IconPlus, IconRefresh, IconTrash } from "@tabler/icons-react";
 import type { DebugLine } from "../api";
 import type { Trigger } from "../graph";
 import { read, show } from "../params";
 import { entryOf, isLiveOp, outputWord, setDebug, setInject, sideNodes, type Debug, type Inject, type Notify, type Side } from "../sides";
-import { change, clearDebug, editLoose, editOutput, refreshDebug, respellSchedule, select, sendInject, tick, type State } from "../store";
+import { change, clearDebug, download, editLoose, editOutput, refreshDebug, respellSchedule, select, sendInject, tick, type State } from "../store";
 import { CommitArea, CommitInput } from "./fields";
 import { CardHead } from "./Http";
 import { EngineAlert } from "./Prose";
@@ -221,6 +221,26 @@ function notifyList(t: Trigger): Notify[] {
   return raw.map((n) => (typeof n === "string" ? { to: n } : (n as Notify)));
 }
 
+/** The formats as a farmer reads them. */
+const FORMAT_WORDS: Record<string, string> = {
+  shp: "Shapefile (most monitors)",
+  kml: "KML (drones, Google Earth)",
+  isoxml: "ISOXML (ISOBUS terminals)",
+  cog: "GeoTIFF",
+  geojson: "GeoJSON",
+  modbus: "Modbus register",
+};
+
+/** The machine options in the words of the cab, with an example. */
+const OPTION_WORDS: Record<string, [string, string]> = {
+  cell: ["Working width", "24m"],
+  heading: ["Driving direction", "north, east, 35"],
+  units: ["Rate units", "kg/ha, L/ha"],
+  calibration: ["Calibration", "95%"],
+  row_spacing: ["Row spacing", "0.52m"],
+  property: ["Rate field", "RATE"],
+};
+
 function OutputPanel({ side, state }: { side: Side; state: State }) {
   const g = state.graph;
   const i = side.index;
@@ -249,14 +269,14 @@ function OutputPanel({ side, state }: { side: Side; state: State }) {
     <Stack gap="sm">
       <Wired what="Writes" id={side.wired} />
       <Text size="sm" c="dimmed">
-        Fires on {[firedBy, t.every && `schedule ${t.every}`].filter(Boolean).join(", and at each ") || "nothing yet: wire a condition, a live input or a schedule into its bottom dot"}
+        Fires on {[firedBy, t.every && `schedule ${t.every}`].filter(Boolean).join(", and at each ") || (writes ? "nothing: download it below, or wire a condition, a live input or a schedule into its bottom dot to write it by itself" : "nothing yet: wire a condition, a live input or a schedule into its bottom dot")}
       </Text>
       {writes && (
         <>
           <Select
             size="xs"
             label="As"
-            data={formats.map((f) => f.format)}
+            data={formats.map((f) => ({ value: f.format, label: FORMAT_WORDS[f.format] ?? f.format }))}
             value={format ?? null}
             error={bad("format") || undefined}
             onChange={(v) => field("format", v)}
@@ -274,9 +294,10 @@ function OutputPanel({ side, state }: { side: Side; state: State }) {
             <CommitInput
               key={o.name}
               size="xs"
-              label={o.name}
+              label={OPTION_WORDS[o.name]?.[0] ?? o.name}
+              title={o.what}
               value={show(t.options?.[o.name])}
-              placeholder={o.what}
+              placeholder={OPTION_WORDS[o.name]?.[1] ?? o.what}
               error={bad("options") || undefined}
               commit={(text) =>
                 edit((t) => {
@@ -291,6 +312,17 @@ function OutputPanel({ side, state }: { side: Side; state: State }) {
               }
             />
           ))}
+          {format && format !== "modbus" && side.wired && (
+            <Button
+              variant="light"
+              leftSection={<IconDownload size={15} />}
+              disabled={state.busy}
+              onClick={() => void download(side.wired!, format, (t.options as Record<string, unknown>) ?? {})}
+            >
+              Download {side.wired}
+              {state.scenario ? ` (${state.scenario})` : ""}
+            </Button>
+          )}
         </>
       )}
       {(notify.length > 0 || !writes) && (

@@ -28,6 +28,7 @@ import {
   IconPencil,
   IconPlus,
   IconPlayerPlayFilled,
+  IconSitemap,
   IconTrash,
   IconX,
 } from "@tabler/icons-react";
@@ -40,16 +41,17 @@ import { newest, sectorColor, specWords } from "../explain";
 import { givesShapeOut, nextOps } from "../next";
 import { isCard, node, paramAt, readReplacement, rename, scenarioAt, setParam, setReplacement, showReplacement, type IrNode } from "../graph";
 import { multiline, placeholder, read, show, widgetOf } from "../params";
-import { addNext, change, drawField, fresh, loadField, paletteOf, remove, run, select, setPalette, showStep, status, type State } from "../store";
+import { addClasses, addNext, addSideAfter, answerAt, change, drawField, fresh, loadField, paletteOf, remove, run, select, setPalette, showStep, SIDES, splitFlow, status, type State } from "../store";
 import { CommitArea, CommitInput } from "./fields";
 import { ParamControl } from "./ParamControl";
 import { CodeEditor, PythonView } from "./CodeEditor";
-import { CardPanel, HttpIn, HttpOut, isLive, MAPPED } from "./Http";
+import { CardPanel, HttpIn, isLive, MAPPED } from "./Http";
 import { EngineAlert, Prose } from "./Prose";
 import { Info, InfoLine } from "./Info";
 import { TwinPanel } from "./TwinPanel";
 import { isSide } from "../sides";
 import { SidePanel } from "./Sides";
+import { ClassesPanel } from "./Classes";
 
 function clip(text: string): string {
   return text.length > 40 ? `${text.slice(0, 39)}…` : text;
@@ -119,7 +121,8 @@ function NextSteps({ n, state }: { n: IrNode; state: State }) {
   const shape = givesShapeOut(state.ops.get(n.op), state.specs[n.id]);
   const order = (o: OpDoc) => doc.sectors.findIndex((x) => x.key === o.sector);
   const ops = nextOps(newest(doc.ops), shape).sort((a, b) => order(a) - order(b));
-  if (!ops.length) return null;
+  const outs = shape ? [] : OUTPUTS;
+  if (!ops.length && !outs.length) return null;
   const sectors = doc.sectors.filter((s) => ops.some((o) => o.sector === s.key));
   return (
     <Menu position="bottom-start" width="target" shadow="md" withinPortal>
@@ -138,7 +141,7 @@ function NextSteps({ n, state }: { n: IrNode; state: State }) {
                 <Menu.Item
                   key={o.op}
                   leftSection={<Box className="op-dot" style={{ background: sectorColor(o.sector) }} />}
-                  onClick={() => addNext(n.id, o)}
+                  onClick={() => (o.op === "core/reclassify@2" ? void addClasses(n.id) : addNext(n.id, o))}
                 >
                   <Text size="sm">{o.family && !o.title.includes(o.family) ? `${o.title} · ${o.family}` : o.title}</Text>
                   <Text size="xs" c="dimmed" lineClamp={1}>
@@ -148,10 +151,27 @@ function NextSteps({ n, state }: { n: IrNode; state: State }) {
               ))}
           </Box>
         ))}
+        {outs.length > 0 && <Menu.Label>Outputs</Menu.Label>}
+        {outs.map((o) => (
+          <Menu.Item key={o.key} leftSection={<Box className="op-dot" style={{ background: o.key === "debug" ? "#5a9e4b" : "#b5813a" }} />} onClick={o.add(n.id)}>
+            <Text size="sm">{o.title}</Text>
+            <Text size="xs" c="dimmed" lineClamp={1}>
+              {o.what}
+            </Text>
+          </Menu.Item>
+        ))}
       </Menu.Dropdown>
     </Menu>
   );
 }
+
+/** The outputs a step's result can go to, after the steps in the next-step menu. */
+const OUTPUTS = [
+  { key: "file", title: SIDES["side:file"].title, what: SIDES["side:file"].what, add: (id: string) => () => addSideAfter(id, "side:file") },
+  { key: "http", title: "HTTP out", what: "Answers at a URL while the twin runs: an image, a GeoTIFF, GeoJSON or a value.", add: (id: string) => () => answerAt(id) },
+  { key: "debug", title: SIDES["side:debug"].title, what: SIDES["side:debug"].what, add: (id: string) => () => addSideAfter(id, "side:debug") },
+  { key: "notify", title: SIDES["side:notify"].title, what: SIDES["side:notify"].what, add: (id: string) => () => addSideAfter(id, "side:notify") },
+];
 
 /** Help text without its `code` marks, for one-line hints. */
 function plain(text: string): string {
@@ -329,6 +349,8 @@ function ParamField({ n, p, op, bad, state }: { n: IrNode; p: Param; op: OpDoc |
         label={label}
         error={common.error}
         variables={state.describe?.variables ?? []}
+        units={state.describe?.units?.choices}
+        fromUnits={widget.kind === "units" && widget.from ? state.specs[n.inputs?.[op?.inputs.names.indexOf(widget.from) ?? -1] ?? ""]?.units : undefined}
         commit={(v) => change(setParam(state.graph, n.id, p.name, v))}
       />
     );
@@ -419,7 +441,10 @@ function NodePanel({ n, state }: { n: IrNode; state: State }) {
   for (const name of Object.keys(n.params ?? {})) if (!params.some((p) => p.name === name)) params.push({ name });
   // HTTP readings shows its route and its message itself.
   const live = isLive(n.op);
-  const [main, more] = splitParams(live ? params.filter((p) => !MAPPED.has(p.name)) : params, n, op, bad);
+  // Classes and rates edits its table and units itself.
+  const classes = n.op === "core/reclassify@2";
+  const shown = live ? params.filter((p) => !MAPPED.has(p.name)) : classes ? params.filter((p) => p.name !== "table" && p.name !== "units") : params;
+  const [main, more] = splitParams(shown, n, op, bad);
   const name = state.scenario;
   const swapError = scenarioAt(state.error?.where);
   const swapMine = name && swapError?.[0] === name && swapError[1] === n.id ? state.error : undefined;
@@ -484,6 +509,7 @@ function NodePanel({ n, state }: { n: IrNode; state: State }) {
 
       {(main.length + more.length > 0 || (spec && !isShape)) && (
         <Stack gap="sm">
+          {classes && <ClassesPanel n={n} state={state} />}
           {main.map((p) => (
             <ParamField key={`${n.id}:${p.name}`} n={n} p={p} op={op} bad={p.name === bad} state={state} />
           ))}
@@ -542,11 +568,17 @@ function NodePanel({ n, state }: { n: IrNode; state: State }) {
 
       <ResultCard id={n.id} state={state} />
 
+      {op?.steps && (
+        <Tooltip label="Put this flow's steps in the twin as nodes, to see and change each one" withArrow>
+          <Button variant="light" leftSection={<IconSitemap size={16} />} disabled={state.busy} onClick={() => void splitFlow(n.id)}>
+            Split into steps
+          </Button>
+        </Tooltip>
+      )}
+
       {op?.steps && <FlowSteps n={n} steps={op.steps} state={state} />}
 
       {op?.function && <FunctionCode fn={op.function} />}
-
-      <HttpOut n={n} state={state} />
 
       <NextSteps n={n} state={state} />
 

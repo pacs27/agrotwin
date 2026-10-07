@@ -1,0 +1,9 @@
+# The same rows as core/reclassify@1; the values are rates in L/ha.
+run: true
+inputs:
+  ndvi: { width: 3, height: 2, data: [0.1, 0.3, 0.59, 0.6, null, 0.9] }
+tiles: [1, 256]
+tolerance: 1.0e-12
+outputs:
+  rate:
+    data: [200, 300, 300, 400, null, 400]

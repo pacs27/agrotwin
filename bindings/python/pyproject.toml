@@ -40,6 +40,9 @@ dev = ["pytest>=8", "ruff>=0.8", "pyyaml>=6", "numpy>=1.26", "scikit-learn>=1.5"
 features = ["pyo3/extension-module"]
 python-source = "python"
 module-name = "agrotwin._native"
+# Optimized even for `maturin develop` and `uv run`'s editable build: a debug engine is tens of
+# times slower on rasters (masks, composites), enough to make the editor feel stuck.
+profile = "release"
 # The extension links the system GDAL: `just wheel` (`wheel.py`) bundles it, with the editor.
 auditwheel = "skip"
 exclude = ["**/__pycache__/**"]

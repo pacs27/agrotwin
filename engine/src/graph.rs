@@ -420,7 +420,7 @@ impl Session {
                 check_params(node)?;
                 crate::logic::infer(node, inputs[0])?
             }
-            "core/reclassify@1" => infer_reclassify(node, inputs[0])?,
+            "core/reclassify@1" | "core/reclassify@2" => infer_reclassify(node, inputs[0])?,
             op if crate::rasterops::Relief::of(op, &node.params).is_some() => {
                 infer_relief(node, inputs[0])?
             }
@@ -1140,7 +1140,20 @@ pub fn normalize_node(
                 out.params.insert("min".to_string(), to);
             }
         }
-        "core/reclassify@1" => {
+        "core/reclassify@1" | "core/reclassify@2" => {
+            if let Some(t) = text(&out, "units") {
+                let to = t.trim().to_string();
+                if t != to {
+                    changed.insert(
+                        "units".to_string(),
+                        Rewrite {
+                            from: t,
+                            to: to.clone(),
+                        },
+                    );
+                }
+                out.params.insert("units".to_string(), Value::String(to));
+            }
             if let Some(value) = out.params.get("table") {
                 let to = crate::rasterops::Table::read(value)?.value();
                 if *value != to {
@@ -2941,21 +2954,24 @@ fn infer_strips(node: &Node, input: &Spec) -> Result<Spec, Error> {
     })
 }
 
-/// `core/reclassify@1`: classes, with no units, on the input's grid.
+/// `core/reclassify@1`: classes, with no units, on the input's grid; `core/reclassify@2`: the
+/// same, its values in `units` (rates by class: `kg/ha`), no units when not given.
 fn infer_reclassify(node: &Node, input: &Spec) -> Result<Spec, Error> {
     check_params(node)?;
     let Some(table) = node.params.get("table") else {
         return Err(error(
             Code::InvalidParam,
             "/params/table",
-            "`core/reclassify@1` needs its `table`",
+            format!("`{}` needs its `table`", node.op),
             "set `table: [[null, 0.3, 1], [0.3, 0.6, 2], [0.6, null, 3]]` (min included, max not)",
         ));
     };
     crate::rasterops::Table::read(table)?;
+    let units = optional_str(node, "units")?.unwrap_or("1");
+    Unit::parse(units).map_err(|e| unit_error("/params/units", e))?;
     Ok(Spec {
         variable: None,
-        units: "1".to_string(),
+        units: units.to_string(),
         kind: Kind::Pointwise,
         freq: input.freq.clone(),
         crs: input.crs.clone(),
