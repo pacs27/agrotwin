@@ -928,6 +928,31 @@ class Layer:
     def ruggedness(self) -> Layer:
         return self.twin._new("core/ruggedness@1", [self])
 
+    def wetness(self) -> Layer:
+        """Where the ground stays wet: the topographic wetness index of a DEM in metres."""
+        return self.twin._new("terrain/wetness@1", [self])
+
+    def upslope_area(self) -> Layer:
+        """Where runoff gathers: the area (m2) that drains through each pixel of a DEM."""
+        return self.twin._new("terrain/upslope_area@1", [self])
+
+    def ponding(self) -> Layer:
+        """Where water stands: the depth (m) of each hollow of a DEM, 0 elsewhere."""
+        return self.twin._new("terrain/ponding@1", [self])
+
+    def erosion(
+        self, sca_exponent: float | None = None, slope_exponent: float | None = None
+    ) -> Layer:
+        """Where the soil washes away: the LS factor (sediment transport index) of a DEM."""
+        params = {"sca_exponent": sca_exponent, "slope_exponent": slope_exponent}
+        given = {k: v for k, v in params.items() if v is not None}
+        return self.twin._new("terrain/erosion@1", [self], **given)
+
+    def terrain(self, name: str, **params) -> Layer:
+        """Any other step on this DEM by its name (`streams`, `height_above_stream`,
+        `curvature`, `landforms`...): the op `terrain/<name>@1`."""
+        return self.twin._new(f"terrain/{name}@1", [self], **params)
+
     def per_zone(self, zones: Layer, stat: str | None = None) -> Layer:
         """One value per zone of `zones`: `stat` is mean, sum, min, max, count or a percentile
         (`p75`; `median` is `p50`), from the catalog by default. `.on(zones)` puts the result back

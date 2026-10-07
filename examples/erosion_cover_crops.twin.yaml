@@ -1,0 +1,26 @@
+# Where does an olive grove on a slope need cover crops first? The erosion risk of the ground
+# (the LS factor of the soil loss equation, from the Copernicus DEM) in three classes, low,
+# medium and high, and how much of the field is high risk. A made-up plot near Jaén, synthetic.
+#
+#   just editor examples/erosion_cover_crops.twin.yaml
+ir: agrotwin/1
+
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry:
+        type: Polygon
+        coordinates: [[[-3.795, 37.802], [-3.785, 37.802], [-3.785, 37.81], [-3.795, 37.81], [-3.795, 37.802]]]
+  - { id: around, op: core/buffer@1, inputs: [plot], params: { distance: 300m } }
+  - { id: dem, op: copernicus/dem@1, inputs: [around] }
+  - { id: ls, op: terrain/erosion@1, inputs: [dem] }
+  # LS below 2 is low (1), 2 to 6 medium (2), 6 and above high (3).
+  - id: risk_around
+    op: core/reclassify@1
+    inputs: [ls]
+    params: { table: [[null, 2, 1], [2, 6, 2], [6, null, 3]] }
+  - { id: risk, op: core/mask@1, inputs: [risk_around, plot] }
+  # The share of the field at high risk: 1 where it is, averaged over the field.
+  - { id: high, op: core/expr@1, inputs: [risk], params: { expr: "risk == 3" } }
+  - { id: share_high, op: core/aggregate@1, inputs: [high, plot], params: { dim: space, to: zones, stat: mean } }

@@ -1,0 +1,6 @@
+ir: agrotwin/1
+nodes:
+  - { id: dem, op: core/input@1, params: { units: m, variable: elevation, crs: 25830, resolution: 10m } }
+  # a choice is read in any case and by its other names: `sca` is the area per metre of width
+  - { id: drains, op: terrain/upslope_area@1, inputs: [dem], params: { as: " SCA " } }
+  - { id: bends, op: terrain/curvature@1, inputs: [dem], params: { kind: Contour } }

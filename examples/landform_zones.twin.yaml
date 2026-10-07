@@ -1,0 +1,22 @@
+# Which parts of the field are ridges, slopes or hollows? Each pixel of the field as one of ten
+# landforms (geomorphons: flat, peak, ridge, shoulder, spur, slope, hollow, footslope, valley,
+# pit) and how high it sits against the ground around it (topographic position). Ridges dry first
+# and hollows hold water and cold air: zones for sampling, irrigation or frost. A made-up plot
+# near Jaén, synthetic.
+#
+#   just editor examples/landform_zones.twin.yaml
+ir: agrotwin/1
+
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry:
+        type: Polygon
+        coordinates: [[[-3.795, 37.802], [-3.785, 37.802], [-3.785, 37.81], [-3.795, 37.81], [-3.795, 37.802]]]
+  - { id: around, op: core/buffer@1, inputs: [plot], params: { distance: 300m } }
+  - { id: dem, op: copernicus/dem@1, inputs: [around] }
+  - { id: forms_around, op: terrain/landforms@1, inputs: [dem], params: { search: 300, flatness: 1 } }
+  - { id: position_around, op: terrain/position@1, inputs: [dem], params: { radius: 150 } }
+  - { id: landforms, op: core/mask@1, inputs: [forms_around, plot] }
+  - { id: position, op: core/mask@1, inputs: [position_around, plot] }

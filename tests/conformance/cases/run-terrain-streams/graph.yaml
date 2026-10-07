@@ -1,0 +1,7 @@
+ir: agrotwin/1
+nodes:
+  - { id: dem, op: core/input@1, params: { units: m, variable: elevation, crs: 25830, resolution: 10m, bbox: [500000, 4600000, 500050, 4600030] } }
+  - { id: stream, op: terrain/streams@1, inputs: [dem], params: { min_area: 500 } }
+  - { id: above, op: terrain/height_above_stream@1, inputs: [dem], params: { min_area: 500 } }
+  - { id: far, op: terrain/distance_to_stream@1, inputs: [dem], params: { min_area: 500 } }
+  - { id: way, op: terrain/flow_direction@1, inputs: [dem] }

@@ -100,6 +100,14 @@ pub struct Op {
     /// it still run; a palette leaves it out (`sentinel2/ndvi@1` → `sentinel2/l2a@1`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaced_by: Option<&'static str>,
+    /// Whether a palette lists the op only when someone searches for it (or marks it as a
+    /// favourite): a specialist step, found by name or tag, not browsed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub search_only: bool,
+    /// Other words someone may look for the op by: what it is for, synonyms, the names other
+    /// tools give it (`runoff`, `USLE`, `NDVI`). The palette searches them and shows them.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub tags: &'static [&'static str],
     /// What the op is for, in plain words, with an example.
     pub help: String,
     pub summary: String,
@@ -255,6 +263,12 @@ pub const GROUPS: &[(&str, &str, &str, &str)] = &[
         "Slope, aspect, hillshade and ruggedness of any elevation raster.",
     ),
     (
+        "raster_hydrology",
+        "raster",
+        "Water on the ground",
+        "Where water gathers, stands, runs and washes the soil away, from an elevation raster; search for more (streams, flow direction, height above stream).",
+    ),
+    (
         "raster_projections",
         "raster",
         "Raster projections and extraction",
@@ -290,6 +304,480 @@ fn placed(key: &'static str) -> (&'static str, Option<&'static str>) {
 
 /// Ops a palette lists in a second sector too.
 const ALSO: &[(&str, &[&str])] = &[];
+
+/// Other words each op is looked for by (see [`Op::tags`]): what it is for, synonyms and the
+/// names other tools give it. Ops not listed have their own (`terrain/*`) or none.
+const TAGS: &[(&str, &[&str])] = &[
+    (
+        "core/const@1",
+        &[
+            "constant",
+            "number",
+            "value",
+            "parameter",
+            "threshold",
+            "price",
+        ],
+    ),
+    (
+        "core/input@1",
+        &[
+            "data", "import", "upload", "GeoTIFF", "raster", "points", "samples", "sensor",
+            "my data",
+        ],
+    ),
+    (
+        "core/focal_mean@1",
+        &["smooth", "average", "mean filter", "blur", "noise"],
+    ),
+    ("core/add@1", &["sum", "plus", "calculator", "math"]),
+    (
+        "core/mul@1",
+        &["multiply", "times", "product", "calculator", "math"],
+    ),
+    (
+        "core/convert@1",
+        &["units", "convert", "UCUM", "kg/ha", "mm"],
+    ),
+    (
+        "core/expr@1",
+        &[
+            "formula",
+            "expression",
+            "calculator",
+            "math",
+            "index",
+            "band math",
+            "map algebra",
+        ],
+    ),
+    (
+        "core/where@1",
+        &[
+            "if",
+            "then",
+            "else",
+            "condition",
+            "threshold",
+            "mask",
+            "classify",
+        ],
+    ),
+    ("core/clip@1", &["limit", "clamp", "min", "max", "cap"]),
+    (
+        "core/aggregate@1",
+        &[
+            "summary",
+            "statistics",
+            "mean",
+            "sum",
+            "per zone",
+            "zonal statistics",
+            "per field",
+            "over time",
+            "total",
+        ],
+    ),
+    (
+        "core/resample@1",
+        &[
+            "time",
+            "daily",
+            "hourly",
+            "interpolate",
+            "gaps",
+            "frequency",
+        ],
+    ),
+    (
+        "core/resample@2",
+        &[
+            "time",
+            "daily",
+            "hourly",
+            "interpolate",
+            "gaps",
+            "frequency",
+        ],
+    ),
+    (
+        "core/composite@1",
+        &[
+            "time",
+            "median",
+            "cloud free",
+            "mosaic",
+            "season",
+            "max NDVI",
+        ],
+    ),
+    (
+        "core/persist@1",
+        &["time", "duration", "held", "alarm", "for hours", "debounce"],
+    ),
+    (
+        "core/latch@1",
+        &[
+            "alarm",
+            "hysteresis",
+            "on off",
+            "switch",
+            "irrigation",
+            "frost",
+        ],
+    ),
+    (
+        "core/changed@1",
+        &["change", "difference", "event", "jump", "alert"],
+    ),
+    (
+        "core/by_month@1",
+        &[
+            "monthly",
+            "calendar",
+            "season",
+            "crop coefficient",
+            "Kc curve",
+            "month of the year",
+        ],
+    ),
+    (
+        "core/water_balance@1",
+        &[
+            "irrigation",
+            "soil water",
+            "bucket",
+            "depletion",
+            "FAO-56",
+            "when to irrigate",
+            "dose",
+        ],
+    ),
+    (
+        "core/regrid@1",
+        &["resample", "resolution", "pixel size", "align", "grid"],
+    ),
+    (
+        "core/on@1",
+        &[
+            "interpolate",
+            "IDW",
+            "nearest",
+            "points to raster",
+            "soil samples",
+            "rasterize",
+        ],
+    ),
+    (
+        "core/on@2",
+        &[
+            "interpolate",
+            "IDW",
+            "kriging",
+            "nearest",
+            "points to raster",
+            "soil samples",
+            "rasterize",
+            "yield map",
+        ],
+    ),
+    (
+        "core/reproject@1",
+        &["projection", "CRS", "EPSG", "UTM", "warp"],
+    ),
+    (
+        "core/sample@1",
+        &[
+            "points",
+            "extract",
+            "sample",
+            "values at points",
+            "soil samples",
+        ],
+    ),
+    (
+        "core/clean@1",
+        &[
+            "yield",
+            "yield monitor",
+            "harvest",
+            "outliers",
+            "filter",
+            "combine",
+        ],
+    ),
+    (
+        "core/shape@1",
+        &[
+            "field", "boundary", "parcel", "polygon", "draw", "plot", "GeoJSON",
+        ],
+    ),
+    (
+        "core/union@1",
+        &["join", "merge", "dissolve", "fields", "combine shapes"],
+    ),
+    (
+        "core/intersection@1",
+        &["overlap", "common", "clip", "shapes"],
+    ),
+    (
+        "core/difference@1",
+        &["cut out", "remove", "erase", "subtract shapes"],
+    ),
+    (
+        "core/buffer@1",
+        &[
+            "grow", "shrink", "margin", "setback", "headland", "distance",
+        ],
+    ),
+    (
+        "core/mask@1",
+        &["clip", "crop", "cut", "field boundary", "extract by mask"],
+    ),
+    (
+        "core/management_zones@1",
+        &[
+            "zones",
+            "variable rate",
+            "VRA",
+            "k-means",
+            "clusters",
+            "prescription",
+        ],
+    ),
+    (
+        "code/python@1",
+        &["code", "script", "Python", "numpy", "custom"],
+    ),
+    ("core/sym_difference@1", &["xor", "shapes", "outside both"]),
+    ("core/convex_hull@1", &["hull", "outline", "shapes"]),
+    (
+        "core/simplify@1",
+        &["generalise", "fewer vertices", "smooth outline"],
+    ),
+    ("core/envelope@1", &["bounding box", "extent", "rectangle"]),
+    ("core/fill_holes@1", &["holes", "gaps", "rings"]),
+    (
+        "core/reclassify@1",
+        &["classes", "ranges", "table", "categories", "thresholds"],
+    ),
+    (
+        "core/focal@1",
+        &[
+            "neighbourhood",
+            "window",
+            "moving window",
+            "filter",
+            "max",
+            "min",
+            "std",
+            "texture",
+        ],
+    ),
+    (
+        "core/peaks@1",
+        &[
+            "trees",
+            "tree tops",
+            "local maxima",
+            "crowns",
+            "count",
+            "olive trees",
+        ],
+    ),
+    (
+        "core/strips@1",
+        &[
+            "trial",
+            "strips",
+            "experiment",
+            "on-farm trial",
+            "prescription",
+            "rates",
+        ],
+    ),
+    (
+        "core/regions@1",
+        &["patches", "connected", "clumps", "label", "segments"],
+    ),
+    (
+        "core/fill_nodata@1",
+        &["gaps", "holes", "missing", "interpolate", "nodata"],
+    ),
+    (
+        "core/slope@1",
+        &[
+            "terrain",
+            "steepness",
+            "gradient",
+            "degrees",
+            "DEM",
+            "relief",
+        ],
+    ),
+    (
+        "core/aspect@1",
+        &[
+            "terrain",
+            "orientation",
+            "facing",
+            "north",
+            "south",
+            "sun",
+            "DEM",
+        ],
+    ),
+    (
+        "core/hillshade@1",
+        &["terrain", "shaded relief", "shadow", "3D", "DEM", "relief"],
+    ),
+    (
+        "core/ruggedness@1",
+        &["terrain", "TRI", "roughness", "relief", "DEM"],
+    ),
+    (
+        "http/webhook@1",
+        &["live", "sensor", "IoT", "HTTP", "POST", "readings", "probe"],
+    ),
+    (
+        "mqtt/subscribe@1",
+        &[
+            "live", "sensor", "IoT", "MQTT", "readings", "probe", "LoRaWAN", "TTN",
+        ],
+    ),
+    (
+        "copernicus/dem@1",
+        &[
+            "elevation",
+            "DEM",
+            "height",
+            "terrain",
+            "altitude",
+            "relief",
+            "30 m",
+        ],
+    ),
+    (
+        "hls/v2@1",
+        &[
+            "satellite",
+            "NDVI",
+            "Landsat",
+            "Sentinel-2",
+            "harmonized",
+            "vegetation",
+        ],
+    ),
+    (
+        "landsat/c2l2@1",
+        &[
+            "satellite",
+            "NDVI",
+            "land surface temperature",
+            "thermal",
+            "vegetation",
+            "USGS",
+        ],
+    ),
+    (
+        "nasapower/daily@1",
+        &[
+            "weather",
+            "climate",
+            "history",
+            "rain",
+            "temperature",
+            "radiation",
+            "since 1981",
+        ],
+    ),
+    (
+        "openmeteo/et0@1",
+        &[
+            "weather",
+            "evapotranspiration",
+            "ET0",
+            "irrigation",
+            "water balance",
+            "FAO-56",
+        ],
+    ),
+    (
+        "openmeteo/rain@1",
+        &["weather", "rain", "precipitation", "rainfall", "forecast"],
+    ),
+    (
+        "openmeteo/tmax@1",
+        &["weather", "temperature", "heat", "forecast"],
+    ),
+    (
+        "openmeteo/tmin@1",
+        &["weather", "temperature", "frost", "cold", "forecast"],
+    ),
+    (
+        "pnoa/lidar@1",
+        &[
+            "LiDAR",
+            "elevation",
+            "DEM",
+            "DSM",
+            "canopy height",
+            "trees",
+            "Spain",
+            "IGN",
+        ],
+    ),
+    (
+        "pnoa/ortho@1",
+        &[
+            "aerial",
+            "orthophoto",
+            "RGB",
+            "photo",
+            "trees",
+            "Spain",
+            "IGN",
+        ],
+    ),
+    (
+        "sentinel1/rtc@1",
+        &[
+            "satellite",
+            "radar",
+            "SAR",
+            "clouds",
+            "VV",
+            "VH",
+            "moisture",
+        ],
+    ),
+    (
+        "sentinel2/l2a@1",
+        &[
+            "satellite",
+            "NDVI",
+            "NDRE",
+            "EVI",
+            "vegetation",
+            "vigour",
+            "bands",
+            "imagery",
+            "ESA",
+        ],
+    ),
+    (
+        "sentinel2/ndvi@1",
+        &["satellite", "NDVI", "vegetation", "vigour"],
+    ),
+    (
+        "agrotwin/count_trees@1",
+        &["trees", "count", "olive", "orchard", "census", "LiDAR"],
+    ),
+    (
+        "agrotwin/sown_crops@1",
+        &["crops", "sown", "land use", "SIGPAC", "classification"],
+    ),
+];
 
 /// The QGIS Processing algorithm each built-in op does the same as, so someone who knows QGIS
 /// finds it by that name (the palette searches it).
@@ -588,6 +1076,8 @@ fn op(name: &str, summary: &str, kinds: &[Kind], mut inputs: Inputs, params: Vec
         also: ALSO.iter().find(|a| a.0 == name).map_or(&[], |a| a.1),
         qgis: QGIS.iter().find(|q| q.0 == name).map(|q| q.1),
         replaced_by: None,
+        search_only: false,
+        tags: &[],
         help: help.to_string(),
         summary: summary.to_string(),
         kinds: kinds.to_vec(),
@@ -1795,8 +2285,17 @@ pub fn connector_ops() -> &'static [Op] {
     OPS.get_or_init(build_connectors)
 }
 
+/// The `terrain/*` ops ([`crate::hydro`]).
+pub fn terrain_ops() -> &'static [Op] {
+    static OPS: OnceLock<Vec<Op>> = OnceLock::new();
+    OPS.get_or_init(crate::hydro::docs)
+}
+
 fn plugin_op(registry: &Registry, id: &str) -> Option<Op> {
     if let Some(op) = connector_ops().iter().find(|o| o.op == id) {
+        return Some(op.clone());
+    }
+    if let Some(op) = terrain_ops().iter().find(|o| o.op == id) {
         return Some(op.clone());
     }
     let plugin = registry.get(id)?;
@@ -1824,6 +2323,8 @@ fn plugin_op(registry: &Registry, id: &str) -> Option<Op> {
         also: &[],
         qgis: None,
         replaced_by: None,
+        search_only: false,
+        tags: &[],
         help: about.map(|a| a.help.clone()).unwrap_or_default(),
         summary: String::new(),
         kinds: Vec::new(),
@@ -1936,6 +2437,8 @@ fn model_op(id: &str, manifest: &crate::plugin::Manifest, card: &crate::model::M
         also: &[],
         qgis: None,
         replaced_by: None,
+        search_only: false,
+        tags: &[],
         summary: help.clone(),
         help,
         kinds: Vec::new(),
@@ -1967,6 +2470,9 @@ pub fn describe(catalog: &Catalog, plugins: &Arc<Registry>) -> Value {
             .filter_map(|id| plugins.flow(id))
             .map(|f| crate::flow::describe(f)),
     );
+    for op in ops.iter_mut().filter(|o| o.tags.is_empty()) {
+        op.tags = TAGS.iter().find(|t| t.0 == op.op).map_or(&[], |t| t.1);
+    }
     let variables: Vec<Value> = catalog
         .iter()
         .map(|v| {
@@ -2037,7 +2543,18 @@ mod tests {
         for (id, ..) in ABOUT {
             assert!(builtin(id).is_some(), "{id} is not a built-in op");
         }
-        for op in builtin_ops().iter().chain(connector_ops()) {
+        let plugins = Arc::new(Registry::new());
+        for (id, tags) in TAGS {
+            let known = builtin(id).is_some()
+                || connector_ops().iter().any(|o| o.op == *id)
+                || plugins.flow(id).is_some();
+            assert!(known && !tags.is_empty(), "{id} is tagged but is not an op");
+        }
+        for op in builtin_ops()
+            .iter()
+            .chain(connector_ops())
+            .chain(terrain_ops())
+        {
             assert!(!op.summary.is_empty() && !op.kinds.is_empty(), "{}", op.op);
             assert!(!op.title.is_empty() && !op.help.is_empty(), "{}", op.op);
             assert!(

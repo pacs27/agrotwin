@@ -1,0 +1,28 @@
+# Where does water gather, stand and run on the field? A field (a made-up olive plot near Jaén,
+# synthetic), the Copernicus DEM around it, and four maps of water on the ground, cut to the field:
+# where the soil stays wet (wetness index), where runoff gathers (upslope area), where water
+# stands after rain (ponding) and where the soil washes away (erosion risk, the LS factor).
+#
+#   just editor examples/water_on_the_ground.twin.yaml
+ir: agrotwin/1
+
+nodes:
+  # The field: draw your own with "Draw on map", or load a GeoJSON with "Load file".
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry:
+        type: Polygon
+        coordinates: [[[-3.795, 37.802], [-3.785, 37.802], [-3.785, 37.81], [-3.795, 37.81], [-3.795, 37.802]]]
+  # Water runs in from the ground around the field: the DEM reaches 300 m past it.
+  - { id: around, op: core/buffer@1, inputs: [plot], params: { distance: 300m } }
+  - { id: dem, op: copernicus/dem@1, inputs: [around] }
+  - { id: wet_around, op: terrain/wetness@1, inputs: [dem] }
+  - { id: runoff_around, op: terrain/upslope_area@1, inputs: [dem] }
+  - { id: ponds_around, op: terrain/ponding@1, inputs: [dem] }
+  - { id: erosion_around, op: terrain/erosion@1, inputs: [dem] }
+  # The four maps, only inside the field.
+  - { id: wetness, op: core/mask@1, inputs: [wet_around, plot] }
+  - { id: runoff, op: core/mask@1, inputs: [runoff_around, plot] }
+  - { id: ponding, op: core/mask@1, inputs: [ponds_around, plot] }
+  - { id: erosion, op: core/mask@1, inputs: [erosion_around, plot] }

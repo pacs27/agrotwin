@@ -30,4 +30,5 @@ entry:
   sector: raster
   group: raster_analysis
   qgis: K-means clustering
+  tags: [zones, variable rate, VRA, k-means, clusters, prescription]
   help: Splits the field into a few zones that behave alike, from one or more maps; zone 1 is where values are lowest.

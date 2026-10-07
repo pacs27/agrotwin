@@ -295,3 +295,23 @@ def test_the_qgis_raster_ops():
     assert classes.spec["units"] == "1"
     w, h, data = classes.load({"dem": [[90.0, 100.0, 120.0]] * 3})
     assert (w, h, data) == (3, 3, [1.0, 2.0, 2.0] * 3)
+
+
+def test_water_on_the_ground():
+    tw = Twin()
+    grid = {"crs": 25830, "resolution": "10m", "bbox": [500000, 4600000, 500050, 4600050]}
+    dem = tw.input("dem", "m", variable="elevation", **grid)
+    assert dem.wetness().spec["units"] == "1"
+    assert dem.upslope_area().spec["units"] == "m2"
+    assert dem.erosion(slope_exponent=1.4).spec["units"] == "1"
+    # Ground falling west, a hollow 3 m deep in the middle: water stands 3 m there.
+    ground = [[10.0, 11.0, 12.0, 13.0, 14.0] for _ in range(5)]
+    ground[2][2] = 8.0
+    w, h, data = dem.ponding().load({"dem": ground})
+    assert (w, h) == (5, 5) and data[12] == pytest.approx(3.0) and sum(data) == pytest.approx(3.0)
+    filled = dem.terrain("fill_depressions")
+    assert filled.spec["units"] == "m"
+    assert filled.load({"dem": ground})[2][12] == pytest.approx(11.0)
+    assert dem.terrain("curvature", kind="Contour").spec["units"] == "m-1"
+    with pytest.raises(agrotwin.AgrotwinError, match="as"):
+        dem.terrain("upslope_area", **{"as": "volume"})

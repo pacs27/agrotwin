@@ -1,0 +1,23 @@
+# Which parts of the field flood or stay wet first? The streams and drains of the ground (where
+# 2 ha or more drain through), how high each pixel is above the one it drains to (HAND), and the
+# low ground within 1 m of it: the first to waterlog. A made-up plot near Jaén, synthetic.
+#
+#   just editor examples/waterlogging_near_drains.twin.yaml
+ir: agrotwin/1
+
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry:
+        type: Polygon
+        coordinates: [[[-3.795, 37.802], [-3.785, 37.802], [-3.785, 37.81], [-3.795, 37.81], [-3.795, 37.802]]]
+  - { id: around, op: core/buffer@1, inputs: [plot], params: { distance: 500m } }
+  - { id: dem, op: copernicus/dem@1, inputs: [around] }
+  - { id: drains, op: terrain/streams@1, inputs: [dem], params: { min_area: 20000 } }
+  - { id: above_drain, op: terrain/height_above_stream@1, inputs: [dem], params: { min_area: 20000 } }
+  - { id: to_drain, op: terrain/distance_to_stream@1, inputs: [dem], params: { min_area: 20000 } }
+  # 1 where the ground is less than 1 m above its drain.
+  - { id: one_metre, op: core/const@1, params: { value: 1, units: m } }
+  - { id: low_around, op: core/expr@1, inputs: [above_drain, one_metre], params: { expr: "above_drain < one_metre" } }
+  - { id: low_ground, op: core/mask@1, inputs: [low_around, plot] }

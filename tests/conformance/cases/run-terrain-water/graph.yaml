@@ -1,0 +1,7 @@
+ir: agrotwin/1
+nodes:
+  - { id: dem, op: core/input@1, params: { units: m, variable: elevation, crs: 25830, resolution: 10m, bbox: [500000, 4600000, 500050, 4600050] } }
+  - { id: pond, op: terrain/ponding@1, inputs: [dem] }
+  - { id: filled, op: terrain/fill_depressions@1, inputs: [dem] }
+  - { id: drains, op: terrain/upslope_area@1, inputs: [dem] }
+  - { id: pixels, op: terrain/upslope_area@1, inputs: [dem], params: { as: cells } }

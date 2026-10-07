@@ -20,6 +20,7 @@ pub mod grid;
 #[cfg(feature = "gdal")]
 pub mod hls;
 pub mod hub;
+pub mod hydro;
 pub mod inject;
 pub mod ir;
 pub mod isoxml;

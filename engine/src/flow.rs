@@ -404,6 +404,8 @@ pub fn describe(flow: &Flow) -> describe::Op {
         also: &[],
         qgis: None,
         replaced_by: None,
+        search_only: false,
+        tags: &[],
         help: flow.help.clone(),
         function: None,
         summary: flow.summary.clone(),

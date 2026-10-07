@@ -5,5 +5,5 @@ specs:
   rain: {kind: source, variable: rain, units: mm, freq: P1D, crs: "EPSG:32630", resolution: 10m}
 normalized:
   green: {start: now-P30D, end: now}
-  green_too: {start: now-P1W, end: "2026-09-30T00:00:00Z"}
+  green_too: {start: now-P1W, end: "2099-12-31T00:00:00Z"}
   rain: {start: now-P2D}

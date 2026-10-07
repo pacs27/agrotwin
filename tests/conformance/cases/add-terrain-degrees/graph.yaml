@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: dem, op: core/input@1, params: { units: m, variable: elevation, crs: 4326, resolution: 0.001deg, bbox: [-4.003, 37.000, -4.000, 37.003] } }
+  # water flows over metres: a grid in degrees is refused, with how to reproject it
+  - { id: wet, op: terrain/wetness@1, inputs: [dem] }

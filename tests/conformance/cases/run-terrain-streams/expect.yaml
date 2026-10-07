@@ -1,0 +1,21 @@
+# A plane falling 1 m per 10 m pixel to the west, 5 pixels wide: every pixel runs straight west
+# (32 in the D8 numbering), and only the west column gathers 500 m² (5 pixels), so it is the
+# stream. Each pixel is as many metres above it as it is pixels away, and runs 10 m per pixel to
+# reach it; the stream itself leaves the raster (0).
+run: true
+inputs:
+  dem:
+    width: 5
+    height: 3
+    data: [10, 11, 12, 13, 14, 10, 11, 12, 13, 14, 10, 11, 12, 13, 14]
+tiles: [1, 256]
+tolerance: 1.0e-9
+outputs:
+  stream:
+    data: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0]
+  above:
+    data: [0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0, 1, 2, 3, 4]
+  far:
+    data: [0, 10, 20, 30, 40, 0, 10, 20, 30, 40, 0, 10, 20, 30, 40]
+  way:
+    data: [0, 32, 32, 32, 32, 0, 32, 32, 32, 32, 0, 32, 32, 32, 32]

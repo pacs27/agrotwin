@@ -27,4 +27,5 @@ entry:
   sector: raster
   group: raster_calculator
   qgis: Raster calculator (min / max)
+  tags: [limit, clamp, min, max, cap]
   help: Keeps values between a lowest and a highest one, for example a dose between 0 and 200 kg/ha.

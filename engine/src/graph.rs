@@ -1284,6 +1284,7 @@ pub fn normalize_node(
                 .insert("points".to_string(), points::points_value(&list));
         }
     }
+    crate::hydro::normalize(&mut out, &mut changed);
     Ok((out, changed))
 }
 
