@@ -1,0 +1,30 @@
+# Field segmentation without a model: a cloud-free NDVI composite of spring 2026 over an area of
+# cereal fields west of Écija (Sevilla), the green pixels (NDVI above 0.5) and each patch of them
+# as a numbered field of at least half a hectare. Save `fields` as GeoJSON to get one polygon per
+# field with its area. (The model-based `agrotwin/field_boundaries@1` flow separates touching
+# fields better; it runs once its model is published.)
+ir: agrotwin/1
+nodes:
+  - id: area
+    op: core/shape@1
+    params:
+      geometry:
+        type: Polygon
+        coordinates: [[[-5.2, 37.53], [-5.18, 37.53], [-5.18, 37.545], [-5.2, 37.545], [-5.2, 37.53]]]
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [area]
+    params: { start: "2026-03-01", end: "2026-04-30", cloud_max: 30 }
+  # One image out of the season: each pixel the median of its clear values.
+  - id: spring
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p50 }
+  - id: crop
+    op: core/expr@1
+    inputs: [spring]
+    params: { expr: "spring > 0.5" }
+  - id: fields
+    op: core/regions@1
+    inputs: [crop]
+    params: { value: 1, min_area: "5000 m2" }

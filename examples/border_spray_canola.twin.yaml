@@ -1,0 +1,57 @@
+# Spray only the edge of the field: flea beetles move into canola from the field edges in spring,
+# so the Canola Council of Canada suggests spraying just the edges when they are the only part
+# over the threshold. The field shrunk by the border width, taken away from the field, leaves a
+# ring; the insecticide rate goes there and nowhere else. Set the width (the `inner` step: one
+# or two boom widths, as a negative distance) and the rate. `edge_rate` is the prescription in
+# L/ha, nothing inside (select it, Shapefile, Download: the sprayer's section control shuts off
+# the middle); `total` the litres to buy. A canola quarter section near Saskatoon (Saskatchewan),
+# the one that bloomed yellow in `canola_bloom`. The scenario `whole_field` sprays it all, to
+# compare.
+ir: agrotwin/1
+scenarios:
+  whole_field: { edge_rate: { layer: everywhere } }
+nodes:
+  - id: field
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-106.4307, 52.0349], [-106.4200, 52.0349], [-106.4200, 52.0420], [-106.4307, 52.0420], [-106.4307, 52.0349]]] }
+  # What you set.
+  - id: inner
+    op: core/buffer@1
+    inputs: [field]
+    params: { distance: "-36m" }
+  - { id: rate, op: core/const@1, params: { value: 0.1, units: L/ha } }
+  # Each Sentinel-2 pixel is 10 m x 10 m.
+  - { id: pixel_area, op: core/const@1, params: { value: 100, units: m2 } }
+  - id: edge
+    op: core/difference@1
+    inputs: [field, inner]
+  # The crop in June; it gives the map its grid.
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [field]
+    params: { start: "2026-05-25", end: "2026-06-30", cloud_max: 30 }
+  - id: crop
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p50 }
+  # The rate on every pixel of the map (`crop > -1` is 1 wherever the map has a value).
+  - id: everywhere
+    op: core/expr@1
+    inputs: [crop, rate]
+    params: { expr: "rate * (crop > -1)" }
+  - id: edge_rate
+    op: core/mask@1
+    inputs: [everywhere, edge]
+  - id: per_pixel
+    op: core/expr@1
+    inputs: [edge_rate, pixel_area]
+    params: { expr: "edge_rate * pixel_area" }
+  - id: per_pixel_l
+    op: core/convert@1
+    inputs: [per_pixel]
+    params: { to: L }
+  - id: total
+    op: core/aggregate@1
+    inputs: [per_pixel_l, field]
+    params: { dim: space, to: zones, stat: sum }

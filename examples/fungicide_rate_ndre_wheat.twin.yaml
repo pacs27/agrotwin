@@ -1,0 +1,46 @@
+# Fungicide on wheat at flag leaf (T2), dosed by canopy from the red edge. A thick canopy holds
+# more leaf to protect and more disease, a thin one needs less product. The red-edge index (NDRE)
+# of the last two weeks, which keeps rising where NDVI saturates in a closed canopy; the pixels no
+# clear image saw filled from their neighbours; `full_rate` where NDRE reaches `dense` and
+# `reduced_rate` elsewhere, in L/ha of product; and `product_total` the litres to buy. Made-up
+# wheat field in the Beauce near Chartres.
+ir: agrotwin/1
+
+nodes:
+  - id: field
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[1.540, 48.350], [1.552, 48.350], [1.552, 48.357], [1.540, 48.357], [1.540, 48.350]]] }
+  - id: ndre
+    op: sentinel2/l2a@1
+    inputs: [field]
+    params: { start: "now-P14D", end: "now", product: ndre, cloud_max: 40 }
+  - id: canopy
+    op: core/composite@1
+    inputs: [ndre]
+    params: { stat: max }
+  - id: canopy_filled
+    op: core/fill_nodata@1
+    inputs: [canopy]
+    params: { radius: 5 }
+  - { id: dense, op: core/const@1, params: { value: 0.35 } }
+  - id: thick
+    op: core/expr@1
+    inputs: [canopy_filled, dense]
+    params: { expr: "canopy_filled >= dense" }
+  - { id: full_rate, op: core/const@1, params: { value: 1, units: L/ha } }
+  - { id: reduced_rate, op: core/const@1, params: { value: 0.7, units: L/ha } }
+  - id: rate
+    op: core/where@1
+    inputs: [thick, full_rate, reduced_rate]
+  # Each Sentinel-2 pixel is 100 m²: the product it takes, added up over the field.
+  - { id: pixel_area, op: core/const@1, params: { value: 100, units: m2 } }
+  - id: product_per_pixel
+    op: core/expr@1
+    inputs: [rate, pixel_area]
+    params: { expr: "rate * pixel_area" }
+  - { id: product_per_pixel_l, op: core/convert@1, inputs: [product_per_pixel], params: { to: L } }
+  - id: product_total
+    op: core/aggregate@1
+    inputs: [product_per_pixel_l, field]
+    params: { dim: space, to: zones, stat: sum }

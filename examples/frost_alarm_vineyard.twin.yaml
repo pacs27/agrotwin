@@ -1,0 +1,39 @@
+# A frost alarm for a vineyard after budbreak: a message each morning that the night froze. Young
+# shoots die at about -1 °C, so a night whose lowest temperature (Open-Meteo, at 2 m) falls below
+# `frost` is a frost night; `frost_nights` counts them per week, to see how the spring went. Run
+# it as a service and it checks every morning at 7:00 (UTC) and writes to the grower:
+#
+#   uv run --project bindings/python agrotwin run examples/frost_alarm_vineyard.twin.yaml
+#
+# Email goes through the SMTP server in AGROTWIN_SMTP_HOST (and _PORT, _USERNAME, _PASSWORD,
+# _FROM); change the address to yours. A made-up vineyard near Laguardia (Rioja Alavesa).
+ir: agrotwin/1
+
+nodes:
+  - id: vineyard
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-2.592, 42.548], [-2.586, 42.548], [-2.586, 42.552], [-2.592, 42.552], [-2.592, 42.548]]] }
+  # The lowest temperature of each day, over the last three weeks.
+  - id: tmin
+    op: openmeteo/tmin@1
+    inputs: [vineyard]
+    params: { start: "now-P21D", end: "now" }
+  # Below this the green shoots freeze.
+  - { id: frost, op: core/const@1, params: { value: -1, units: Cel } }
+  # 1 on a night that froze, 0 on the others.
+  - id: frost_night
+    op: core/expr@1
+    inputs: [tmin, frost]
+    params: { expr: "tmin < frost" }
+  - id: frost_nights
+    op: core/aggregate@1
+    inputs: [frost_night]
+    params: { dim: time, to: P1W, stat: sum }
+
+triggers:
+  # Every morning at 7:00, a message when the last night froze.
+  - "on": frost_night
+    every: "R/1970-01-01T07:00:00Z/P1D"
+    layer: frost_night
+    notify: [{ to: "mailto:grower@example.com", message: "Frost last night in the vineyard: check the shoots." }]

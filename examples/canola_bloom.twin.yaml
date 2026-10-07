@@ -1,0 +1,39 @@
+# Which fields are canola in bloom? Flowering canola turns the prairie bright yellow: much more
+# green than blue light comes back, so the Normalized Difference Yellowness Index
+# NDYI = (green - blue) / (green + blue) jumps (Sulik and Long, 2016). Its highest July value marks
+# the canola, and a pixel's NDYI tracks how many flowers it has, which predicts the yield. An area
+# near Saskatoon (Saskatchewan).
+ir: agrotwin/1
+nodes:
+  - id: area
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-106.45, 52.0], [-106.35, 52.0], [-106.35, 52.06], [-106.45, 52.06], [-106.45, 52.0]]] }
+  - id: green
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: green, start: "2025-07-01", end: "2025-07-31", cloud_max: 20 }
+  - id: blue
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: blue, start: "2025-07-01", end: "2025-07-31", cloud_max: 20 }
+  - id: ndyi
+    op: core/expr@1
+    inputs: [green, blue]
+    params: { expr: "(green - blue) / (green + blue)" }
+  - id: peak_bloom
+    op: core/composite@1
+    inputs: [ndyi]
+    params: { stat: p90 }
+  - id: canola
+    op: core/expr@1
+    inputs: [peak_bloom]
+    params: { expr: "peak_bloom > 0.3" }
+  - id: canola_fields
+    op: core/regions@1
+    inputs: [canola]
+    params: { value: 1, min_area: 20000m2 }
+  - id: canola_share
+    op: core/aggregate@1
+    inputs: [canola, area]
+    params: { dim: space, to: zones, stat: mean }

@@ -1,0 +1,34 @@
+# Your own equation in Python: a vigor index from Sentinel-2 bands, then the gap between each
+# pixel and its neighbourhood (where a tree does worse than those around it). The code runs in
+# the operating system's sandbox: it can only compute. Made-up olive plot near Baena.
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry:
+        type: Polygon
+        coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
+  - id: nir
+    op: sentinel2/l2a@1
+    inputs: [plot]
+    params: { start: "2026-09-01", end: "2026-09-30", cloud_max: 20, product: nir }
+  - id: red
+    op: sentinel2/l2a@1
+    inputs: [plot]
+    params: { start: "2026-09-01", end: "2026-09-30", cloud_max: 20, product: red }
+  - id: rededge
+    op: sentinel2/l2a@1
+    inputs: [plot]
+    params: { start: "2026-09-01", end: "2026-09-30", cloud_max: 20, product: rededge1 }
+  # MTCI-like chlorophyll index, smoothed, minus the pixel itself: positive where a pixel lags.
+  - id: vigor_gap
+    op: code/python@1
+    inputs: [nir, red, rededge]
+    params:
+      units: "1"
+      code: |
+        index = (nir - rededge) / (rededge - red + 1e-6)
+        index = np.clip(index, 0, 10)
+        around = ndimage.uniform_filter(np.nan_to_num(index), 5)
+        return np.where(np.isnan(index), np.nan, around - index)

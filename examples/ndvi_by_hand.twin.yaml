@@ -26,3 +26,8 @@ nodes:
     op: core/expr@1
     inputs: [nir, red]
     params: { expr: "(nir - red) / (nir + red)" }
+  # SAVI: the same bands, corrected for the soil that shows between sparse trees.
+  - id: savi
+    op: core/expr@1
+    inputs: [nir, red]
+    params: { expr: "1.5 * (nir - red) / (nir + red + 0.5)" }

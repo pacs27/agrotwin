@@ -1,5 +1,5 @@
 # How many trees in any plot, asked over HTTP: a request brings the plot and the answer is the
-# count. It is `count_trees.twin.yaml` with an endpoint: the drawn plot (a made-up one over an
+# count. It is `count_trees.twin.yaml` (the same steps) with an endpoint: the drawn plot (a made-up one over an
 # olive grove near Baena, Córdoba) is the example, and the answer when a request brings none.
 #
 #   uv run --project bindings/python agrotwin run examples/count_trees_http.twin.yaml
@@ -23,7 +23,35 @@ nodes:
       geometry:
         type: Polygon
         coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
-  - { id: trees, op: agrotwin/count_trees@1, inputs: [plot], params: { darkest: 145 } }
+  # The PNOA orthophoto, Spain's latest aerial photograph (25 cm), its three colour bands.
+  - { id: red, op: pnoa/ortho@1, inputs: [plot], params: { product: red } }
+  - { id: green, op: pnoa/ortho@1, inputs: [plot], params: { product: green } }
+  - { id: blue, op: pnoa/ortho@1, inputs: [plot], params: { product: blue } }
+  # How bright (0 to 255) a crown may be at most: raise it when pale crowns are missed, lower it
+  # when dark soil is counted.
+  - { id: darkest, op: core/const@1, params: { value: 145 } }
+  # 1 on a crown (dark and not reddish: dark soil is reddish), 0 on the soil.
+  - id: crown
+    op: core/expr@1
+    inputs: [red, green, blue, darkest]
+    params: { expr: "where((red + green + blue) / 3 < darkest, where(green - red > -10, 1, 0), 0)" }
+  # The share of crown around each pixel, over about a third of a crown (6 pixels, 1.5 m):
+  # each crown becomes one hill, highest at its middle.
+  - id: cover
+    op: core/focal@1
+    inputs: [crown]
+    params: { stat: mean, radius: 6 }
+  # 1 at the top of each hill: the highest within half the distance between two trees (8
+  # pixels, 2 m) with at least 0.4 of crown around it (leaves out shrubs a metre across).
+  - id: tree_tops
+    op: core/peaks@1
+    inputs: [cover]
+    params: { radius: 8, min: 0.4 }
+  # The tops inside the plot.
+  - id: trees
+    op: core/aggregate@1
+    inputs: [tree_tops, plot]
+    params: { dim: space, to: zones, stat: sum }
 
 endpoints:
   - { path: trees, layer: trees, format: json, shape: plot }

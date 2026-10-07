@@ -1,0 +1,40 @@
+# Variable-rate maize seeding for the planter monitor, as the agro WhatsApp group does it: the
+# field's productivity from a cloud-free NDVI of the last summer, three zones (low, medium, high)
+# and a seed rate for each. Select `rate` and save it as SHP: for a Precision Planting 20/20 or
+# a TIM monitor give the units it reads ({seed}/m with the row spacing, e.g. 0.52 m) and copy the
+# zip's .shp/.shx/.dbf/.prj to a FAT32 pen drive with a short name. Made-up field near Pergamino
+# (Buenos Aires).
+ir: agrotwin/1
+nodes:
+  - id: field
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-60.625, -33.935], [-60.613, -33.935], [-60.613, -33.926], [-60.625, -33.926], [-60.625, -33.935]]] }
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [field]
+    params: { start: "2025-12-15", end: "2026-02-28", cloud_max: 30 }
+  # The peak of the season as one image: each pixel the median of its clear days.
+  - id: summer
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p50 }
+  # Zone 1 is the poorest ground, zone 3 the best.
+  - id: zones
+    op: core/management_zones@1
+    inputs: [summer]
+    params: { n: 3 }
+  - id: low
+    op: core/const@1
+    params: { value: 62000, units: "{seed}/ha" }
+  - id: mid
+    op: core/const@1
+    params: { value: 72000, units: "{seed}/ha" }
+  - id: high
+    op: core/const@1
+    params: { value: 82000, units: "{seed}/ha" }
+  # More seeds where the ground yields more.
+  - id: rate
+    op: core/expr@1
+    inputs: [zones, low, mid, high]
+    params: { expr: "(zones == 1) * low + (zones == 2) * mid + (zones == 3) * high" }

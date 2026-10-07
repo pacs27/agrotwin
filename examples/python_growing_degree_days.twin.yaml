@@ -1,0 +1,42 @@
+# Growing degree days in Python: the heat the crop has had, day by day, with the usual method
+# for maize (base 10 °C, the day's highest temperature capped at 30 °C and the lowest raised to
+# 10 °C), summed per week and per month over the last 120 days. A made-up plot near Baena.
+#
+# The code is the body of a function: each input comes as a numpy array named by its node id,
+# and it returns one value per pixel. It runs in the operating system's sandbox, so it can only
+# compute, and the twin can be shared with the code inside.
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry:
+        type: Polygon
+        coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
+  - id: tmax
+    op: openmeteo/tmax@1
+    inputs: [plot]
+    params: { start: "now-P120D", end: "now" }
+  - id: tmin
+    op: openmeteo/tmin@1
+    inputs: [plot]
+    params: { start: "now-P120D", end: "now" }
+  # Degree days of each day: a temperature difference (K) over one day.
+  - id: gdd
+    op: code/python@1
+    inputs: [tmax, tmin]
+    params:
+      units: K.d
+      code: |
+        base, ceiling = 10.0, 30.0
+        high = np.minimum(tmax, ceiling)
+        low = np.maximum(tmin, base)
+        return np.maximum((high + low) / 2 - base, 0)
+  - id: weekly_gdd
+    op: core/aggregate@1
+    inputs: [gdd]
+    params: { dim: time, to: P1W, stat: sum }
+  - id: monthly_gdd
+    op: core/aggregate@1
+    inputs: [gdd]
+    params: { dim: time, to: P1M, stat: sum }

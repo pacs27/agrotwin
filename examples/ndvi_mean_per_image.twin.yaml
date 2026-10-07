@@ -1,0 +1,25 @@
+# NDVI of an olive plot: how green and dense the canopy is, from Sentinel-2, and its mean over
+# the plot for each image of September 2026. A made-up plot over an olive grove near Baena
+# (Córdoba). Run it, then click a box to see its result on the map.
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry:
+        type: Polygon
+        coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [plot]
+    params: { start: "2026-09-01", end: "2026-09-30", cloud_max: 20 }
+  # One number per image: the mean NDVI of the plot.
+  - id: mean_ndvi
+    op: core/aggregate@1
+    inputs: [ndvi, plot]
+    params: { dim: space, to: zones, stat: mean }
+  # Where the canopy is dense: 1 where NDVI is above 0.4, 0 elsewhere.
+  - id: dense
+    op: core/expr@1
+    inputs: [ndvi]
+    params: { expr: "ndvi > 0.4" }

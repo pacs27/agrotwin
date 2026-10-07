@@ -1,0 +1,48 @@
+# Sown crops of an area this season, from the NDVI history of each zone: 0 not sown, 1 winter
+# crop, 2 summer crop, 3 green all season. Sentinel-2's NDVI of a spring and a summer window, how
+# green each pixel got in each (the 90th percentile of its clear images), the pixels grouped into
+# zones that greened alike, and each zone's median peak against `green` (0.5). A crop is green
+# while it grows: green in spring is a winter crop (wheat, barley), green in summer a summer one
+# (maize, cotton), both an alfalfa or orchard. A made-up area in the Guadalquivir valley near
+# Palma del Río (Córdoba).
+ir: agrotwin/1
+nodes:
+  - id: area
+    op: core/shape@1
+    params:
+      geometry:
+        type: Polygon
+        coordinates: [[[-5.3, 37.68], [-5.27, 37.68], [-5.27, 37.7], [-5.3, 37.7], [-5.3, 37.68]]]
+  # The NDVI history: every clear image of each window.
+  - { id: spring, op: sentinel2/ndvi@1, inputs: [area], params: { start: "2026-02-01", end: "2026-04-30", cloud_max: 30 } }
+  - { id: summer, op: sentinel2/ndvi@1, inputs: [area], params: { start: "2026-07-01", end: "2026-08-31", cloud_max: 30 } }
+  # How green each pixel got in each window.
+  - { id: spring_peak, op: core/composite@1, inputs: [spring], params: { stat: p90 } }
+  - { id: summer_peak, op: core/composite@1, inputs: [summer], params: { stat: p90 } }
+  # Pixels that greened alike, grouped; zone 1 is the least green.
+  - id: zones
+    op: core/management_zones@1
+    inputs: [spring_peak, summer_peak]
+    params: { n: 6 }
+  # One spring and one summer peak per zone: the median of its pixels, back over the zone's pixels.
+  - id: spring_zone
+    op: core/aggregate@1
+    inputs: [spring_peak, zones]
+    params: { dim: space, to: zones, stat: p50 }
+  - id: summer_zone
+    op: core/aggregate@1
+    inputs: [summer_peak, zones]
+    params: { dim: space, to: zones, stat: p50 }
+  - { id: spring_map, op: core/on@2, inputs: [spring_zone, zones] }
+  - { id: summer_map, op: core/on@2, inputs: [summer_zone, zones] }
+  - { id: green, op: core/const@1, params: { value: 0.5 } }
+  # 0 not sown, 1 winter crop, 2 summer crop, 3 green all season, the same over each zone.
+  - id: crops
+    op: core/expr@1
+    inputs: [spring_map, summer_map, green]
+    params: { expr: "(spring_map >= green) + 2 * (summer_map >= green)" }
+  # 1 where an annual crop was sown this season (winter or summer), 0 elsewhere.
+  - id: sown
+    op: core/expr@1
+    inputs: [crops]
+    params: { expr: "(crops == 1) + (crops == 2)" }

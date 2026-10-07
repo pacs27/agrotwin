@@ -1,0 +1,23 @@
+# When are the rice paddies flooded? In the Ebro Delta the paddies are flooded in late April and
+# May for sowing, and the flooded share of the area climbs week by week. Open water has a positive
+# NDWI (green against near infrared, McFeeters 1996); the mean of `water` over the area, for each
+# Sentinel-2 image, is the share under water on that date. An area of paddies near Amposta
+# (Tarragona).
+ir: agrotwin/1
+nodes:
+  - id: area
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[0.66, 40.66], [0.72, 40.66], [0.72, 40.70], [0.66, 40.70], [0.66, 40.66]]] }
+  - id: ndwi
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: ndwi, start: "2026-03-15", end: "2026-07-15", cloud_max: 30 }
+  - id: water
+    op: core/expr@1
+    inputs: [ndwi]
+    params: { expr: "ndwi > 0" }
+  - id: flooded_share
+    op: core/aggregate@1
+    inputs: [water, area]
+    params: { dim: space, to: zones, stat: mean }

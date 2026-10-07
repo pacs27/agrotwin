@@ -1,0 +1,34 @@
+# Which land is irrigated? In the dry summer of La Mancha, rain-fed land is brown and only
+# watered crops (maize, vegetables, trellised vineyards) stay green: a July and August composite of
+# Sentinel-2 NDVI above 0.4. Each irrigated patch of a hectare or more becomes a region (a polygon
+# with its area), the kind of map water authorities use to check water rights over the Mancha
+# Occidental aquifer, which feeds the Tablas de Daimiel. An area near Daimiel (Ciudad Real).
+ir: agrotwin/1
+nodes:
+  - id: area
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-3.70, 39.06], [-3.60, 39.06], [-3.60, 39.13], [-3.70, 39.13], [-3.70, 39.06]]] }
+  - id: ndvi
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: ndvi, start: "2025-07-01", end: "2025-08-31", cloud_max: 10 }
+  - id: summer
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p50 }
+  - id: green_in_summer
+    op: core/const@1
+    params: { value: 0.4 }
+  - id: irrigated
+    op: core/expr@1
+    inputs: [summer, green_in_summer]
+    params: { expr: "summer > green_in_summer" }
+  - id: irrigated_plots
+    op: core/regions@1
+    inputs: [irrigated]
+    params: { value: 1, min_area: 10000m2 }
+  - id: irrigated_share
+    op: core/aggregate@1
+    inputs: [irrigated, area]
+    params: { dim: space, to: zones, stat: mean }

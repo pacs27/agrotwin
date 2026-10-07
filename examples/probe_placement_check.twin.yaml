@@ -1,0 +1,58 @@
+# Do the soil-moisture probes sit where the grove is typical? A probe in a weak or a strong patch
+# schedules the whole sector by a spot that does not stand for it. The median NDVI of the summer,
+# three vigour zones (1 the weakest), and both read at the place of each probe: `probe_zone` is
+# 2 for a probe in the middle zone, where it should be, and `probe_vs_typical` how far each
+# probe's NDVI is from the median of the grove (near 0 is good). The probes' places are in
+# `points`; their readings are not used here. Made-up olive grove near Baena (Córdoba).
+ir: agrotwin/1
+
+nodes:
+  - id: grove
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]] }
+  # Where each probe is (longitude, latitude).
+  - id: probes
+    op: core/input@1
+    params:
+      units: m3/m3
+      crs: "EPSG:4326"
+      points: [[-4.3435, 37.6572], [-4.3415, 37.6558], [-4.3405, 37.6566]]
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [grove]
+    params: { start: "2026-06-01T00:00:00Z", end: "2026-08-31T00:00:00Z", cloud_max: 20 }
+  - id: summer
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p50 }
+  - id: zones
+    op: core/management_zones@1
+    inputs: [summer]
+    params: { n: 3 }
+  - id: probe_zone
+    op: core/sample@1
+    inputs: [zones, probes]
+    params: { method: nearest }
+  - id: probe_ndvi
+    op: core/sample@1
+    inputs: [summer, probes]
+    params: { method: nearest }
+  # The grove's median NDVI, as one number per probe.
+  - id: inside
+    op: core/expr@1
+    inputs: [summer]
+    params: { expr: "summer == summer" }
+  - id: grove_median
+    op: core/aggregate@1
+    inputs: [summer, inside]
+    params: { dim: space, to: zones, stat: p50 }
+  - { id: typical, op: core/on@2, inputs: [grove_median, inside] }
+  - id: typical_at_probes
+    op: core/sample@1
+    inputs: [typical, probes]
+    params: { method: nearest }
+  - id: probe_vs_typical
+    op: core/expr@1
+    inputs: [probe_ndvi, typical_at_probes]
+    params: { expr: "probe_ndvi - typical_at_probes" }

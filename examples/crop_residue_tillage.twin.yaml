@@ -1,0 +1,37 @@
+# Was the field tilled after harvest, or left under residue? Crop residue holds the soil and its
+# carbon; it absorbs short-wave infrared around 2.1 µm, which bare soil does not, so the Normalized
+# Difference Tillage Index NDTI = (swir16 - swir22) / (swir16 + swir22) rises with residue cover
+# (van Deventer et al., 1997). A November composite of Sentinel-2 after the corn and soybean
+# harvest, in three classes: 1 bare (conventional tillage), 2 some residue, 3 covered (no-till).
+# The thresholds are a starting point to calibrate with fields of known tillage. A farming area south of Nevada
+# (Iowa).
+ir: agrotwin/1
+nodes:
+  - id: area
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-93.40, 41.90], [-93.30, 41.90], [-93.30, 41.96], [-93.40, 41.96], [-93.40, 41.90]]] }
+  - id: swir16
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: swir16, start: "2025-11-01", end: "2025-11-30", cloud_max: 30, resolution: 20m }
+  - id: swir22
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: swir22, start: "2025-11-01", end: "2025-11-30", cloud_max: 30, resolution: 20m }
+  - id: ndti_images
+    op: core/expr@1
+    inputs: [swir16, swir22]
+    params: { expr: "(swir16 - swir22) / (swir16 + swir22)" }
+  - id: ndti
+    op: core/composite@1
+    inputs: [ndti_images]
+    params: { stat: p50 }
+  - id: tillage
+    op: core/reclassify@1
+    inputs: [ndti]
+    params:
+      table:
+        - [null, 0.05, 1]
+        - [0.05, 0.10, 2]
+        - [0.10, null, 3]

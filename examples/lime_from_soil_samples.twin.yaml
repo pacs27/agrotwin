@@ -1,0 +1,70 @@
+# How much lime does each part of an acid field need? Twelve soil samples, their pH in water given
+# when the twin runs ("My data", one value per point, in the order of `points`), spread over the
+# field by inverse distance on the grid of a Sentinel-2 image of it. The lime to raise each spot
+# to `target_ph` is the gap times `lime_per_ph` (the tonnes of ground limestone per hectare that
+# raise this soil's pH by one unit: about 2.5 for a loam, more for a clay or a soil rich in
+# organic matter), in steps of 1 t/ha the spreader can follow, and `lime_total` the tonnes to
+# buy. Made-up maize and grass field on the acid soils near Lugo (Galicia).
+ir: agrotwin/1
+
+nodes:
+  - id: field
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-7.5523, 42.9988], [-7.5474, 42.9988], [-7.5474, 43.0015], [-7.5523, 43.0015], [-7.5523, 42.9988]]] }
+  # Where each sample was taken (longitude, latitude); its pH comes with the data.
+  - id: ph
+    op: core/input@1
+    params:
+      units: "1"
+      crs: "EPSG:4326"
+      points:
+        - [-7.5515, 42.9993]
+        - [-7.5500, 42.9993]
+        - [-7.5487, 42.9993]
+        - [-7.5480, 42.9994]
+        - [-7.5515, 43.0002]
+        - [-7.5502, 43.0001]
+        - [-7.5490, 43.0002]
+        - [-7.5479, 43.0003]
+        - [-7.5516, 43.0010]
+        - [-7.5503, 43.0010]
+        - [-7.5491, 43.0011]
+        - [-7.5480, 43.0010]
+  # Any clear image of the field gives the 10 m grid the samples are spread on.
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [field]
+    params: { start: "now-P60D", end: "now", cloud_max: 30 }
+  - id: grid
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p50 }
+  - id: ph_map
+    op: core/on@2
+    inputs: [ph, grid]
+    params: { method: idw, power: 2 }
+  - { id: target_ph, op: core/const@1, params: { value: 6.5 } }
+  - { id: lime_per_ph, op: core/const@1, params: { value: 2.5, units: t/ha } }
+  - id: lime_need
+    op: core/expr@1
+    inputs: [target_ph, ph_map, lime_per_ph]
+    params: { expr: "max(target_ph - ph_map, 0) * lime_per_ph" }
+  # Steps the spreader can follow: none below 0.5 t/ha, then 1, 2, 3 and 4 t/ha.
+  - id: lime_rate
+    op: core/reclassify@2
+    inputs: [lime_need]
+    params:
+      units: t/ha
+      table: [[null, 0.5, 0], [0.5, 1.5, 1], [1.5, 2.5, 2], [2.5, 3.5, 3], [3.5, null, 4]]
+  # Each pixel is 100 m²: the tonnes it takes, added up over the field.
+  - { id: pixel_area, op: core/const@1, params: { value: 100, units: m2 } }
+  - id: lime_per_pixel
+    op: core/expr@1
+    inputs: [lime_rate, pixel_area]
+    params: { expr: "lime_rate * pixel_area" }
+  - { id: lime_per_pixel_t, op: core/convert@1, inputs: [lime_per_pixel], params: { to: t } }
+  - id: lime_total
+    op: core/aggregate@1
+    inputs: [lime_per_pixel_t, field]
+    params: { dim: space, to: zones, stat: sum }

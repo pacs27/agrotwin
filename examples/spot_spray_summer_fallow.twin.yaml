@@ -1,0 +1,64 @@
+# Spot spraying summer weeds in a fallow paddock, the way the Australian wheatbelt saves
+# herbicide (WeedSeeker and WEEDit came from there): after a summer storm the weeds are the only
+# green in the stubble, so the pixels whose NDVI rose above a threshold are weeds, grown by one
+# pixel all round so the boom opens a little early and closes a little late. The herbicide goes
+# there and nowhere else. Set the threshold and the rate. `weed_rate` is the prescription in
+# L/ha (select it, Shapefile, the boom section width as the working width, Download); `total`
+# the litres to buy, and the scenario `blanket` sprays the whole paddock to compare. Made-up
+# paddock south of Merredin (Western Australia), February.
+ir: agrotwin/1
+scenarios:
+  blanket: { weed_rate: { layer: everywhere } }
+nodes:
+  - id: paddock
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[118.2507, -31.6061], [118.2773, -31.6061], [118.2773, -31.5915], [118.2507, -31.5915], [118.2507, -31.6061]]] }
+  # What you set.
+  - { id: green_enough, op: core/const@1, params: { value: 0.25, units: "1" } }
+  - { id: rate, op: core/const@1, params: { value: 1.5, units: L/ha } }
+  # Each Sentinel-2 pixel is 10 m x 10 m.
+  - { id: pixel_area, op: core/const@1, params: { value: 100, units: m2 } }
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [paddock]
+    params: { start: "2026-02-01", end: "2026-03-10", cloud_max: 20 }
+  # The greenest each pixel was: a weed seen once counts.
+  - id: greenest
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: max }
+  - id: weeds
+    op: core/expr@1
+    inputs: [greenest, green_enough]
+    params: { expr: "greenest > green_enough" }
+  # 1 where a weed is within one pixel (10 m): the margin.
+  - id: near_weeds
+    op: core/focal@1
+    inputs: [weeds]
+    params: { stat: max, radius: 1 }
+  - id: everywhere
+    op: core/expr@1
+    inputs: [greenest, rate]
+    params: { expr: "rate * (greenest > -1)" }
+  - id: weed_rate
+    op: core/expr@1
+    inputs: [near_weeds, everywhere]
+    params: { expr: "everywhere * near_weeds" }
+  # The share of the paddock sprayed.
+  - id: sprayed_share
+    op: core/aggregate@1
+    inputs: [near_weeds, paddock]
+    params: { dim: space, to: zones, stat: mean }
+  - id: per_pixel
+    op: core/expr@1
+    inputs: [weed_rate, pixel_area]
+    params: { expr: "weed_rate * pixel_area" }
+  - id: per_pixel_l
+    op: core/convert@1
+    inputs: [per_pixel]
+    params: { to: L }
+  - id: total
+    op: core/aggregate@1
+    inputs: [per_pixel_l, paddock]
+    params: { dim: space, to: zones, stat: sum }

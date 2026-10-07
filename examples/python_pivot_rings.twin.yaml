@@ -1,0 +1,33 @@
+# Does the edge of the pivot get less water? Under a centre pivot the outer spans and the end gun
+# cover the most ground per turn, so the rim of the circle is often drier, and its edge is where
+# wheel tracks, weeds and wind drift show. Python measures how far each pixel is from the edge of
+# the circle (scipy's distance transform on the shape's mask) and sorts the pixels into three
+# rings: 1 the outer 30 m, 2 from 30 to 100 m, 3 the inside. The mean July NDVI of each ring says
+# whether the rim lags. One pivot of about 47 ha near Garden City (Kansas).
+ir: agrotwin/1
+nodes:
+  - id: pivot
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-100.91566, 38.0111], [-100.9148, 38.01103], [-100.91398, 38.01084], [-100.91322, 38.01052], [-100.91256, 38.01009], [-100.91201, 38.00956], [-100.9116, 38.00896], [-100.91135, 38.00831], [-100.91127, 38.00764], [-100.91135, 38.00697], [-100.9116, 38.00632], [-100.91201, 38.00572], [-100.91256, 38.00519], [-100.91322, 38.00476], [-100.91398, 38.00444], [-100.9148, 38.00425], [-100.91566, 38.00418], [-100.91652, 38.00425], [-100.91734, 38.00444], [-100.9181, 38.00476], [-100.91876, 38.00519], [-100.91931, 38.00572], [-100.91972, 38.00632], [-100.91997, 38.00697], [-100.92005, 38.00764], [-100.91997, 38.00831], [-100.91972, 38.00896], [-100.91931, 38.00956], [-100.91876, 38.01009], [-100.9181, 38.01052], [-100.91734, 38.01084], [-100.91652, 38.01103], [-100.91566, 38.0111]]] }
+  - id: ndvi
+    op: sentinel2/l2a@1
+    inputs: [pivot]
+    params: { product: ndvi, start: "2025-07-01", end: "2025-07-31", cloud_max: 20 }
+  - id: july
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p50 }
+  - id: rings
+    op: code/python@1
+    inputs: [july, pivot]
+    params:
+      units: "1"
+      code: |
+        metres = ndimage.distance_transform_edt(pivot.mask) * grid.resolution
+        ring = np.where(metres <= 30, 1, np.where(metres <= 100, 2, 3)).astype(float)
+        return np.where(pivot.mask, ring, np.nan)
+  - id: ring_ndvi
+    op: core/aggregate@1
+    inputs: [july, rings]
+    params: { dim: space, to: zones, stat: mean }

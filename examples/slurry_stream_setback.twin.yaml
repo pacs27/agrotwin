@@ -1,0 +1,66 @@
+# Hog manure by zones, kept back from the water: the field split into three productivity zones by
+# the NDVI of last summer's corn, a manure rate for each (more where the crop takes up more), and
+# no manure within a setback of the ditch that crosses the field (Iowa asks for 200 ft, about
+# 60 m, from a designated area when the manure is not injected; check your own rules). Draw your
+# own field and ditch, and set the three rates, the setback (the `setback` step) and the tanker
+# size. `manure` is the prescription in m3/ha (select it, Shapefile, the spreader's working
+# width, Download); `loads` the tanker loads it takes. Made-up field and ditch south of Nevada
+# (Iowa).
+ir: agrotwin/1
+nodes:
+  - id: field
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-93.3288, 41.9425], [-93.3192, 41.9425], [-93.3192, 41.9497], [-93.3288, 41.9497], [-93.3288, 41.9425]]] }
+  # The ditch, a strip about 5 m wide.
+  - id: ditch
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-93.32623, 41.9500], [-93.32453, 41.9470], [-93.32283, 41.9452], [-93.32143, 41.9420], [-93.32137, 41.9420], [-93.32277, 41.9452], [-93.32447, 41.9470], [-93.32617, 41.9500], [-93.32623, 41.9500]]] }
+  # What you set.
+  - id: setback
+    op: core/buffer@1
+    inputs: [ditch]
+    params: { distance: "60m" }
+  - { id: poor_zone, op: core/const@1, params: { value: 30, units: m3/ha } }
+  - { id: middle_zone, op: core/const@1, params: { value: 38, units: m3/ha } }
+  - { id: best_zone, op: core/const@1, params: { value: 46, units: m3/ha } }
+  - { id: tanker, op: core/const@1, params: { value: 25, units: m3 } }
+  # Each Sentinel-2 pixel is 10 m x 10 m.
+  - { id: pixel_area, op: core/const@1, params: { value: 100, units: m2 } }
+  - id: allowed
+    op: core/difference@1
+    inputs: [field, setback]
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [field]
+    params: { start: "2025-07-10", end: "2025-08-10", cloud_max: 30 }
+  - id: summer
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p50 }
+  # Zone 1 is where the corn grew least (the eroded hilltops), zone 3 where it grew most.
+  - id: zones
+    op: core/management_zones@1
+    inputs: [summer]
+    params: { n: 3 }
+  - id: by_zone
+    op: core/expr@1
+    inputs: [zones, poor_zone, middle_zone, best_zone]
+    params: { expr: "(zones == 1) * poor_zone + (zones == 2) * middle_zone + (zones == 3) * best_zone" }
+  # Nothing in the setback.
+  - id: manure
+    op: core/mask@1
+    inputs: [by_zone, allowed]
+  - id: loads_per_pixel
+    op: core/expr@1
+    inputs: [manure, pixel_area, tanker]
+    params: { expr: "manure * pixel_area / tanker" }
+  - id: loads_per_pixel_1
+    op: core/convert@1
+    inputs: [loads_per_pixel]
+    params: { to: "1" }
+  - id: loads
+    op: core/aggregate@1
+    inputs: [loads_per_pixel_1, field]
+    params: { dim: space, to: zones, stat: sum }

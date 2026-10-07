@@ -1,0 +1,64 @@
+# Does the sown field match the declared parcel? The parcel as declared for the CAP (with a pond
+# left out as a hole) against the area the drill covered (as its monitor drew it). Shape steps
+# do the comparing: the parcel with its hole filled, the part sown inside the parcel, the parcel
+# left unsown, the ground where only one of the two lies (sown outside the parcel or unsown
+# inside it), the outline of the sown area simplified to 2 m, its convex hull (a rubber band
+# around it) and the parcel's bounding box. The mean NDVI of this spring's Sentinel-2 images over
+# the sown part and over the unsown part says whether the unsown ground is really bare, and
+# the area of each part in hectares. Made-up parcel near Valladolid.
+ir: agrotwin/1
+
+nodes:
+  - id: parcel
+    op: core/shape@1
+    params:
+      geometry:
+        type: Polygon
+        coordinates:
+          - [[-4.850, 41.650], [-4.842, 41.650], [-4.842, 41.656], [-4.850, 41.656], [-4.850, 41.650]]
+          - [[-4.847, 41.652], [-4.846, 41.652], [-4.846, 41.653], [-4.847, 41.653], [-4.847, 41.652]]
+  - id: sown
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-4.8502, 41.6501], [-4.8425, 41.6500], [-4.8423, 41.6545], [-4.8445, 41.6555], [-4.8501, 41.6557], [-4.8502, 41.6501]]] }
+  - { id: parcel_whole, op: core/fill_holes@1, inputs: [parcel] }
+  - { id: sown_in_parcel, op: core/intersection@1, inputs: [parcel, sown] }
+  - { id: unsown, op: core/difference@1, inputs: [parcel, sown] }
+  - { id: mismatch, op: core/sym_difference@1, inputs: [parcel, sown] }
+  - id: sown_outline
+    op: core/simplify@1
+    inputs: [sown]
+    params: { tolerance: 2m }
+  - { id: sown_hull, op: core/convex_hull@1, inputs: [sown] }
+  - { id: parcel_box, op: core/envelope@1, inputs: [parcel] }
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [parcel_box]
+    params: { start: "2026-04-01T00:00:00Z", end: "2026-05-15T00:00:00Z", cloud_max: 30 }
+  - id: spring
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p50 }
+  - id: sown_ndvi
+    op: core/aggregate@1
+    inputs: [spring, sown_in_parcel]
+    params: { dim: space, to: zones, stat: mean }
+  - id: unsown_ndvi
+    op: core/aggregate@1
+    inputs: [spring, unsown]
+    params: { dim: space, to: zones, stat: mean }
+  # Each pixel's ground, 100 m² (Sentinel-2 pixels are 10 m x 10 m), added up over each part.
+  - { id: pixel_area, op: core/const@1, params: { value: 100, units: m2 } }
+  - id: ground
+    op: core/expr@1
+    inputs: [spring, pixel_area]
+    params: { expr: "(spring == spring) * pixel_area" }
+  - { id: ground_ha, op: core/convert@1, inputs: [ground], params: { to: har } }
+  - id: sown_area
+    op: core/aggregate@1
+    inputs: [ground_ha, sown_in_parcel]
+    params: { dim: space, to: zones, stat: sum }
+  - id: unsown_area
+    op: core/aggregate@1
+    inputs: [ground_ha, unsown]
+    params: { dim: space, to: zones, stat: sum }

@@ -1,0 +1,57 @@
+# Which paddock to graze next? The pasture cover (kg of dry matter per hectare) of each paddock
+# of a dairy farm from the NDVI of the last two weeks, and 1 where it is above the cover at which
+# the cows go in (`graze_from`, 2800 kg DM/ha for ryegrass and clover). Cover is a straight line
+# of the NDVI, `slope` times NDVI plus `offset`: calibrate both against a few plate-meter
+# readings of your farm. Three made-up paddocks near Morrinsville (Waikato, New Zealand).
+ir: agrotwin/1
+
+nodes:
+  - id: north_paddock
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[175.530, -37.656], [175.534, -37.656], [175.534, -37.653], [175.530, -37.653], [175.530, -37.656]]] }
+  - id: middle_paddock
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[175.530, -37.659], [175.534, -37.659], [175.534, -37.656], [175.530, -37.656], [175.530, -37.659]]] }
+  - id: south_paddock
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[175.530, -37.662], [175.534, -37.662], [175.534, -37.659], [175.530, -37.659], [175.530, -37.662]]] }
+  # The whole farm, to read the images once.
+  - id: farm
+    op: core/union@1
+    inputs: [north_paddock, middle_paddock, south_paddock]
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [farm]
+    params: { start: "now-P14D", end: "now", cloud_max: 40 }
+  # The greenest clear value of each pixel: a passing cloud edge only lowers it.
+  - id: latest
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p90 }
+  - { id: slope, op: core/const@1, params: { value: 4500, units: kg/ha } }
+  - { id: offset, op: core/const@1, params: { value: -800, units: kg/ha } }
+  - id: cover
+    op: core/expr@1
+    inputs: [latest, slope, offset]
+    params: { expr: "slope * latest + offset" }
+  - id: north_cover
+    op: core/aggregate@1
+    inputs: [cover, north_paddock]
+    params: { dim: space, to: zones, stat: mean }
+  - id: middle_cover
+    op: core/aggregate@1
+    inputs: [cover, middle_paddock]
+    params: { dim: space, to: zones, stat: mean }
+  - id: south_cover
+    op: core/aggregate@1
+    inputs: [cover, south_paddock]
+    params: { dim: space, to: zones, stat: mean }
+  - { id: graze_from, op: core/const@1, params: { value: 2800, units: kg/ha } }
+  # 1 where the pasture is ready for the herd.
+  - id: ready
+    op: core/expr@1
+    inputs: [cover, graze_from]
+    params: { expr: "cover >= graze_from" }

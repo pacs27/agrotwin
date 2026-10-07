@@ -1,0 +1,42 @@
+# Does the olive grove keep a green cover between the rows in winter? The CAP eco-scheme for
+# woody crops pays for a living cover, and from space it shows as a grove much greener in
+# February than in the dry summer, when only the trees are green. The rise of the cloud-free NDVI
+# from August to February marks it: above 0.1, cover. `covered_share` is the part of the area
+# that has it. An olive area near Úbeda (Jaén).
+ir: agrotwin/1
+nodes:
+  - id: area
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-3.42, 37.97], [-3.37, 37.97], [-3.37, 38.0], [-3.42, 38.0], [-3.42, 37.97]]] }
+  - id: summer_images
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: ndvi, start: "2025-08-01", end: "2025-08-31", cloud_max: 20 }
+  - id: winter_images
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: ndvi, start: "2026-02-01", end: "2026-03-10", cloud_max: 30 }
+  - id: summer
+    op: core/composite@1
+    inputs: [summer_images]
+    params: { stat: p50 }
+  - id: winter
+    op: core/composite@1
+    inputs: [winter_images]
+    params: { stat: p50 }
+  - id: rise
+    op: core/expr@1
+    inputs: [summer, winter]
+    params: { expr: "winter - summer" }
+  - id: enough
+    op: core/const@1
+    params: { value: 0.1 }
+  - id: cover
+    op: core/expr@1
+    inputs: [rise, enough]
+    params: { expr: "rise > enough" }
+  - id: covered_share
+    op: core/aggregate@1
+    inputs: [cover, area]
+    params: { dim: space, to: zones, stat: mean }

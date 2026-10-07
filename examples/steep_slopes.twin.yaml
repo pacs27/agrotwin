@@ -1,0 +1,15 @@
+# Where are the slopes too steep to work across? The slope of the Copernicus 30 m elevation
+# model over an area near Baena (Córdoba), its hillshade to read the relief, and 1 where the
+# slope is above 10 degrees (a made-up area). Change `limit` to the slope your machinery takes.
+ir: agrotwin/1
+
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: { coordinates: [[[-4.36, 37.645], [-4.33, 37.645], [-4.33, 37.665], [-4.36, 37.665], [-4.36, 37.645]]], type: Polygon }
+  - { id: elevation, op: copernicus/dem@1, inputs: [plot] }
+  - { id: slope, op: core/slope@1, inputs: [elevation] }
+  - { id: relief, op: core/hillshade@1, inputs: [elevation] }
+  - { id: limit, op: core/const@1, params: { units: deg, value: 10 } }
+  - { id: steep, op: core/expr@1, inputs: [slope, limit], params: { expr: "slope > limit" } }

@@ -1,0 +1,39 @@
+# How many centre pivots are watering, and how many hectares? In the High Plains of Kansas, the
+# circles of the pivots stand out green in the dry July landscape. A cloud-free July composite of
+# Sentinel-2 NDVI, the green pixels (NDVI above 0.5), and each patch of 5 ha or more as a region
+# (a polygon with its area when saved as GeoJSON). An area near Garden City (Finney County), over
+# the Ogallala aquifer.
+ir: agrotwin/1
+nodes:
+  - id: area
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-100.95, 37.96], [-100.85, 37.96], [-100.85, 38.03], [-100.95, 38.03], [-100.95, 37.96]]] }
+  - id: ndvi
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: ndvi, start: "2025-07-01", end: "2025-07-31", cloud_max: 20 }
+  - id: july
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p90 }
+  - id: green_enough
+    op: core/const@1
+    params: { value: 0.5 }
+  - id: watered
+    op: core/expr@1
+    inputs: [july, green_enough]
+    params: { expr: "july > green_enough" }
+  - id: pivots
+    op: core/regions@1
+    inputs: [watered]
+    params: { value: 1, min_area: 50000m2 }
+  # The regions are numbered 1, 2, …: the highest number is how many there are.
+  - id: how_many
+    op: core/aggregate@1
+    inputs: [pivots, area]
+    params: { dim: space, to: zones, stat: max }
+  - id: watered_share
+    op: core/aggregate@1
+    inputs: [watered, area]
+    params: { dim: space, to: zones, stat: mean }

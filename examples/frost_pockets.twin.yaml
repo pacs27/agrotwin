@@ -1,0 +1,34 @@
+# Where does the frost settle? On still, clear nights cold air flows downhill and pools in the
+# hollows, which freeze when the slopes around them do not: the place not to plant early-budding
+# vines or almonds. The Copernicus 30 m elevation minus the mean of the ground within about 300 m
+# says how far each place sits below its surroundings; more than 5 m below is a frost pocket.
+# Vineyards around Peñafiel (Ribera del Duero, Valladolid).
+ir: agrotwin/1
+nodes:
+  - id: area
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-4.20, 41.57], [-4.05, 41.57], [-4.05, 41.64], [-4.20, 41.64], [-4.20, 41.57]]] }
+  - id: elevation
+    op: copernicus/dem@1
+    inputs: [area]
+    params: { product: elevation }
+  - id: surroundings
+    op: core/focal@1
+    inputs: [elevation]
+    params: { stat: mean, radius: 10 }
+  - id: below
+    op: core/expr@1
+    inputs: [elevation, surroundings]
+    params: { expr: "elevation - surroundings" }
+  - id: deep
+    op: core/const@1
+    params: { value: -5, units: m }
+  - id: frost_pocket
+    op: core/expr@1
+    inputs: [below, deep]
+    params: { expr: "below < deep" }
+  - id: pocket_share
+    op: core/aggregate@1
+    inputs: [frost_pocket, area]
+    params: { dim: space, to: zones, stat: mean }

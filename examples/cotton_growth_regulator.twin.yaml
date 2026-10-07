@@ -1,0 +1,47 @@
+# Variable-rate growth regulator in cotton: mepiquat chloride holds back the plants that grow
+# too tall and leafy, so it goes where the crop is most vigorous and is left out where it is
+# weak. Two NDVI cuts split the field into weak, normal and rank growth, and each gets its own
+# rate: set the cuts and the three rates. `regulator` is the prescription in L/ha (select it,
+# Shapefile, the sprayer's working width, Download); `total` the litres to buy, and the scenario
+# `flat` sprays the normal rate everywhere to compare. Made-up field in the marshes of Lebrija
+# (Seville), the heart of Spain's cotton, in July.
+ir: agrotwin/1
+scenarios:
+  flat: { none: 0.5, full: 0.5 }
+nodes:
+  - id: field
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-6.1889, 36.8965], [-6.1853, 36.8965], [-6.1853, 36.9020], [-6.1889, 36.9020], [-6.1889, 36.8965]]] }
+  # What you set.
+  - { id: weak_below, op: core/const@1, params: { value: 0.45, units: "1" } }
+  - { id: rank_above, op: core/const@1, params: { value: 0.65, units: "1" } }
+  - { id: none, op: core/const@1, params: { value: 0, units: L/ha } }
+  - { id: some, op: core/const@1, params: { value: 0.5, units: L/ha } }
+  - { id: full, op: core/const@1, params: { value: 1.0, units: L/ha } }
+  # Each Sentinel-2 pixel is 10 m x 10 m.
+  - { id: pixel_area, op: core/const@1, params: { value: 100, units: m2 } }
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [field]
+    params: { start: "2025-07-05", end: "2025-07-25", cloud_max: 20 }
+  - id: crop
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p50 }
+  - id: regulator
+    op: core/expr@1
+    inputs: [crop, weak_below, rank_above, none, some, full]
+    params: { expr: "(crop < weak_below) * none + (crop >= weak_below) * (crop < rank_above) * some + (crop >= rank_above) * full" }
+  - id: per_pixel
+    op: core/expr@1
+    inputs: [regulator, pixel_area]
+    params: { expr: "regulator * pixel_area" }
+  - id: per_pixel_l
+    op: core/convert@1
+    inputs: [per_pixel]
+    params: { to: L }
+  - id: total
+    op: core/aggregate@1
+    inputs: [per_pixel_l, field]
+    params: { dim: space, to: zones, stat: sum }

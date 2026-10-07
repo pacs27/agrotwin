@@ -1,0 +1,51 @@
+# How much did the drought cost the cereals? The rain-fed wheat and barley of the Segarra (Lleida)
+# in April 2023, in the worst drought in Catalonia for a century, against April 2021, a normal
+# year: the change in their cloud-free NDVI, pixel by pixel and as a mean over the area, and the
+# rain of each season (September to April, NASA POWER) to show why. An area near Cervera.
+ir: agrotwin/1
+nodes:
+  - id: area
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[1.22, 41.64], [1.31, 41.64], [1.31, 41.70], [1.22, 41.70], [1.22, 41.64]]] }
+  - id: ndvi_2021
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: ndvi, start: "2021-04-01", end: "2021-04-30", cloud_max: 30 }
+  - id: ndvi_2023
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: ndvi, start: "2023-04-01", end: "2023-04-30", cloud_max: 30 }
+  # The greenest each pixel got in the month: the crop at its fullest, clouds aside.
+  - id: april_2021
+    op: core/composite@1
+    inputs: [ndvi_2021]
+    params: { stat: p90 }
+  - id: april_2023
+    op: core/composite@1
+    inputs: [ndvi_2023]
+    params: { stat: p90 }
+  - id: change
+    op: core/expr@1
+    inputs: [april_2021, april_2023]
+    params: { expr: "april_2023 - april_2021" }
+  - id: mean_change
+    op: core/aggregate@1
+    inputs: [change, area]
+    params: { dim: space, to: zones, stat: mean }
+  - id: rain_2021
+    op: nasapower/daily@1
+    inputs: [area]
+    params: { product: rain, start: "2021-01-01", end: "2021-04-30" }
+  - id: rain_2023
+    op: nasapower/daily@1
+    inputs: [area]
+    params: { product: rain, start: "2023-01-01", end: "2023-04-30" }
+  - id: season_rain_2021
+    op: core/aggregate@1
+    inputs: [rain_2021]
+    params: { dim: time, to: P1Y, stat: sum }
+  - id: season_rain_2023
+    op: core/aggregate@1
+    inputs: [rain_2023]
+    params: { dim: time, to: P1Y, stat: sum }

@@ -1,7 +1,7 @@
-# How many trees are in the plot? Spain's PNOA-LiDAR flights measured the height of the
-# vegetation above the ground (2.5 m pixels, whole metres); each crown is a peak of that map,
-# the spot that is the highest within a few metres and taller than a bush. The trees are those
-# peaks, counted inside the plot (a made-up plot over an olive grove near Baena, Córdoba).
+# How many trees are in the plot, from LiDAR heights? Spain's PNOA-LiDAR flights measured the
+# height of the vegetation above the ground (2.5 m pixels, whole metres); each crown is a peak of
+# that map, the spot that is the highest within a few metres and taller than a bush. The trees are
+# those peaks, counted inside the plot (a made-up plot over an olive grove near Baena, Córdoba).
 #
 # The aerial photograph counts better (`count_trees.twin.yaml`): on this plot the LiDAR finds
 # about 1400 trees and the photograph about 2000, one per crown.

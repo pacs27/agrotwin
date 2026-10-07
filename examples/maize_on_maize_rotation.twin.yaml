@@ -1,0 +1,51 @@
+# Which fields grew maize two summers running? Maize after maize breeds the western corn rootworm
+# and breaks the EU's crop rotation rule (GAEC 7). A summer crop is green in July and August: the
+# greenest clear NDVI of each pixel in those months of 2024 and of 2025, 1 where it passed
+# `summer_crop` (0.6) that year, and `maize_twice` 1 where it did both years. `twice_share` is
+# the share of the area with a summer crop two years running; `either_year` marks the land that
+# had one at least once, for the rotation of the next. A made-up area of the Po valley near
+# Cremona (Lombardy), where much maize feeds the dairy herds.
+ir: agrotwin/1
+
+nodes:
+  - id: area
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[10.02, 45.13], [10.05, 45.13], [10.05, 45.15], [10.02, 45.15], [10.02, 45.13]]] }
+  - id: summer_2024
+    op: sentinel2/ndvi@1
+    inputs: [area]
+    params: { start: "2024-07-01T00:00:00Z", end: "2024-08-31T00:00:00Z", cloud_max: 30 }
+  - id: summer_2025
+    op: sentinel2/ndvi@1
+    inputs: [area]
+    params: { start: "2025-07-01T00:00:00Z", end: "2025-08-31T00:00:00Z", cloud_max: 30 }
+  - id: peak_2024
+    op: core/composite@1
+    inputs: [summer_2024]
+    params: { stat: p90 }
+  - id: peak_2025
+    op: core/composite@1
+    inputs: [summer_2025]
+    params: { stat: p90 }
+  - { id: summer_crop, op: core/const@1, params: { value: 0.6 } }
+  - id: crop_2024
+    op: core/expr@1
+    inputs: [peak_2024, summer_crop]
+    params: { expr: "peak_2024 >= summer_crop" }
+  - id: crop_2025
+    op: core/expr@1
+    inputs: [peak_2025, summer_crop]
+    params: { expr: "peak_2025 >= summer_crop" }
+  - id: maize_twice
+    op: core/expr@1
+    inputs: [crop_2024, crop_2025]
+    params: { expr: "crop_2024 * crop_2025" }
+  - id: either_year
+    op: core/expr@1
+    inputs: [crop_2024, crop_2025]
+    params: { expr: "max(crop_2024, crop_2025)" }
+  - id: twice_share
+    op: core/aggregate@1
+    inputs: [maize_twice, area]
+    params: { dim: space, to: zones, stat: mean }

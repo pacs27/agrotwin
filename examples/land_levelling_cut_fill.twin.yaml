@@ -1,0 +1,61 @@
+# How much earth does it take to level a furrow-irrigated field? Water runs down a furrow evenly
+# only on level ground: the high spots stay dry and the low ones drown. The PNOA LiDAR surface
+# (5 m, flown over bare ground in winter) against the field's mean height: `cut` is how far
+# each spot sits above it, `fill` how far below, and `cut_volume` and `fill_volume` the m³ of
+# earth the leveller moves (each pixel is 25 m²). Levelling to a slope instead of flat is a
+# Formula on `target`. Made-up field in the Ebro valley near Zaragoza.
+ir: agrotwin/1
+
+nodes:
+  - id: field
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-0.955, 41.695], [-0.950, 41.695], [-0.950, 41.698], [-0.955, 41.698], [-0.955, 41.695]]] }
+  - id: height
+    op: pnoa/lidar@1
+    inputs: [field]
+    params: { product: surface, resolution: 5m }
+  # One zone, the field: 1 wherever it has a height.
+  - id: inside
+    op: core/expr@1
+    inputs: [height]
+    params: { expr: "height == height" }
+  - id: mean_height
+    op: core/aggregate@1
+    inputs: [height, inside]
+    params: { dim: space, to: zones, stat: mean }
+  # The level to reach, back on the field's pixels.
+  - { id: target, op: core/on@2, inputs: [mean_height, inside] }
+  - id: difference
+    op: core/expr@1
+    inputs: [height, target]
+    params: { expr: "height - target" }
+  - id: cut
+    op: core/clip@1
+    inputs: [difference]
+    params: { min: 0 }
+  - id: below
+    op: core/expr@1
+    inputs: [target, height]
+    params: { expr: "target - height" }
+  - id: fill
+    op: core/clip@1
+    inputs: [below]
+    params: { min: 0 }
+  - { id: pixel_area, op: core/const@1, params: { value: 25, units: m2 } }
+  - id: cut_per_pixel
+    op: core/expr@1
+    inputs: [cut, pixel_area]
+    params: { expr: "cut * pixel_area" }
+  - id: fill_per_pixel
+    op: core/expr@1
+    inputs: [fill, pixel_area]
+    params: { expr: "fill * pixel_area" }
+  - id: cut_volume
+    op: core/aggregate@1
+    inputs: [cut_per_pixel, field]
+    params: { dim: space, to: zones, stat: sum }
+  - id: fill_volume
+    op: core/aggregate@1
+    inputs: [fill_per_pixel, field]
+    params: { dim: space, to: zones, stat: sum }

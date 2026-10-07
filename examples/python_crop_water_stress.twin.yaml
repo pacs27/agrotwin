@@ -1,0 +1,39 @@
+# Which parts of the field are short of water? A crop water stress index (CWSI) in Python from
+# Landsat 8/9 this summer: the canopy's surface temperature placed between the field's own wet
+# edge (the coolest green pixels) and dry edge (the hottest), 0 for a crop transpiring freely
+# and 1 for one that has closed its stomata. Its mean over the plot per image follows the
+# season. An empirical index, for comparing parts of one field on one date; a made-up olive
+# plot near Baena (Córdoba).
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry:
+        type: Polygon
+        coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
+  - id: surface_temperature
+    op: landsat/c2l2@1
+    inputs: [plot]
+    params: { start: "2026-06-01", end: "2026-09-30", cloud_max: 20, product: surface_temperature }
+  - id: ndvi
+    op: landsat/c2l2@1
+    inputs: [plot]
+    params: { start: "2026-06-01", end: "2026-09-30", cloud_max: 20, product: ndvi }
+  - id: cwsi
+    op: code/python@1
+    inputs: [surface_temperature, ndvi]
+    params:
+      units: "1"
+      code: |
+        t = surface_temperature
+        green = (ndvi > 0.3) & ~np.isnan(t)
+        if green.sum() < 10:
+            return np.full(t.shape, np.nan)  # too few clear crop pixels on this date
+        wet = np.nanpercentile(t[green], 5)
+        dry = np.nanpercentile(t, 95)
+        return np.clip((t - wet) / max(dry - wet, 0.5), 0, 1)
+  - id: mean_cwsi
+    op: core/aggregate@1
+    inputs: [cwsi, plot]
+    params: { dim: space, to: zones, stat: mean }

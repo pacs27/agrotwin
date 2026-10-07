@@ -1,0 +1,31 @@
+# Is the soil wetter than a month ago? Sentinel-1 radar sees through cloud: its VV echo grows
+# with soil moisture. A Formula turns it into decibels (`4.3429 * ln(vv)`), and the change from
+# the median of the first two weeks to the median of the last two, in dB, shows where the soil
+# got wetter (above 0) or drier. Descending passes only, so every image sees the field from the
+# same side. A made-up field near Pergamino (Buenos Aires).
+ir: agrotwin/1
+nodes:
+  - id: field
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-60.625, -33.935], [-60.613, -33.935], [-60.613, -33.926], [-60.625, -33.926], [-60.625, -33.935]]] }
+  - id: vv_before
+    op: sentinel1/rtc@1
+    inputs: [field]
+    params: { product: vv, orbit: descending, start: "now-P30D", end: "now-P16D" }
+  - id: vv_now
+    op: sentinel1/rtc@1
+    inputs: [field]
+    params: { product: vv, orbit: descending, start: "now-P15D", end: "now" }
+  - id: before
+    op: core/composite@1
+    inputs: [vv_before]
+    params: { stat: p50 }
+  - id: now
+    op: core/composite@1
+    inputs: [vv_now]
+    params: { stat: p50 }
+  - id: change_db
+    op: core/expr@1
+    inputs: [before, now]
+    params: { expr: "4.3429 * ln(now) - 4.3429 * ln(before)" }

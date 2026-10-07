@@ -1,0 +1,46 @@
+# A message when part of an orchard turns less green. A blocked dripper line, a pest, a frost or
+# hail shows first as a drop of NDVI. Each new Sentinel-2 image of the last two months against
+# the greenest that each pixel has been in them (its 90th percentile): 1 where it lies more than
+# `drop` (0.15) below, `dropped_share` the share of the orchard that fell, and `alarm` 1 when
+# that share passes `too_much` (10 %). Run as a service, the twin checks each morning at 8:00
+# (UTC) and writes to the grower when the latest image raised the alarm:
+#
+#   uv run --project bindings/python agrotwin run examples/ndvi_drop_alert.twin.yaml
+#
+# Email goes through AGROTWIN_SMTP_HOST (and _PORT, _USERNAME, _PASSWORD, _FROM); change the
+# address to yours. Made-up apple orchard near Lleida.
+ir: agrotwin/1
+
+nodes:
+  - id: orchard
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[0.620, 41.615], [0.626, 41.615], [0.626, 41.619], [0.620, 41.619], [0.620, 41.615]]] }
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [orchard]
+    params: { start: "now-P60D", end: "now", cloud_max: 30 }
+  - id: usual
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p90 }
+  - { id: drop, op: core/const@1, params: { value: 0.15 } }
+  - id: dropped
+    op: core/expr@1
+    inputs: [usual, ndvi, drop]
+    params: { expr: "usual - ndvi > drop" }
+  - id: dropped_share
+    op: core/aggregate@1
+    inputs: [dropped, orchard]
+    params: { dim: space, to: zones, stat: mean }
+  - { id: too_much, op: core/const@1, params: { value: 0.1 } }
+  - id: alarm
+    op: core/expr@1
+    inputs: [dropped_share, too_much]
+    params: { expr: "dropped_share > too_much" }
+
+triggers:
+  - "on": alarm
+    every: "R/1970-01-01T08:00:00Z/P1D"
+    layer: alarm
+    notify: [{ to: "mailto:grower@example.com", message: "Part of the orchard lost its green in the latest image: have a look." }]

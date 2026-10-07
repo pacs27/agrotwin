@@ -1,0 +1,81 @@
+# Spray volume matched to the canopy, a fungicide pass in a vineyard: where the vines are thin a
+# full dose overflows onto the ground, where they are dense it falls short. The NDVI of the vines
+# in January (midsummer) split into three vigour zones, and a volume of spray mix for each: set
+# the three volumes, the dose of product in the tank and the tank size. `spray_mix` is the
+# prescription in L/ha (select it, Shapefile, the sprayer's working width, Download); `product`
+# the fungicide in L/ha; `tanks` how many tank loads the block takes, `product_total` the litres
+# of fungicide to buy. A scenario tries a lighter set of volumes. Made-up block of Sauvignon
+# blanc on the Wairau Plains (Marlborough, New Zealand), where old river channels make the
+# vigour patchy.
+ir: agrotwin/1
+scenarios:
+  lighter: { thin_canopy: 150, medium_canopy: 225, dense_canopy: 300 }
+nodes:
+  - id: block
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[173.801, -41.496], [173.812, -41.496], [173.812, -41.488], [173.801, -41.488], [173.801, -41.496]]] }
+  # What you set.
+  - { id: thin_canopy, op: core/const@1, params: { value: 200, units: L/ha } }
+  - { id: medium_canopy, op: core/const@1, params: { value: 300, units: L/ha } }
+  - { id: dense_canopy, op: core/const@1, params: { value: 400, units: L/ha } }
+  # Litres of product per litre of mix: 0.25 L in each 100 L of water.
+  - { id: dose, op: core/const@1, params: { value: 0.0025, units: "1" } }
+  - { id: tank, op: core/const@1, params: { value: 2000, units: L } }
+  # Each Sentinel-2 pixel is 10 m x 10 m.
+  - { id: pixel_area, op: core/const@1, params: { value: 100, units: m2 } }
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [block]
+    params: { start: "2026-01-01", end: "2026-01-31", cloud_max: 30 }
+  - id: canopy
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p50 }
+  # Smoothed over 30 m, so the zones are patches a sprayer can follow, not single pixels.
+  - id: smooth
+    op: core/focal_mean@1
+    inputs: [canopy]
+    params: { radius: 1 }
+  # Zone 1 is the thinnest canopy (and the tracks between blocks), zone 3 the densest.
+  - id: zones
+    op: core/management_zones@1
+    inputs: [smooth]
+    params: { n: 3 }
+  - id: spray_mix
+    op: core/expr@1
+    inputs: [zones, thin_canopy, medium_canopy, dense_canopy]
+    params: { expr: "(zones == 1) * thin_canopy + (zones == 2) * medium_canopy + (zones == 3) * dense_canopy" }
+  - id: product
+    op: core/expr@1
+    inputs: [spray_mix, dose]
+    params: { expr: "spray_mix * dose" }
+  # The tank loads and the product that fall on each pixel, added up over the block.
+  - id: tanks_per_pixel
+    op: core/expr@1
+    inputs: [spray_mix, pixel_area, tank]
+    params: { expr: "spray_mix * pixel_area / tank" }
+  - id: tanks_per_pixel_1
+    op: core/convert@1
+    inputs: [tanks_per_pixel]
+    params: { to: "1" }
+  - id: tanks
+    op: core/aggregate@1
+    inputs: [tanks_per_pixel_1, block]
+    params: { dim: space, to: zones, stat: sum }
+  - id: product_per_pixel
+    op: core/expr@1
+    inputs: [product, pixel_area]
+    params: { expr: "product * pixel_area" }
+  - id: product_per_pixel_l
+    op: core/convert@1
+    inputs: [product_per_pixel]
+    params: { to: L }
+  - id: product_total
+    op: core/aggregate@1
+    inputs: [product_per_pixel_l, block]
+    params: { dim: space, to: zones, stat: sum }
+  - id: zone_ndvi
+    op: core/aggregate@1
+    inputs: [canopy, zones]
+    params: { dim: space, to: zones, stat: mean }

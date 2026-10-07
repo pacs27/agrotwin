@@ -1,0 +1,70 @@
+# Phosphorus to put back what the harvest takes away: the field split into three yield zones by
+# the NDVI of the wheat in June, an expected yield for each, and the P2O5 the grain removes per
+# tonne, turned into kg of fertiliser. Set the three yields (from your yield maps or your own
+# records), the removal per tonne and the share of P2O5 in the fertiliser. `fertiliser` is the
+# prescription in kg/ha (select it, Shapefile, the spreader's working width, Download); `total`
+# the fertiliser to buy, and `zone_ndvi` the NDVI of each zone, to check the split. Made-up
+# field in the Palouse near Colfax (Washington), where the hills make the wheat yield from 2 to
+# 8 t/ha in one field.
+ir: agrotwin/1
+nodes:
+  - id: field
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-117.2896, 46.8006], [-117.2772, 46.8006], [-117.2772, 46.8084], [-117.2896, 46.8084], [-117.2896, 46.8006]]] }
+  # What you set: t of grain per ha in each zone.
+  - { id: low_yield, op: core/const@1, params: { value: 3, units: t/ha } }
+  - { id: mid_yield, op: core/const@1, params: { value: 5.5, units: t/ha } }
+  - { id: high_yield, op: core/const@1, params: { value: 7.5, units: t/ha } }
+  # kg of P2O5 a tonne of wheat grain takes away.
+  - { id: removal, op: core/const@1, params: { value: 7, units: kg/t } }
+  # Share of P2O5 in the fertiliser: triple superphosphate 0.46, DAP 0.46, MAP 0.52.
+  - { id: p_content, op: core/const@1, params: { value: 0.46, units: "1" } }
+  # Each Sentinel-2 pixel is 10 m x 10 m.
+  - { id: pixel_area, op: core/const@1, params: { value: 100, units: m2 } }
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [field]
+    params: { start: "2025-06-01", end: "2025-06-30", cloud_max: 30 }
+  - id: june
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p50 }
+  - id: smooth
+    op: core/focal_mean@1
+    inputs: [june]
+    params: { radius: 1 }
+  # Zone 1 is where the wheat grew least, zone 3 where it grew most.
+  - id: zones
+    op: core/management_zones@1
+    inputs: [smooth]
+    params: { n: 3 }
+  - id: expected_yield
+    op: core/expr@1
+    inputs: [zones, low_yield, mid_yield, high_yield]
+    params: { expr: "(zones == 1) * low_yield + (zones == 2) * mid_yield + (zones == 3) * high_yield" }
+  # kg P2O5/ha the harvest takes away.
+  - id: p2o5
+    op: core/expr@1
+    inputs: [expected_yield, removal]
+    params: { expr: "expected_yield * removal" }
+  - id: fertiliser
+    op: core/expr@1
+    inputs: [p2o5, p_content]
+    params: { expr: "p2o5 / p_content" }
+  - id: per_pixel
+    op: core/expr@1
+    inputs: [fertiliser, pixel_area]
+    params: { expr: "fertiliser * pixel_area" }
+  - id: per_pixel_kg
+    op: core/convert@1
+    inputs: [per_pixel]
+    params: { to: kg }
+  - id: total
+    op: core/aggregate@1
+    inputs: [per_pixel_kg, field]
+    params: { dim: space, to: zones, stat: sum }
+  - id: zone_ndvi
+    op: core/aggregate@1
+    inputs: [june, zones]
+    params: { dim: space, to: zones, stat: mean }

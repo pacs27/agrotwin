@@ -1,0 +1,46 @@
+# Which part of the field did the hail hit, and how much? Hail shreds the leaves, and the NDVI of
+# the hit crop drops overnight while the rest keeps growing. The greenest clear NDVI of the two
+# weeks before the storm against that of the two weeks after it: `drop` per pixel, 1 where it
+# fell by more than `damaging` (0.15), each damaged patch a region with its hectares for the
+# loss adjuster, and `damaged_share` the share of the field hit. Set the dates around your storm
+# (here a made-up one on 10 June 2026). Made-up maize field near Lleida.
+ir: agrotwin/1
+
+nodes:
+  - id: field
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[0.745, 41.695], [0.752, 41.695], [0.752, 41.700], [0.745, 41.700], [0.745, 41.695]]] }
+  - id: before
+    op: sentinel2/ndvi@1
+    inputs: [field]
+    params: { start: "2026-05-27T00:00:00Z", end: "2026-06-09T00:00:00Z", cloud_max: 40 }
+  - id: after
+    op: sentinel2/ndvi@1
+    inputs: [field]
+    params: { start: "2026-06-11T00:00:00Z", end: "2026-06-25T00:00:00Z", cloud_max: 40 }
+  - id: before_storm
+    op: core/composite@1
+    inputs: [before]
+    params: { stat: max }
+  - id: after_storm
+    op: core/composite@1
+    inputs: [after]
+    params: { stat: max }
+  - id: drop
+    op: core/expr@1
+    inputs: [before_storm, after_storm]
+    params: { expr: "before_storm - after_storm" }
+  - { id: damaging, op: core/const@1, params: { value: 0.15 } }
+  - id: damaged
+    op: core/expr@1
+    inputs: [drop, damaging]
+    params: { expr: "drop > damaging" }
+  - id: patches
+    op: core/regions@1
+    inputs: [damaged]
+    params: { value: 1, min_area: 1000m2 }
+  - id: damaged_share
+    op: core/aggregate@1
+    inputs: [damaged, field]
+    params: { dim: space, to: zones, stat: mean }

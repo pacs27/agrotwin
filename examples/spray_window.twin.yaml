@@ -1,0 +1,32 @@
+# Which days could you spray? A treatment drifts in wind and washes off in rain: a day is good for
+# spraying when its mean wind at 2 m is below 3 m/s and it rains less than 1 mm. The good days,
+# counted per week over the last two months from NASA POWER, help plan the fungicide rounds of a
+# vineyard. Champagne vineyards near Épernay (Marne).
+ir: agrotwin/1
+nodes:
+  - id: vineyard
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[3.93, 49.03], [3.97, 49.03], [3.97, 49.05], [3.93, 49.05], [3.93, 49.03]]] }
+  - id: wind
+    op: nasapower/daily@1
+    inputs: [vineyard]
+    params: { product: wind_speed, start: "now-P60D", end: "now" }
+  - id: rain
+    op: nasapower/daily@1
+    inputs: [vineyard]
+    params: { product: rain, start: "now-P60D", end: "now" }
+  - id: calm
+    op: core/const@1
+    params: { value: 3, units: m/s }
+  - id: dry
+    op: core/const@1
+    params: { value: 1, units: mm }
+  - id: good_day
+    op: core/expr@1
+    inputs: [wind, rain, calm, dry]
+    params: { expr: "(wind < calm) * (rain < dry)" }
+  - id: good_days_per_week
+    op: core/aggregate@1
+    inputs: [good_day]
+    params: { dim: time, to: P1W, stat: sum }

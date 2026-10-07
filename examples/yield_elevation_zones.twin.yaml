@@ -1,0 +1,39 @@
+# Management zones from the yield map and the elevation. In rain-fed cereal the hollows keep
+# water and yield more in a dry year, the knolls less, so yield and elevation together make
+# zones that hold from year to year. The yield map comes as "My data" (the monitor's software
+# exports it as a 10 m GeoTIFF in t/ha, in the grid below); the Copernicus 30 m elevation is
+# brought onto that grid, and the field split into three zones by both (zone 1 the lowest),
+# with each zone's mean yield and elevation and a target yield per pixel from its zone. Made-up
+# field in Tierra de Campos near Palencia.
+ir: agrotwin/1
+
+nodes:
+  - id: harvest
+    op: core/input@1
+    params: { units: t/ha, crs: "EPSG:25830", resolution: 10m, bbox: [371700, 4656380, 372300, 4656800] }
+  - id: elevation
+    op: copernicus/dem@1
+    params: { product: elevation, crs: "EPSG:25830", resolution: 30m, bbox: [371700, 4656380, 372300, 4656800] }
+  # The 30 m elevation on the 10 m pixels of the yield map, smoothly.
+  - id: elevation_10m
+    op: core/regrid@1
+    inputs: [elevation, harvest]
+    params: { method: bilinear }
+  - id: zones
+    op: core/management_zones@1
+    inputs: [harvest, elevation_10m]
+    params: { n: 3 }
+  - id: zone_yield
+    op: core/aggregate@1
+    inputs: [harvest, zones]
+    params: { dim: space, to: zones, stat: mean }
+  - id: zone_elevation
+    op: core/aggregate@1
+    inputs: [elevation_10m, zones]
+    params: { dim: space, to: zones, stat: mean }
+  # The yield each pixel can be asked for next year: the 75th percentile of its zone.
+  - id: zone_target
+    op: core/aggregate@1
+    inputs: [harvest, zones]
+    params: { dim: space, to: zones, stat: p75 }
+  - { id: target_yield, op: core/on@2, inputs: [zone_target, zones] }

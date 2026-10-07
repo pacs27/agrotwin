@@ -1,0 +1,47 @@
+# How much of the land is under plastic? The Campo de Dalías (Almería) is the largest expanse of
+# greenhouses in the world, seen from space as a white sea. Greenhouse roofs are bright in the
+# blue light and, unlike bare soil, brighter in blue than in the short-wave infrared; crops under
+# them barely show (low NDVI). A Formula marks those pixels in a January composite of Sentinel-2,
+# and each block of 0.5 ha or more becomes a region. An area around El Ejido.
+ir: agrotwin/1
+nodes:
+  - id: area
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-2.86, 36.73], [-2.78, 36.73], [-2.78, 36.78], [-2.86, 36.78], [-2.86, 36.73]]] }
+  - id: blue_images
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: blue, start: "2026-01-01", end: "2026-02-15", cloud_max: 20, resolution: 10m }
+  - id: swir_images
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: swir16, start: "2026-01-01", end: "2026-02-15", cloud_max: 20, resolution: 10m }
+  - id: ndvi_images
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: ndvi, start: "2026-01-01", end: "2026-02-15", cloud_max: 20, resolution: 10m }
+  - id: blue
+    op: core/composite@1
+    inputs: [blue_images]
+    params: { stat: p50 }
+  - id: swir
+    op: core/composite@1
+    inputs: [swir_images]
+    params: { stat: p50 }
+  - id: ndvi
+    op: core/composite@1
+    inputs: [ndvi_images]
+    params: { stat: p50 }
+  - id: plastic
+    op: core/expr@1
+    inputs: [blue, swir, ndvi]
+    params: { expr: "(blue > 0.12) * (blue > 0.75 * swir) * (ndvi < 0.4)" }
+  - id: greenhouses
+    op: core/regions@1
+    inputs: [plastic]
+    params: { value: 1, min_area: 5000m2 }
+  - id: plastic_share
+    op: core/aggregate@1
+    inputs: [plastic, area]
+    params: { dim: space, to: zones, stat: mean }

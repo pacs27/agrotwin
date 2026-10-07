@@ -1,0 +1,48 @@
+# How much water does the reservoir hold? The surface of the Sau reservoir (Barcelona), which
+# supplies Barcelona and the irrigation of the plain, in April 2022 and in March 2024, when the
+# drought had nearly emptied it (and the drowned church of Sant Romà came out whole). Water is
+# where the cloud-free NDWI is above 0; the share of the area under water on each date shows how
+# far the shore went back. An area around the reservoir.
+ir: agrotwin/1
+nodes:
+  - id: area
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[2.34, 41.95], [2.44, 41.95], [2.44, 42.00], [2.34, 42.00], [2.34, 41.95]]] }
+  - id: ndwi_2022
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: ndwi, start: "2022-04-01", end: "2022-04-30", cloud_max: 30 }
+  - id: ndwi_2024
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: ndwi, start: "2024-03-01", end: "2024-03-31", cloud_max: 30 }
+  - id: april_2022
+    op: core/composite@1
+    inputs: [ndwi_2022]
+    params: { stat: p50 }
+  - id: march_2024
+    op: core/composite@1
+    inputs: [ndwi_2024]
+    params: { stat: p50 }
+  - id: water_2022
+    op: core/expr@1
+    inputs: [april_2022]
+    params: { expr: "april_2022 > 0" }
+  - id: water_2024
+    op: core/expr@1
+    inputs: [march_2024]
+    params: { expr: "march_2024 > 0" }
+  # 1 where the reservoir has gone dry since 2022.
+  - id: dried_out
+    op: core/expr@1
+    inputs: [water_2022, water_2024]
+    params: { expr: "water_2022 * (1 - water_2024)" }
+  - id: share_2022
+    op: core/aggregate@1
+    inputs: [water_2022, area]
+    params: { dim: space, to: zones, stat: mean }
+  - id: share_2024
+    op: core/aggregate@1
+    inputs: [water_2024, area]
+    params: { dim: space, to: zones, stat: mean }

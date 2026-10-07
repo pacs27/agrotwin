@@ -1,0 +1,26 @@
+# Where to pick first, and which grapes go to the best wine? Vigour drives grape ripeness: the
+# NDVI of the vines at veraison (August) split into three zones by k-means, for a selective
+# harvest that picks each zone apart. The mean NDVI of each zone says how different they are. An
+# area of the valley floor near Oakville (Napa Valley), almost all vineyard.
+ir: agrotwin/1
+nodes:
+  - id: block
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-122.415, 38.428], [-122.400, 38.428], [-122.400, 38.438], [-122.415, 38.438], [-122.415, 38.428]]] }
+  - id: ndvi
+    op: sentinel2/l2a@1
+    inputs: [block]
+    params: { product: ndvi, start: "2025-08-01", end: "2025-08-31", cloud_max: 10 }
+  - id: veraison
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p50 }
+  - id: zones
+    op: core/management_zones@1
+    inputs: [veraison]
+    params: { n: 3 }
+  - id: zone_ndvi
+    op: core/aggregate@1
+    inputs: [veraison, zones]
+    params: { dim: space, to: zones, stat: mean }

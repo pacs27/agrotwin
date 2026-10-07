@@ -1,0 +1,23 @@
+# A nitrogen strip trial, as the group recommends: strips 50 m wide (more than a combine pass)
+# along the sowing direction (east-west), taking in turn 0 (the zero-N check), 60 and 120 kg N/ha.
+# Select `strips` and save it as SHP for the spreader; at harvest, compare the yield of each
+# strip. Made-up field near Pergamino (Buenos Aires).
+ir: agrotwin/1
+nodes:
+  - id: field
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-60.625, -33.935], [-60.613, -33.935], [-60.613, -33.926], [-60.625, -33.926], [-60.625, -33.935]]] }
+  # Any map of the field gives the grid the strips are drawn on; the NDVI also shows the field.
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [field]
+    params: { start: "2025-12-15", end: "2026-02-28", cloud_max: 30 }
+  - id: summer
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p50 }
+  - id: strips
+    op: core/strips@1
+    inputs: [summer]
+    params: { width: "50 m", heading: east, rates: "0, 60, 120", units: kg/ha }

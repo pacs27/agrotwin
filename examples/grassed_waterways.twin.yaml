@@ -1,0 +1,47 @@
+# Where should grassed waterways go, before the winter rains cut gullies? On rolling cereal land
+# the runoff of the slopes gathers in the swales and cuts them: a strip left in grass there
+# stops it. From the Copernicus 30 m elevation, each step on its own: the ground with its
+# hollows breached so water can leave them, the direction water runs from each pixel, the area
+# that drains through each pixel and the channels it makes (more than 5 ha above), the stream
+# power (that area times the slope: how hard the water cuts), and the plan curvature (above 0
+# where the ground gathers water across the slope). `waterway` is 1 where a channel with
+# strong flow runs through a gathering swale; each stretch is a region with its hectares.
+# Made-up cereal land in the Campiña near Écija (Seville).
+ir: agrotwin/1
+
+nodes:
+  - id: area
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-5.07, 37.47], [-5.03, 37.47], [-5.03, 37.50], [-5.07, 37.50], [-5.07, 37.47]]] }
+  - id: elevation
+    op: copernicus/dem@1
+    inputs: [area]
+    params: { product: elevation }
+  - { id: breached, op: terrain/breach_depressions@1, inputs: [elevation] }
+  - { id: flow_direction, op: terrain/flow_direction@1, inputs: [elevation] }
+  - id: upslope
+    op: terrain/upslope_area@1
+    inputs: [elevation]
+    params: { as: area }
+  - id: channels
+    op: terrain/streams@1
+    inputs: [elevation]
+    params: { min_area: 50000 }
+  - { id: stream_power, op: terrain/stream_power@1, inputs: [elevation] }
+  - id: plan_curvature
+    op: terrain/curvature@1
+    inputs: [elevation]
+    params: { kind: plan }
+  # Stream power above which the water cuts the soil of a bare field.
+  - { id: strong, op: core/const@1, params: { value: 50, units: m } }
+  # Ground that is straight across the slope, neither gathering nor shedding water.
+  - { id: straight, op: core/const@1, params: { value: 0, units: 1/m } }
+  - id: waterway
+    op: core/expr@1
+    inputs: [channels, stream_power, strong, plan_curvature, straight]
+    params: { expr: "channels * (stream_power > strong) * (plan_curvature > straight)" }
+  - id: stretches
+    op: core/regions@1
+    inputs: [waterway]
+    params: { value: 1, min_area: 2000m2 }

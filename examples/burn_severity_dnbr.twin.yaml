@@ -1,0 +1,76 @@
+# How badly did the fire burn? The Normalized Burn Ratio (NBR, near infrared against short-wave
+# infrared) of Sentinel-2 before and after the Sierra de la Culebra fires (Zamora, June and July
+# 2022, Spain's largest in decades), and its drop, the dNBR, sorted into the USGS severity
+# classes: 0 unburned, 1 low, 2 moderate-low, 3 moderate-high, 4 high. `burned_share` is the part
+# of the area burned moderate or worse. The usual first map after a fire, for insurance claims,
+# replanting and erosion control. An area around Tábara.
+ir: agrotwin/1
+nodes:
+  - id: area
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-6.05, 41.84], [-5.98, 41.84], [-5.98, 41.88], [-6.05, 41.88], [-6.05, 41.84]]] }
+  - id: nir_before
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: nir, start: "2022-05-20", end: "2022-06-14", cloud_max: 20, resolution: 20m }
+  - id: swir_before
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: swir22, start: "2022-05-20", end: "2022-06-14", cloud_max: 20, resolution: 20m }
+  - id: nir_after
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: nir, start: "2022-08-01", end: "2022-08-25", cloud_max: 20, resolution: 20m }
+  - id: swir_after
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: swir22, start: "2022-08-01", end: "2022-08-25", cloud_max: 20, resolution: 20m }
+  # One cloud-free image of each period: the median of every clear pixel.
+  - id: nir_pre
+    op: core/composite@1
+    inputs: [nir_before]
+    params: { stat: p50 }
+  - id: swir_pre
+    op: core/composite@1
+    inputs: [swir_before]
+    params: { stat: p50 }
+  - id: nir_post
+    op: core/composite@1
+    inputs: [nir_after]
+    params: { stat: p50 }
+  - id: swir_post
+    op: core/composite@1
+    inputs: [swir_after]
+    params: { stat: p50 }
+  - id: nbr_before
+    op: core/expr@1
+    inputs: [nir_pre, swir_pre]
+    params: { expr: "(nir_pre - swir_pre) / (nir_pre + swir_pre)" }
+  - id: nbr_after
+    op: core/expr@1
+    inputs: [nir_post, swir_post]
+    params: { expr: "(nir_post - swir_post) / (nir_post + swir_post)" }
+  - id: dnbr
+    op: core/expr@1
+    inputs: [nbr_before, nbr_after]
+    params: { expr: "nbr_before - nbr_after" }
+  # USGS burn severity classes of the dNBR (Key and Benson, FIREMON).
+  - id: severity
+    op: core/reclassify@1
+    inputs: [dnbr]
+    params:
+      table:
+        - [null, 0.1, 0]
+        - [0.1, 0.27, 1]
+        - [0.27, 0.44, 2]
+        - [0.44, 0.66, 3]
+        - [0.66, null, 4]
+  - id: badly_burned
+    op: core/expr@1
+    inputs: [dnbr]
+    params: { expr: "dnbr > 0.27" }
+  - id: burned_share
+    op: core/aggregate@1
+    inputs: [badly_burned, area]
+    params: { dim: space, to: zones, stat: mean }

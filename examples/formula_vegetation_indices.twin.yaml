@@ -1,0 +1,44 @@
+# Vegetation indices written as formulas from the Sentinel-2 bands: EVI (greenness in dense
+# canopies), NDRE (chlorophyll and nitrogen where NDVI saturates) and NDMI (water in the leaves),
+# over September 2026. Each Formula names its inputs by node id; change one and the map follows.
+# A made-up olive plot near Baena (Córdoba).
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry:
+        type: Polygon
+        coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
+  - id: blue
+    op: sentinel2/l2a@1
+    inputs: [plot]
+    params: { product: blue, start: "2026-09-01", end: "2026-09-30", cloud_max: 20 }
+  - id: red
+    op: sentinel2/l2a@1
+    inputs: [plot]
+    params: { product: red, start: "2026-09-01", end: "2026-09-30", cloud_max: 20 }
+  - id: rededge
+    op: sentinel2/l2a@1
+    inputs: [plot]
+    params: { product: rededge1, start: "2026-09-01", end: "2026-09-30", cloud_max: 20 }
+  - id: nir
+    op: sentinel2/l2a@1
+    inputs: [plot]
+    params: { product: nir, start: "2026-09-01", end: "2026-09-30", cloud_max: 20 }
+  - id: swir
+    op: sentinel2/l2a@1
+    inputs: [plot]
+    params: { product: swir16, start: "2026-09-01", end: "2026-09-30", cloud_max: 20 }
+  - id: evi
+    op: core/expr@1
+    inputs: [nir, red, blue]
+    params: { expr: "2.5 * (nir - red) / (nir + 6 * red - 7.5 * blue + 1)" }
+  - id: ndre
+    op: core/expr@1
+    inputs: [nir, rededge]
+    params: { expr: "(nir - rededge) / (nir + rededge)" }
+  - id: ndmi
+    op: core/expr@1
+    inputs: [nir, swir]
+    params: { expr: "(nir - swir) / (nir + swir)" }

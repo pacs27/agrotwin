@@ -1,0 +1,32 @@
+# Where are trees missing in the grove? From the PNOA-LiDAR vegetation heights (2.5 m), Python
+# finds the open ground (under 1 m) that stays open after scipy's `binary_opening` with a disc
+# the size of one tree: the narrow ground between crowns closes, a missing tree's gap stays.
+# Each gap of at least 40 m2 becomes a numbered polygon: save `gaps` as GeoJSON or SHP to
+# replant. A made-up plot over an olive grove near Baena (Córdoba).
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry:
+        type: Polygon
+        coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
+  - id: height
+    op: pnoa/lidar@1
+    inputs: [plot]
+    params: { product: vegetation_height }
+  - id: open_ground
+    op: code/python@1
+    inputs: [height]
+    params:
+      units: "1"
+      code: |
+        ground = np.nan_to_num(height, nan=9) < 1
+        r = 2  # pixels: about half the distance between two trees
+        y, x = np.ogrid[-r:r + 1, -r:r + 1]
+        gap = ndimage.binary_opening(ground, structure=x * x + y * y <= r * r)
+        return np.where(np.isnan(height), np.nan, gap.astype(float))
+  - id: gaps
+    op: core/regions@1
+    inputs: [open_ground]
+    params: { value: 1, min_area: "40 m2" }

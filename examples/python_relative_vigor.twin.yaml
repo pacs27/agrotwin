@@ -1,0 +1,36 @@
+# Which trees lag behind the rest of the plot? In Python, each pixel's NDVI as a percentage of
+# the plot's median (100 is a normal tree, 80 one fifth weaker), from a cloud-free composite of
+# September 2026. The plot comes into the code as a shape: `plot.mask` is True inside it, so the
+# median is the plot's own. A made-up olive plot near Baena (Córdoba).
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry:
+        type: Polygon
+        coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [plot]
+    params: { start: "2026-09-01", end: "2026-09-30", cloud_max: 20 }
+  - id: september
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p50 }
+  - id: relative
+    op: code/python@1
+    inputs: [september, plot]
+    params:
+      units: "%"
+      code: |
+        median = np.nanmedian(september[plot.mask])
+        return np.where(plot.mask, 100 * september / median, np.nan)
+  # 1 where a pixel is more than 20 % below the plot: the trees to walk to first.
+  - id: limit
+    op: core/const@1
+    params: { value: 80, units: "%" }
+  - id: lagging
+    op: core/expr@1
+    inputs: [relative, limit]
+    params: { expr: "relative < limit" }

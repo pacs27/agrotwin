@@ -1,0 +1,36 @@
+# A variable-rate prescription: the field split into three management zones by the NDVI of the
+# season, and a nitrogen rate for each (more where the crop is weaker). Save `rate` as SHP or
+# KML for the monitor of the spreader. Made-up olive plot near Baena.
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry:
+        type: Polygon
+        coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [plot]
+    params: { start: "2026-04-01", end: "2026-06-30", cloud_max: 20 }
+  - id: season
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p50 }
+  # Zone 1 is the weakest crop, zone 3 the strongest.
+  - id: zones
+    op: core/management_zones@1
+    inputs: [season]
+    params: { n: 3 }
+  # kg N/ha for each zone (select it: the panel gives each zone its rate, hectares and total).
+  - id: rate
+    op: core/reclassify@2
+    inputs: [zones]
+    params:
+      units: kg/ha
+      table: [[null, 1.5, 120], [1.5, 2.5, 90], [2.5, null, 60]]
+  # The mean NDVI of each zone, to check the split.
+  - id: zone_ndvi
+    op: core/aggregate@1
+    inputs: [season, zones]
+    params: { dim: space, to: zones, stat: mean }

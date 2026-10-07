@@ -1,0 +1,38 @@
+# Vigour zones of a citrus grove, from Landsat and Sentinel-2 together (HLS). NASA's Harmonized
+# Landsat Sentinel-2 puts both on one 30 m grid, an image every 2-3 days, so a summer of coastal
+# haze still leaves enough clear ones. The median NDVI of the summer, the few pixels no image saw
+# clear filled from their neighbours, three zones (1 the weakest trees, where to look for
+# root rot, salinity or a blocked dripper line), each zone's mean NDVI and its number of pixels
+# (0.09 ha each). Needs a free NASA Earthdata login: EARTHDATA_TOKEN in the environment, or a
+# ~/.netrc entry for urs.earthdata.nasa.gov. Made-up orange grove near Alzira (Valencia).
+ir: agrotwin/1
+
+nodes:
+  - id: grove
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-0.440, 39.148], [-0.432, 39.148], [-0.432, 39.154], [-0.440, 39.154], [-0.440, 39.148]]] }
+  - id: ndvi
+    op: hls/v2@1
+    inputs: [grove]
+    params: { start: "2026-06-01T00:00:00Z", end: "2026-09-01T00:00:00Z", product: ndvi, cloud_max: 50 }
+  - id: summer
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p50 }
+  - id: filled
+    op: core/fill_nodata@1
+    inputs: [summer]
+    params: { radius: 3 }
+  - id: zones
+    op: core/management_zones@1
+    inputs: [filled]
+    params: { n: 3 }
+  - id: zone_ndvi
+    op: core/aggregate@1
+    inputs: [filled, zones]
+    params: { dim: space, to: zones, stat: mean }
+  - id: zone_pixels
+    op: core/aggregate@1
+    inputs: [filled, zones]
+    params: { dim: space, to: zones, stat: count }

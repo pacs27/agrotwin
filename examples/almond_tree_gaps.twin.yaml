@@ -1,0 +1,48 @@
+# Where are trees missing in an almond orchard, to replant them? The PNOA LiDAR vegetation
+# height (2.5 m) says where there is canopy, 1 where a tree stands taller than `tree_height`.
+# The share of canopy within about 4 m of each spot is 0 only where a tree is missing from the
+# grid (trees 7 m x 6 m apart, crowns about 4 m across), and away from the orchard's edges (10 m
+# in) such a gap is a tree to replant. Each gap becomes a numbered region (GeoJSON with its
+# area), and `missing_trees` is how many. Made-up orchard near Hellín (Albacete).
+ir: agrotwin/1
+
+nodes:
+  - id: orchard
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-1.702, 38.518], [-1.697, 38.518], [-1.697, 38.521], [-1.702, 38.521], [-1.702, 38.518]]] }
+  - id: height
+    op: pnoa/lidar@1
+    inputs: [orchard]
+    params: { product: vegetation_height }
+  - { id: tree_height, op: core/const@1, params: { value: 1.5, units: m } }
+  - id: canopy
+    op: core/expr@1
+    inputs: [height, tree_height]
+    params: { expr: "height >= tree_height" }
+  # Over 3 x 3 pixels (7.5 m): reaches no neighbour's crown, only the tree's own.
+  - id: canopy_around
+    op: core/focal@1
+    inputs: [canopy]
+    params: { stat: mean, radius: 1 }
+  # The orchard without its edges, where the rows end.
+  - id: inner
+    op: core/buffer@1
+    inputs: [orchard]
+    params: { distance: -10m }
+  - id: empty
+    op: core/expr@1
+    inputs: [canopy_around]
+    params: { expr: "canopy_around == 0" }
+  - id: empty_inside
+    op: core/mask@1
+    inputs: [empty, inner]
+  # Each gap, numbered; single stray pixels are left out.
+  - id: gaps
+    op: core/regions@1
+    inputs: [empty_inside]
+    params: { value: 1, min_area: 10m2 }
+  - id: missing_trees
+    op: core/aggregate@1
+    inputs: [gaps, orchard]
+    params: { dim: space, to: zones, stat: max }

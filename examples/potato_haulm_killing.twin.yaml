@@ -1,0 +1,52 @@
+# Variable-rate haulm killing in potatoes: before harvest the vines are desiccated, and where the
+# crop has already died back a full dose is wasted. The latest NDVI says how green each spot
+# still is: the dose goes on a straight line from the least where the vines are nearly dead to
+# the most where they are still green, kept between the two. Set the two doses and the NDVI of
+# dead and of green vines. `desiccant` is the prescription in L/ha (select it, Shapefile, the
+# sprayer's boom width, Download), `total` the litres to buy; the scenario `full_dose` sprays
+# the most everywhere, to see what the map saves. Made-up field in the Red River Valley near
+# Hoople (North Dakota), where potatoes are desiccated in late August.
+ir: agrotwin/1
+scenarios:
+  full_dose: { least: 2.0 }
+nodes:
+  - id: field
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-97.6867, 48.5373], [-97.6776, 48.5373], [-97.6776, 48.5389], [-97.6867, 48.5389], [-97.6867, 48.5373]]] }
+  # What you set.
+  - { id: least, op: core/const@1, params: { value: 1.0, units: L/ha } }
+  - { id: most, op: core/const@1, params: { value: 2.0, units: L/ha } }
+  - { id: dead_ndvi, op: core/const@1, params: { value: 0.3, units: "1" } }
+  - { id: green_ndvi, op: core/const@1, params: { value: 0.7, units: "1" } }
+  # Each Sentinel-2 pixel is 10 m x 10 m.
+  - { id: pixel_area, op: core/const@1, params: { value: 100, units: m2 } }
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [field]
+    params: { start: "2025-08-20", end: "2025-09-05", cloud_max: 30 }
+  # The vines in the last days of August: the median of the clear days.
+  - id: vines
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p50 }
+  - id: line
+    op: core/expr@1
+    inputs: [vines, least, most, dead_ndvi, green_ndvi]
+    params: { expr: "least + (vines - dead_ndvi) / (green_ndvi - dead_ndvi) * (most - least)" }
+  - id: desiccant
+    op: core/expr@1
+    inputs: [line, least, most]
+    params: { expr: "min(max(line, least), most)" }
+  - id: per_pixel
+    op: core/expr@1
+    inputs: [desiccant, pixel_area]
+    params: { expr: "desiccant * pixel_area" }
+  - id: per_pixel_l
+    op: core/convert@1
+    inputs: [per_pixel]
+    params: { to: L }
+  - id: total
+    op: core/aggregate@1
+    inputs: [per_pixel_l, field]
+    params: { dim: space, to: zones, stat: sum }

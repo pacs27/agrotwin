@@ -1,0 +1,39 @@
+# How much water did the crop use each day, pixel by pixel? The crop coefficient from NDVI,
+# Kcb = 1.44 NDVI - 0.1 (a widely used relation for field crops), times the reference
+# evapotranspiration ET0 of the day gives the crop's water use (FAO-56 basal crop ET, mm). Summed
+# per week and averaged over the area, it is what the irrigation has to put back. Alfalfa and
+# vegetables in the Imperial Valley (California), one of the driest farming places on Earth.
+ir: agrotwin/1
+nodes:
+  - id: area
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-115.56, 32.86], [-115.52, 32.86], [-115.52, 32.89], [-115.56, 32.89], [-115.56, 32.86]]] }
+  - id: ndvi
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: ndvi, start: "now-P20D", end: "now", cloud_max: 20 }
+  - id: recent
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p90 }
+  - id: kcb
+    op: core/expr@1
+    inputs: [recent]
+    params: { expr: "max(1.44 * recent - 0.1, 0)" }
+  - id: et0
+    op: openmeteo/et0@1
+    inputs: [area]
+    params: { start: "now-P20D", end: "now" }
+  - id: etc
+    op: core/expr@1
+    inputs: [kcb, et0]
+    params: { expr: "kcb * et0" }
+  - id: weekly_etc
+    op: core/aggregate@1
+    inputs: [etc]
+    params: { dim: time, to: P1W, stat: sum }
+  - id: daily_etc_area
+    op: core/aggregate@1
+    inputs: [etc, area]
+    params: { dim: space, to: zones, stat: mean }

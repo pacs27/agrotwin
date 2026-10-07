@@ -1,0 +1,49 @@
+# Which fields were under water? Sentinel-1 radar sees through the clouds of a storm: calm water
+# reflects the beam away, so its VV echo is very low (below about -18 dB). Water after the
+# Emilia-Romagna floods of May 2023 that was not water two weeks before is the flood. `flooded_share`
+# is the part of the area flooded, a first figure for crop insurance and aid. Farmland around
+# Conselice (Ravenna), under water for weeks.
+ir: agrotwin/1
+nodes:
+  - id: area
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[11.78, 44.48], [11.88, 44.48], [11.88, 44.54], [11.78, 44.54], [11.78, 44.48]]] }
+  - id: vv_before
+    op: sentinel1/rtc@1
+    inputs: [area]
+    params: { product: vv, start: "2023-04-28", end: "2023-05-12" }
+  - id: vv_after
+    op: sentinel1/rtc@1
+    inputs: [area]
+    params: { product: vv, start: "2023-05-19", end: "2023-05-27" }
+  - id: before
+    op: core/composite@1
+    inputs: [vv_before]
+    params: { stat: p50 }
+  - id: after
+    op: core/composite@1
+    inputs: [vv_after]
+    params: { stat: p50 }
+  - id: db_before
+    op: core/expr@1
+    inputs: [before]
+    params: { expr: "4.3429 * ln(before)" }
+  - id: db_after
+    op: core/expr@1
+    inputs: [after]
+    params: { expr: "4.3429 * ln(after)" }
+  # The usual water threshold for VV; lower it if wet soil shows up as water.
+  - id: flood
+    op: core/expr@1
+    inputs: [db_before, db_after]
+    params: { expr: "(db_after < -18) * (db_before >= -18)" }
+  # Specks of one or two pixels are radar noise: a field-sized patch is kept.
+  - id: flooded_areas
+    op: core/regions@1
+    inputs: [flood]
+    params: { value: 1, min_area: 5000m2 }
+  - id: flooded_share
+    op: core/aggregate@1
+    inputs: [flood, area]
+    params: { dim: space, to: zones, stat: mean }

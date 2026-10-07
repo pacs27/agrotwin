@@ -1,0 +1,48 @@
+# Where may the wheat lodge? A rank, lush crop has long weak stems that a storm of wind and rain
+# lays flat before harvest. The greenest clear NDVI of April says where the canopy is rank (above
+# `rank`, 0.85); NASA POWER's daily weather counts the storm days of May and June (mean wind of at
+# least 6 m/s and 15 mm of rain or more). `rank_share` is the share of the field that is rank,
+# where a growth regulator or less nitrogen would have helped, and `storm_days` per month says
+# how hard the season tested it. Made-up wheat field on the plain of Caen (Normandy).
+ir: agrotwin/1
+
+nodes:
+  - id: field
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-0.310, 49.100], [-0.300, 49.100], [-0.300, 49.106], [-0.310, 49.106], [-0.310, 49.100]]] }
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [field]
+    params: { start: "2026-04-01T00:00:00Z", end: "2026-04-30T00:00:00Z", cloud_max: 40 }
+  - id: april
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: p90 }
+  - { id: rank, op: core/const@1, params: { value: 0.85 } }
+  - id: rank_canopy
+    op: core/expr@1
+    inputs: [april, rank]
+    params: { expr: "april >= rank" }
+  - id: rank_share
+    op: core/aggregate@1
+    inputs: [rank_canopy, field]
+    params: { dim: space, to: zones, stat: mean }
+  - id: wind
+    op: nasapower/daily@1
+    inputs: [field]
+    params: { product: wind_speed, start: "2026-05-01T00:00:00Z", end: "2026-06-30T00:00:00Z" }
+  - id: rain
+    op: nasapower/daily@1
+    inputs: [field]
+    params: { product: rain, start: "2026-05-01T00:00:00Z", end: "2026-06-30T00:00:00Z" }
+  - { id: windy, op: core/const@1, params: { value: 6, units: m/s } }
+  - { id: heavy_rain, op: core/const@1, params: { value: 15, units: mm } }
+  - id: storm_day
+    op: core/expr@1
+    inputs: [wind, rain, windy, heavy_rain]
+    params: { expr: "(wind >= windy) * (rain >= heavy_rain)" }
+  - id: storm_days
+    op: core/aggregate@1
+    inputs: [storm_day]
+    params: { dim: time, to: P1M, stat: sum }

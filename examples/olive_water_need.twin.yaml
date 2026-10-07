@@ -1,0 +1,39 @@
+# Water the olive trees need: the reference evapotranspiration (ET0) times a crop coefficient,
+# minus the rain, summed per week, over the last 30 days. Made-up plot near Baena.
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry:
+        type: Polygon
+        coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
+  - id: et0
+    op: openmeteo/et0@1
+    inputs: [plot]
+    params: { start: "now-P30D", end: "now" }
+  - id: rain
+    op: openmeteo/rain@1
+    inputs: [plot]
+    params: { start: "now-P30D", end: "now" }
+  # Olive crop coefficient in late summer.
+  - id: kc
+    op: core/const@1
+    params: { value: 0.6, units: "1" }
+  # ET0 is a rate (mm per day) and rain a depth (mm of that day): one day turns the rate into mm.
+  - id: day
+    op: core/const@1
+    params: { value: 1, units: d }
+  - id: balance
+    op: core/expr@1
+    inputs: [et0, kc, day, rain]
+    params: { expr: "et0 * kc * day - rain" }
+  # A rainy day does not store water for the next: no negative need.
+  - id: need
+    op: core/clip@1
+    inputs: [balance]
+    params: { min: 0 }
+  - id: weekly_need
+    op: core/aggregate@1
+    inputs: [need]
+    params: { dim: time, to: P1W, stat: sum }

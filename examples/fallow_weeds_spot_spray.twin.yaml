@@ -1,0 +1,28 @@
+# Weeds in the fallow, for a selective spray: in a fallow field nothing should be green, so the
+# pixels with NDVI above 0.25 in the latest clear Sentinel-2 images are weed patches. Each patch
+# of at least 300 m2 becomes a numbered polygon: select `patches` and save it as GeoJSON or SHP
+# for QField or the sprayer. (A drone orthomosaic finds smaller patches: load it as My data and
+# put it in place of `ndvi`.) Made-up field near Pergamino (Buenos Aires).
+ir: agrotwin/1
+nodes:
+  - id: field
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-60.625, -33.935], [-60.613, -33.935], [-60.613, -33.926], [-60.625, -33.926], [-60.625, -33.935]]] }
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [field]
+    params: { start: "now-P20D", end: "now", cloud_max: 20 }
+  # The greenest each pixel was in those days: a weed seen once counts.
+  - id: greenest
+    op: core/composite@1
+    inputs: [ndvi]
+    params: { stat: max }
+  - id: weeds
+    op: core/expr@1
+    inputs: [greenest]
+    params: { expr: "greenest > 0.25" }
+  - id: patches
+    op: core/regions@1
+    inputs: [weeds]
+    params: { value: 1, min_area: "300 m2" }
