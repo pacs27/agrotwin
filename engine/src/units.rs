@@ -178,6 +178,17 @@ fn split_exponent(term: &str) -> (&str, i32) {
     }
 }
 
+/// UCUM's two spellings of the litre are one atom: `l`, `ml`, `hl` are read as `L`, `mL`, `hL`
+/// (the catalog's), so `l/h` over `L/h` cancels.
+fn litre(symbol: &str) -> String {
+    match symbol.strip_suffix('l') {
+        Some(prefix) if matches!(prefix, "" | "m" | "c" | "d" | "h" | "k" | "u") => {
+            format!("{prefix}L")
+        }
+        _ => symbol.to_string(),
+    }
+}
+
 /// A unit as symbolic terms (`mm` -> 1, `m3/m3` -> `m3` cancels), so formulas can multiply and
 /// divide units and still print a readable result. Atoms are kept as written; `m` and `km` do
 /// not cancel each other (convert first).
@@ -194,7 +205,7 @@ impl Terms {
                 return;
             }
             let (symbol, exp) = split_exponent(term);
-            terms.add(symbol, if divides { -exp } else { exp });
+            terms.add(&litre(symbol), if divides { -exp } else { exp });
         };
         for (i, c) in text.char_indices() {
             match c {
@@ -690,5 +701,16 @@ mod tests {
             text.starts_with("UnknownUnit:") && text.contains("fix:"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn both_spellings_of_the_litre_are_one_term() {
+        let per = Terms::parse("l/h")
+            .unwrap()
+            .div(&Terms::parse("L/h").unwrap());
+        assert!(per.is_one(), "{}", per.render());
+        assert_eq!(Terms::parse("ml/ha").unwrap().render(), "mL/ha");
+        assert_eq!(Terms::parse("kg/l").unwrap().render(), "kg/L");
+        assert_eq!(Terms::parse("Cel").unwrap().render(), "Cel");
     }
 }

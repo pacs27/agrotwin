@@ -218,6 +218,18 @@ impl Boundary {
         Ok(self.map(|_| it.next().expect("one point per position")))
     }
 
+    /// The boundary back in WGS 84 from `crs`, through PROJ (the inverse of `to_crs`).
+    pub fn from_crs(&self, crs: &str) -> Result<Self, (String, String)> {
+        if crs == "EPSG:4326" {
+            return Ok(self.clone());
+        }
+        let mut points: Vec<[f64; 2]> = self.positions().collect();
+        crate::reproject::transform(crs, "EPSG:4326", &mut points)
+            .map_err(|f| (f.detail, f.fix))?;
+        let mut it = points.into_iter();
+        Ok(self.map(|_| it.next().expect("one point per position")))
+    }
+
     /// Whether `[x, y]` (in the boundary's CRS) is inside: inside an outer ring and none of its
     /// holes, by the even-odd rule.
     pub fn contains(&self, x: f64, y: f64) -> bool {

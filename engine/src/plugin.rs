@@ -382,10 +382,26 @@ impl Registry {
             detail: format!("`{op}` returned a bad spec: {detail}"),
             fix: vec![fix],
         };
+        if spec.kind == Kind::Shape {
+            // A shape a plugin draws (a network's pipes) is read as a drawn one is.
+            let Some(value) = &spec.shape else {
+                return Err(bad(
+                    "a shape needs its geometry".to_string(),
+                    "return `shape` as a GeoJSON Polygon or MultiPolygon in WGS 84".to_string(),
+                ));
+            };
+            let (boundary, _) = crate::field::Boundary::read(value).map_err(|why| {
+                bad(
+                    format!("its shape: {why}"),
+                    "return `shape` as a GeoJSON Polygon or MultiPolygon in WGS 84".to_string(),
+                )
+            })?;
+            return Ok(crate::shape::spec_of(&boundary));
+        }
         if !matches!(spec.kind, Kind::Source | Kind::Pointwise | Kind::Temporal) {
             return Err(bad(
                 format!("kind {:?} is not supported for plugins yet", spec.kind),
-                "return kind `source` (no inputs), `pointwise` or `temporal`".to_string(),
+                "return kind `source` (no inputs), `pointwise`, `temporal` or `shape`".to_string(),
             ));
         }
         if let Err(e) = crate::units::Unit::parse(&spec.units) {

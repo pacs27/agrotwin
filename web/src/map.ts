@@ -288,7 +288,12 @@ export class ResultMap {
     this.shapes = new Map(
       Object.entries(specs).flatMap(([id, s]) => (s.kind === "shape" && s.shape ? [[id, s.shape] as const] : [])),
     );
-    const drawn = [...this.shapes].map(([id, geometry]) => ({ id, geometry }));
+    // The fields drawn are always on the map; a shape another step makes (a buffer, a network's
+    // pipes) only while its node is selected.
+    const drawnBy = new Map(graph.nodes.map((n) => [n.id, n.op]));
+    const drawn = [...this.shapes]
+      .filter(([id]) => drawnBy.get(id) === "core/shape@1" || id === selected)
+      .map(([id, geometry]) => ({ id, geometry }));
     for (const n of graph.nodes) {
       const b = n.params?.boundary as { type?: string; geometry?: unknown } | undefined;
       if (b && typeof b === "object") drawn.push({ id: n.id, geometry: (b.type === "Feature" ? b.geometry : b) as Geometry });
