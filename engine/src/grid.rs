@@ -218,10 +218,13 @@ pub fn regrid(
         values[(row - window.y0) * window.width() + (col - window.x0)]
     };
     let mut out = Vec::with_capacity(region.width() * region.height());
+    // Every row has the same columns: their spans are worked out once.
+    let columns: Vec<(f64, f64)> = (region.x0..region.x1)
+        .map(|col| span(dst.xmin, dst.res, col, col + 1, src.xmin, src.res, false))
+        .collect();
     for row in region.y0..region.y1 {
         let (va, vb) = span(-dst.ymax, dst.res, row, row + 1, -src.ymax, src.res, false);
-        for col in region.x0..region.x1 {
-            let (ua, ub) = span(dst.xmin, dst.res, col, col + 1, src.xmin, src.res, false);
+        for &(ua, ub) in &columns {
             let v = match method {
                 Method::Nearest => {
                     let (u, v) = ((ua + ub) / 2.0, (va + vb) / 2.0);

@@ -112,7 +112,9 @@ impl Cache for DirCache {
             times: entry.times.clone(),
             shapes: entry.rasters.iter().map(|r| (r.width, r.height)).collect(),
         };
-        let mut bytes = MAGIC.to_vec();
+        let values: usize = entry.rasters.iter().map(|r| r.data.len()).sum();
+        let mut bytes = Vec::with_capacity(MAGIC.len() + 256 + values * 8);
+        bytes.extend_from_slice(MAGIC);
         bytes.extend(serde_json::to_vec(&header).expect("plain data"));
         bytes.push(b'\n');
         for r in &entry.rasters {

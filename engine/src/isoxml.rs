@@ -41,9 +41,13 @@ struct File {
 
 /// The DDIs the sink can write, in the order they are tried.
 pub fn ddis() -> Vec<Ddi> {
-    let file: File =
-        serde_yaml_ng::from_str(SOURCE).expect("embedded catalog/ddi.yaml must be valid");
-    file.ddi
+    static DDIS: std::sync::OnceLock<Vec<Ddi>> = std::sync::OnceLock::new();
+    DDIS.get_or_init(|| {
+        let file: File =
+            serde_yaml_ng::from_str(SOURCE).expect("embedded catalog/ddi.yaml must be valid");
+        file.ddi
+    })
+    .clone()
 }
 
 /// The DDI a layer in `units` is written under: `ddi` when given, else the first whose units

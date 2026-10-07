@@ -306,8 +306,8 @@ struct Run<'a> {
     /// The grid (bbox and pixel size) and the strips of each `core/strips@1` node.
     strips: HashMap<usize, (grid::Bbox, f64, Strips)>,
     /// Whole results of the global nodes (kind `global`), computed once by the first tile that
-    /// reads them.
-    whole: std::cell::RefCell<HashMap<usize, std::rc::Rc<Vec<f64>>>>,
+    /// reads them, by node index (one lock each: a global node may read another).
+    whole: Vec<std::sync::Mutex<Option<std::sync::Arc<Vec<f64>>>>>,
     /// The grid size of each node, `None` for those that take the size of their reader.
     shapes: Vec<Option<Shape>>,
     /// Size for a node that has none of its own and is asked for directly.
@@ -640,7 +640,7 @@ pub fn execute(
         tables,
         reliefs,
         strips,
-        whole: Default::default(),
+        whole: graph.nodes.iter().map(|_| Default::default()).collect(),
         shapes,
         fallback,
         force_halo: options.force_halo,
@@ -666,36 +666,50 @@ pub fn execute(
         for &i in &reduced {
             zonal.insert(i, Zonal::default());
         }
-        for y in (0..height).step_by(tile) {
-            for x in (0..width).step_by(tile) {
-                let region = Region {
+        let tiles: Vec<Region> = (0..height)
+            .step_by(tile)
+            .flat_map(|y| {
+                (0..width).step_by(tile).map(move |x| Region {
                     x0: x,
                     y0: y,
                     x1: (x + tile).min(width),
                     y1: (y + tile).min(height),
+                })
+            })
+            .collect();
+        // Tiles are independent (that is what halos are for): they run on every core, and
+        // their results are put in place and merged in tile order, as one thread would.
+        let done = parallel(tiles.len(), |t| -> Result<_, Error> {
+            let region = tiles[t];
+            let mut cache = HashMap::new();
+            let mut maps = Vec::with_capacity(mapped.len());
+            for &i in &mapped {
+                maps.push(run.eval(i, region, &mut cache)?);
+            }
+            let mut zones = Vec::with_capacity(reduced.len());
+            for &i in &reduced {
+                let cols = run.inputs_of(&graph.nodes[i], region, &mut cache)?;
+                let labels = match cols.get(1) {
+                    Some(labels) => labels.to_vec(),
+                    None => run.inside(i, region),
                 };
-                let mut cache = HashMap::new();
-                for &i in &mapped {
-                    let values = run.eval(i, region, &mut cache)?;
-                    let target = out.get_mut(&graph.nodes[i].id).expect("allocated above");
-                    for row in 0..region.height() {
-                        let at = (region.y0 + row) * width + region.x0;
-                        target.data[at..at + region.width()].copy_from_slice(
-                            &values[row * region.width()..(row + 1) * region.width()],
-                        );
-                    }
+                let mut z = Zonal::default();
+                z.add(&cols[0], &labels);
+                zones.push(z);
+            }
+            Ok((maps, zones))
+        })?;
+        for (region, (maps, zones)) in tiles.iter().zip(done) {
+            for (&i, values) in mapped.iter().zip(maps) {
+                let target = out.get_mut(&graph.nodes[i].id).expect("allocated above");
+                for row in 0..region.height() {
+                    let at = (region.y0 + row) * width + region.x0;
+                    target.data[at..at + region.width()]
+                        .copy_from_slice(&values[row * region.width()..(row + 1) * region.width()]);
                 }
-                for &i in &reduced {
-                    let cols = run.inputs_of(&graph.nodes[i], region, &mut cache)?;
-                    let zones = match cols.get(1) {
-                        Some(zones) => zones.to_vec(),
-                        None => run.inside(i, region),
-                    };
-                    zonal
-                        .get_mut(&i)
-                        .expect("allocated above")
-                        .add(&cols[0], &zones);
-                }
+            }
+            for (&i, z) in reduced.iter().zip(zones) {
+                zonal.get_mut(&i).expect("allocated above").merge(z);
             }
         }
     }
@@ -1099,9 +1113,25 @@ pub fn execute_series(
         }
         let own = subgraph(&g, &needed_nodes(&g, id));
         let (times, steps) = bind_steps(&own, &series, None)?;
+        // Steps of a few tiles (a plot over a season) run side by side; big steps run one after
+        // the other, each on every core.
+        let tiles = steps
+            .first()
+            .and_then(|bound| bound.values().next())
+            .map_or(1, |r| {
+                r.width.div_ceil(options.tile.max(1)) * r.height.div_ceil(options.tile.max(1))
+            });
+        let run_step = |k: usize| execute(&own, &steps[k], &[id.as_str()], options.clone());
+        let done = if tiles < threads() {
+            parallel(steps.len(), run_step)?
+        } else {
+            (0..steps.len())
+                .map(run_step)
+                .collect::<Result<Vec<_>, _>>()?
+        };
         let mut collected: HashMap<String, Vec<Raster>> = HashMap::new();
-        for bound in &steps {
-            for (key, raster) in execute(&own, bound, &[id.as_str()], options.clone())? {
+        for out in done {
+            for (key, raster) in out {
                 collected.entry(key).or_default().push(raster);
             }
         }
@@ -1657,34 +1687,50 @@ fn resample_between(
     for &k in &owner {
         share[k] += 1;
     }
-    let mut data = vec![vec![f64::NAN; w * h]; at.len()];
-    let mut valid: Vec<(i64, f64)> = Vec::with_capacity(times.len());
-    for p in 0..w * h {
-        if method == "uniform" {
-            for (j, &k) in owner.iter().enumerate() {
-                data[j][p] = steps[k].data[p] / share[k] as f64;
-            }
-            continue;
-        }
-        valid.clear();
-        valid.extend(
-            times
-                .iter()
-                .zip(steps)
-                .map(|(&t, r)| (t, r.data[p]))
-                .filter(|(_, v)| !v.is_nan()),
-        );
-        for (j, &t) in read_at.iter().enumerate() {
-            let next = valid.partition_point(|&(s, _)| s <= t);
-            let Some(&(t0, v0)) = next.checked_sub(1).map(|i| &valid[i]) else {
-                continue;
-            };
-            data[j][p] = match valid.get(next) {
-                Some(&(t1, v1)) if method == "linear" => {
-                    v0 + (v1 - v0) * (t - t0) as f64 / (t1 - t0) as f64
+    // Pixels in fixed chunks on every core; a chunk holds its new steps one after the other.
+    const CHUNK: usize = 1 << 12;
+    let len = w * h;
+    let parts = parallel(len.div_ceil(CHUNK), |c| -> Result<Vec<f64>, ()> {
+        let pixels = c * CHUNK..((c + 1) * CHUNK).min(len);
+        let n = pixels.len();
+        let mut part = vec![f64::NAN; n * at.len()];
+        let mut valid: Vec<(i64, f64)> = Vec::with_capacity(times.len());
+        for (q, p) in pixels.enumerate() {
+            if method == "uniform" {
+                for (j, &k) in owner.iter().enumerate() {
+                    part[j * n + q] = steps[k].data[p] / share[k] as f64;
                 }
-                _ => v0,
-            };
+                continue;
+            }
+            valid.clear();
+            valid.extend(
+                times
+                    .iter()
+                    .zip(steps)
+                    .map(|(&t, r)| (t, r.data[p]))
+                    .filter(|(_, v)| !v.is_nan()),
+            );
+            for (j, &t) in read_at.iter().enumerate() {
+                let next = valid.partition_point(|&(s, _)| s <= t);
+                let Some(&(t0, v0)) = next.checked_sub(1).map(|i| &valid[i]) else {
+                    continue;
+                };
+                part[j * n + q] = match valid.get(next) {
+                    Some(&(t1, v1)) if method == "linear" => {
+                        v0 + (v1 - v0) * (t - t0) as f64 / (t1 - t0) as f64
+                    }
+                    _ => v0,
+                };
+            }
+        }
+        Ok(part)
+    })
+    .expect("never fails");
+    let mut data = vec![Vec::with_capacity(len); at.len()];
+    for part in &parts {
+        let n = part.len() / at.len().max(1);
+        for (j, d) in data.iter_mut().enumerate() {
+            d.extend_from_slice(&part[j * n..(j + 1) * n]);
         }
     }
     let rasters = data
@@ -1711,17 +1757,8 @@ fn reduce_time(times: &[i64], steps: &[Raster], to: &str, stat: &str) -> Result<
     let rasters = groups
         .iter()
         .map(|(_, ks)| {
-            let data = (0..w * h)
-                .map(|p| {
-                    let mut valid: Vec<f64> = ks
-                        .iter()
-                        .map(|&k| steps[k].data[p])
-                        .filter(|v| !v.is_nan())
-                        .collect();
-                    crate::stats::reduce(&mut valid, stat)
-                })
-                .collect();
-            Raster::new(w, h, data)
+            let layers: Vec<&[f64]> = ks.iter().map(|&k| steps[k].data.as_slice()).collect();
+            Raster::new(w, h, reduce_layers(&layers, stat))
         })
         .collect::<Result<Vec<_>, _>>()?;
     Series::new(groups.iter().map(|(s, _)| *s).collect(), rasters)
@@ -1731,17 +1768,41 @@ fn reduce_time(times: &[i64], steps: &[Raster], to: &str, stat: &str) -> Result<
 /// that are not nodata (nodata where it has none).
 fn composite(steps: &[Raster], stat: &str) -> Result<Series, Error> {
     let (w, h) = (steps[0].width, steps[0].height);
-    let data = (0..w * h)
-        .map(|p| {
-            let mut valid: Vec<f64> = steps
-                .iter()
-                .map(|r| r.data[p])
-                .filter(|v| !v.is_nan())
-                .collect();
-            crate::stats::reduce(&mut valid, stat)
-        })
-        .collect();
-    Series::new(Vec::new(), vec![Raster::new(w, h, data)?])
+    let layers: Vec<&[f64]> = steps.iter().map(|r| r.data.as_slice()).collect();
+    Series::new(
+        Vec::new(),
+        vec![Raster::new(w, h, reduce_layers(&layers, stat))?],
+    )
+}
+
+/// Each pixel `stat` of its values over `layers` (all the same length) that are not nodata, on
+/// every core.
+fn reduce_layers(layers: &[&[f64]], stat: &str) -> Vec<f64> {
+    let len = layers.first().map_or(0, |l| l.len());
+    by_chunks(len, |pixels| {
+        let mut valid = Vec::with_capacity(layers.len());
+        pixels
+            .map(|p| {
+                valid.clear();
+                valid.extend(layers.iter().map(|l| l[p]).filter(|v| !v.is_nan()));
+                crate::stats::reduce(&mut valid, stat)
+            })
+            .collect()
+    })
+}
+
+/// `values(range)` over `0..len` cut in fixed chunks run on every core, the chunks one after the
+/// other: what a loop over every pixel gives, sooner.
+pub(crate) fn by_chunks(
+    len: usize,
+    values: impl Fn(std::ops::Range<usize>) -> Vec<f64> + Sync,
+) -> Vec<f64> {
+    const CHUNK: usize = 1 << 14;
+    let parts = parallel(len.div_ceil(CHUNK), |j| -> Result<_, ()> {
+        Ok(values(j * CHUNK..((j + 1) * CHUNK).min(len)))
+    })
+    .expect("never fails");
+    parts.concat()
 }
 
 /// Per-zone accumulators filled tile by tile. Cells whose label or value is NaN are skipped.
@@ -1753,11 +1814,28 @@ struct Zonal {
 
 impl Zonal {
     fn add(&mut self, values: &[f64], labels: &[f64]) {
+        // Neighbouring cells are mostly in the same zone: the zone is looked up when it changes.
+        let mut run: Option<(i64, &mut Vec<f64>)> = None;
         for (&v, &l) in values.iter().zip(labels) {
             if v.is_nan() || l.is_nan() {
                 continue;
             }
-            self.zones.entry(l.round() as i64).or_default().push(v);
+            let label = l.round() as i64;
+            match &mut run {
+                Some((at, cells)) if *at == label => cells.push(v),
+                _ => {
+                    let cells = self.zones.entry(label).or_default();
+                    cells.push(v);
+                    run = Some((label, cells));
+                }
+            }
+        }
+    }
+
+    /// Adds the cells of `other` after those already here.
+    fn merge(&mut self, other: Zonal) {
+        for (label, mut values) in other.zones {
+            self.zones.entry(label).or_default().append(&mut values);
         }
     }
 
@@ -1773,7 +1851,64 @@ impl Zonal {
     }
 }
 
-type Memo = HashMap<(usize, Region), std::rc::Rc<Vec<f64>>>;
+type Memo = HashMap<(usize, Region), std::sync::Arc<Vec<f64>>>;
+
+/// How many threads a run uses: one per core, or `AGROTWIN_THREADS` when set (1 runs everything
+/// on the calling thread).
+fn threads() -> usize {
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *THREADS.get_or_init(|| {
+        std::env::var("AGROTWIN_THREADS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+    })
+}
+
+/// `work(0)`, ..., `work(n - 1)` on up to one thread per core, results in order. On a failure
+/// the remaining jobs are skipped and the failure of the lowest job is returned, as a loop
+/// would have.
+pub(crate) fn parallel<T: Send, E: Send>(
+    n: usize,
+    work: impl Fn(usize) -> Result<T, E> + Sync,
+) -> Result<Vec<T>, E> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    // Work started by a worker (a step's tiles, inside steps run side by side) stays on it.
+    thread_local!(static WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    let threads = threads().min(n);
+    if threads <= 1 || WORKER.with(|w| w.get()) {
+        return (0..n).map(work).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let slots: Vec<std::sync::Mutex<Option<Result<T, E>>>> =
+        (0..n).map(|_| std::sync::Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| loop {
+                WORKER.with(|w| w.set(true));
+                let k = next.fetch_add(1, Ordering::Relaxed);
+                if k >= n || failed.load(Ordering::Relaxed) {
+                    break;
+                }
+                let result = work(k);
+                failed.fetch_or(result.is_err(), Ordering::Relaxed);
+                *slots[k].lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+            });
+        }
+    });
+    let mut out = Vec::with_capacity(n);
+    for slot in slots {
+        match slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            Some(Ok(v)) => out.push(v),
+            Some(Err(e)) => return Err(e),
+            // Skipped after a failure in a later job: that failure is the one to return.
+            None => continue,
+        }
+    }
+    Ok(out)
+}
 
 /// The values of `raster` over `region`, row-major.
 fn window(raster: &Raster, region: Region) -> Vec<f64> {
@@ -1823,7 +1958,7 @@ impl Run<'_> {
         node: &Node,
         region: Region,
         cache: &mut Memo,
-    ) -> Result<Vec<std::rc::Rc<Vec<f64>>>, Error> {
+    ) -> Result<Vec<std::sync::Arc<Vec<f64>>>, Error> {
         node.inputs
             .iter()
             .map(|id| self.eval(self.index[id.as_str()], region, cache))
@@ -1836,7 +1971,7 @@ impl Run<'_> {
         i: usize,
         region: Region,
         cache: &mut Memo,
-    ) -> Result<std::rc::Rc<Vec<f64>>, Error> {
+    ) -> Result<std::sync::Arc<Vec<f64>>, Error> {
         if let Some(hit) = cache.get(&(i, region)) {
             return Ok(hit.clone());
         }
@@ -1886,16 +2021,8 @@ impl Run<'_> {
             }
             "core/expr@1" => {
                 let cols = self.inputs_of(node, region, cache)?;
-                let expr = &self.exprs[&i];
-                let mut vars = vec![0.0; cols.len()];
-                (0..w * h)
-                    .map(|p| {
-                        for (v, c) in vars.iter_mut().zip(&cols) {
-                            *v = c[p];
-                        }
-                        expr.eval(&vars)
-                    })
-                    .collect()
+                let cols: Vec<&[f64]> = cols.iter().map(|c| c.as_slice()).collect();
+                self.exprs[&i].eval_columns(&cols, w * h)
             }
             "core/where@1" => {
                 let c = self.inputs_of(node, region, cache)?;
@@ -1938,7 +2065,7 @@ impl Run<'_> {
                 let (width, height) = self.shape(i);
                 let wide = region.grow(reach, width, height);
                 let a = self.eval(self.index[node.inputs[0].as_str()], wide, cache)?;
-                focal_mean(&a, wide, region, r, width, height)
+                focal_mean(&a, wide, region, r)
             }
             "core/reclassify@1" => {
                 let a = self.eval(self.index[node.inputs[0].as_str()], region, cache)?;
@@ -2053,7 +2180,7 @@ impl Run<'_> {
                 "use core/const, input, add, mul, convert, focal_mean, expr, where, clip, regrid, reproject or on",
             )),
         };
-        let values = std::rc::Rc::new(values);
+        let values = std::sync::Arc::new(values);
         cache.insert((i, region), values.clone());
         Ok(values)
     }
@@ -2160,8 +2287,10 @@ impl Run<'_> {
     }
 
     /// The whole result of global node `i`, computed the first time it is asked for.
-    fn whole_of(&self, i: usize) -> Result<std::rc::Rc<Vec<f64>>, Error> {
-        if let Some(hit) = self.whole.borrow().get(&i) {
+    fn whole_of(&self, i: usize) -> Result<std::sync::Arc<Vec<f64>>, Error> {
+        // Held while computing: the other tiles wait for it instead of computing it again.
+        let mut slot = self.whole[i].lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = slot.as_ref() {
             return Ok(hit.clone());
         }
         let node = &self.graph.nodes[i];
@@ -2268,8 +2397,8 @@ impl Run<'_> {
                     .collect()
             }
         };
-        let values = std::rc::Rc::new(values);
-        self.whole.borrow_mut().insert(i, values.clone());
+        let values = std::sync::Arc::new(values);
+        *slot = Some(values.clone());
         Ok(values)
     }
 }
@@ -2307,36 +2436,28 @@ fn ground_of(what: crate::rasterops::Relief, input: &Spec) -> Result<Ground, Err
 
 /// Mean of the `(2r+1)^2` window around each pixel of `region`, over the pixels inside the
 /// grid and not nodata. `src` holds `wide`, which must cover every window it needs.
-fn focal_mean(
-    src: &[f64],
-    wide: Region,
-    region: Region,
-    r: usize,
-    width: usize,
-    height: usize,
-) -> Vec<f64> {
-    let mut out = Vec::with_capacity(region.width() * region.height());
-    for y in region.y0..region.y1 {
-        for x in region.x0..region.x1 {
-            let (mut sum, mut n) = (0.0, 0u32);
-            for yy in y.saturating_sub(r)..=(y + r).min(height - 1) {
-                for xx in x.saturating_sub(r)..=(x + r).min(width - 1) {
-                    // Outside `wide` means the halo was too small: the neighbor is unknown.
-                    let v = if xx >= wide.x0 && xx < wide.x1 && yy >= wide.y0 && yy < wide.y1 {
-                        src[(yy - wide.y0) * wide.width() + (xx - wide.x0)]
-                    } else {
-                        continue;
-                    };
-                    if !v.is_nan() {
-                        sum += v;
-                        n += 1;
-                    }
-                }
+fn focal_mean(src: &[f64], wide: Region, region: Region, r: usize) -> Vec<f64> {
+    // Outside `wide` (outside the grid, or beyond a halo that was too small) is unknown: the
+    // window is padded with nodata there, which the mean skips.
+    let stride = region.width() + 2 * r;
+    let mut padded = vec![f64::NAN; stride * (region.height() + 2 * r)];
+    for yy in wide.y0..wide.y1 {
+        let Some(py) = (yy + r).checked_sub(region.y0) else {
+            continue;
+        };
+        if py >= region.height() + 2 * r {
+            continue;
+        }
+        for xx in wide.x0..wide.x1 {
+            let Some(px) = (xx + r).checked_sub(region.x0) else {
+                continue;
+            };
+            if px < stride {
+                padded[py * stride + px] = src[(yy - wide.y0) * wide.width() + (xx - wide.x0)];
             }
-            out.push(if n == 0 { f64::NAN } else { sum / f64::from(n) });
         }
     }
-    out
+    crate::rasterops::focal(&padded, region.width(), region.height(), r, "mean")
 }
 
 #[cfg(test)]

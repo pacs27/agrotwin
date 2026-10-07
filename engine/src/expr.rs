@@ -16,6 +16,7 @@
 //! A comparison gives 1 or 0 (dimensionless). Units are checked here, so a formula that adds
 //! `mm` to `K` is rejected at `graph.add` with a fix, like any other op.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::units::Terms;
@@ -500,6 +501,139 @@ impl Expr {
     }
 }
 
+impl Expr {
+    /// The formula over whole layers: `cols[i]` is input `i`, all `len` long. The same values
+    /// as [`Expr::eval`] pixel by pixel, one operation at a time over every pixel (both branches
+    /// of `where` are computed and the condition picks).
+    pub fn eval_columns(&self, cols: &[&[f64]], len: usize) -> Vec<f64> {
+        self.columns(cols, len).into_owned()
+    }
+
+    fn columns<'a>(&self, cols: &[&'a [f64]], len: usize) -> Cow<'a, [f64]> {
+        // `a` with `f` applied in place, reusing its buffer when it is already ours.
+        fn unary<'a>(a: Cow<'a, [f64]>, f: impl Fn(f64) -> f64) -> Cow<'a, [f64]> {
+            let mut a = a.into_owned();
+            for x in &mut a {
+                *x = f(*x);
+            }
+            Cow::Owned(a)
+        }
+        fn binary<'a>(a: Cow<'a, [f64]>, b: &[f64], f: impl Fn(f64, f64) -> f64) -> Cow<'a, [f64]> {
+            let mut a = a.into_owned();
+            for (x, &y) in a.iter_mut().zip(b) {
+                *x = f(*x, y);
+            }
+            Cow::Owned(a)
+        }
+        // A comparison: 1 or 0, nodata when either side is.
+        fn flag(c: fn(f64, f64) -> bool) -> impl Fn(f64, f64) -> f64 {
+            move |x, y| {
+                if x.is_nan() || y.is_nan() {
+                    f64::NAN
+                } else {
+                    f64::from(c(x, y))
+                }
+            }
+        }
+        match self {
+            Expr::Num(n) => Cow::Owned(vec![*n; len]),
+            Expr::Var(i) => Cow::Borrowed(cols[*i]),
+            Expr::Neg(e) => unary(e.columns(cols, len), |x| -x),
+            Expr::Pow(e, n) => {
+                let n = *n;
+                unary(e.columns(cols, len), move |x| x.powi(n))
+            }
+            Expr::Bin(op, a, b) => {
+                // A number on one side stays a number.
+                if let Expr::Num(y) = **b {
+                    let a = a.columns(cols, len);
+                    return match op {
+                        BinOp::Add => unary(a, |x| x + y),
+                        BinOp::Sub => unary(a, |x| x - y),
+                        BinOp::Mul => unary(a, |x| x * y),
+                        BinOp::Div => unary(a, |x| x / y),
+                        BinOp::Lt => {
+                            let f = flag(|x, y| x < y);
+                            unary(a, move |x| f(x, y))
+                        }
+                        BinOp::Le => {
+                            let f = flag(|x, y| x <= y);
+                            unary(a, move |x| f(x, y))
+                        }
+                        BinOp::Gt => {
+                            let f = flag(|x, y| x > y);
+                            unary(a, move |x| f(x, y))
+                        }
+                        BinOp::Ge => {
+                            let f = flag(|x, y| x >= y);
+                            unary(a, move |x| f(x, y))
+                        }
+                        BinOp::Eq => {
+                            let f = flag(|x, y| x == y);
+                            unary(a, move |x| f(x, y))
+                        }
+                        BinOp::Ne => {
+                            let f = flag(|x, y| x != y);
+                            unary(a, move |x| f(x, y))
+                        }
+                    };
+                }
+                let (a, b) = (a.columns(cols, len), b.columns(cols, len));
+                match op {
+                    BinOp::Add => binary(a, &b, |x, y| x + y),
+                    BinOp::Sub => binary(a, &b, |x, y| x - y),
+                    BinOp::Mul => binary(a, &b, |x, y| x * y),
+                    BinOp::Div => binary(a, &b, |x, y| x / y),
+                    BinOp::Lt => binary(a, &b, flag(|x, y| x < y)),
+                    BinOp::Le => binary(a, &b, flag(|x, y| x <= y)),
+                    BinOp::Gt => binary(a, &b, flag(|x, y| x > y)),
+                    BinOp::Ge => binary(a, &b, flag(|x, y| x >= y)),
+                    BinOp::Eq => binary(a, &b, flag(|x, y| x == y)),
+                    BinOp::Ne => binary(a, &b, flag(|x, y| x != y)),
+                }
+            }
+            Expr::Call(Func::Where, args) => {
+                let c = args[0].columns(cols, len);
+                let (yes, no) = (args[1].columns(cols, len), args[2].columns(cols, len));
+                Cow::Owned(
+                    c.iter()
+                        .zip(yes.iter().zip(no.iter()))
+                        .map(|(&c, (&y, &n))| match c {
+                            c if c.is_nan() => f64::NAN,
+                            c if c != 0.0 => y,
+                            _ => n,
+                        })
+                        .collect(),
+                )
+            }
+            Expr::Call(f, args) => {
+                let x = args[0].columns(cols, len);
+                // `f64::min` ignores NaN; nodata must win.
+                let pick = |min: bool| {
+                    move |x: f64, y: f64| {
+                        if x.is_nan() || y.is_nan() {
+                            f64::NAN
+                        } else if min {
+                            x.min(y)
+                        } else {
+                            x.max(y)
+                        }
+                    }
+                };
+                match f {
+                    Func::Where => unreachable!("handled above"),
+                    Func::Abs => unary(x, f64::abs),
+                    Func::Sqrt => unary(x, f64::sqrt),
+                    Func::Exp => unary(x, f64::exp),
+                    Func::Ln => unary(x, f64::ln),
+                    Func::Min => binary(x, &args[1].columns(cols, len), pick(true)),
+                    Func::Max => binary(x, &args[1].columns(cols, len), pick(false)),
+                }
+            }
+        }
+    }
+}
+
 fn describe(e: &Expr) -> String {
     match e {
         Expr::Var(i) => format!("input #{i}"),
@@ -540,6 +674,36 @@ mod tests {
 
     fn names(n: &[&str]) -> Vec<String> {
         n.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn whole_layers_give_what_each_pixel_gives() {
+        let n = f64::NAN;
+        let a = [1.0, -2.0, 0.0, n, 4.5, 9.0];
+        let b = [2.0, 2.0, n, 1.0, 0.0, -3.0];
+        let inputs = names(&["a", "b"]);
+        for text in [
+            "a + b * 2 - 1",
+            "(a - 3) / (a + b)",
+            "-a ^ 2 + sqrt(abs(b))",
+            "exp(a / 10) + ln(abs(b) + 1)",
+            "min(a, b) + max(a, 3)",
+            "where(a > 1, b, a) + (a <= b) + (a == 0) + (b != 2) + (a >= 4) + (b < 1)",
+            "a > 2",
+            "7",
+            "b",
+        ] {
+            let e = Expr::parse(text, &inputs).unwrap();
+            let got = e.eval_columns(&[&a, &b], a.len());
+            for k in 0..a.len() {
+                let want = e.eval(&[a[k], b[k]]);
+                assert!(
+                    (want.is_nan() && got[k].is_nan()) || want == got[k],
+                    "{text} at {k}: {} != {want}",
+                    got[k]
+                );
+            }
+        }
     }
 
     fn eval(text: &str, inputs: &[&str], vars: &[f64]) -> f64 {

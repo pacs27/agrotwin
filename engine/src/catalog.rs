@@ -79,7 +79,13 @@ impl Catalog {
     /// # Panics
     /// If the embedded file is malformed; `just check` guarantees it is not.
     pub fn builtin() -> Self {
-        Self::parse(SOURCE).expect("embedded catalog/variables.yaml must be valid")
+        // Read once: every `graph.add` starts from it.
+        static BUILTIN: std::sync::OnceLock<Catalog> = std::sync::OnceLock::new();
+        BUILTIN
+            .get_or_init(|| {
+                Self::parse(SOURCE).expect("embedded catalog/variables.yaml must be valid")
+            })
+            .clone()
     }
 
     pub fn parse(yaml: &str) -> Result<Self, serde_yaml_ng::Error> {

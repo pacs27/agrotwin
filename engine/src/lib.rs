@@ -35,6 +35,7 @@ pub mod map_page;
 pub mod modbus;
 pub mod model;
 pub mod nasapower;
+mod near;
 pub mod notify;
 #[cfg(feature = "onnx")]
 pub mod onnx;

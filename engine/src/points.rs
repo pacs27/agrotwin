@@ -135,22 +135,33 @@ pub fn to_grid(
         .map(|(p, &v)| (*p, v))
         .collect();
     let mut out = Vec::with_capacity((x1 - x0) * (y1 - y0));
+    // `nearest` measures only the points around each pixel.
+    let places: Vec<Point> = valid.iter().map(|v| v.0).collect();
+    let cells = (method == PointMethod::Nearest).then(|| crate::near::Cells::new(&places));
+    let mut candidates = Vec::new();
     for row in y0..y1 {
         let cy = dst.ymax - (row as f64 + 0.5) * dst.res;
         for col in x0..x1 {
             let cx = dst.xmin + (col as f64 + 0.5) * dst.res;
             let d2 = |p: &Point| (p[0] - cx).powi(2) + (p[1] - cy).powi(2);
             let v = match method {
-                PointMethod::Nearest => valid
-                    .iter()
-                    .fold(None, |best: Option<(f64, f64)>, (p, v)| {
-                        let d = d2(p);
-                        match best {
-                            Some((bd, _)) if bd <= d => best,
-                            _ => Some((d, *v)),
-                        }
-                    })
-                    .map_or(f64::NAN, |(_, v)| v),
+                PointMethod::Nearest => {
+                    let cells = cells.as_ref().expect("made for nearest");
+                    cells.around(&places, &[cx, cy], 1, &mut candidates);
+                    // The first point on a tie, as a search over all of them in order.
+                    candidates.sort_unstable();
+                    candidates
+                        .iter()
+                        .map(|&i| &valid[i])
+                        .fold(None, |best: Option<(f64, f64)>, (p, v)| {
+                            let d = d2(p);
+                            match best {
+                                Some((bd, _)) if bd <= d => best,
+                                _ => Some((d, *v)),
+                            }
+                        })
+                        .map_or(f64::NAN, |(_, v)| v)
+                }
                 PointMethod::Idw { power } => idw(&valid, d2, power),
                 PointMethod::Kriging => unreachable!("kriged above"),
             };
@@ -341,7 +352,12 @@ fn idw(valid: &[(Point, f64)], d2: impl Fn(&Point) -> f64, power: f64) -> f64 {
         if d2 == 0.0 {
             return *v;
         }
-        let w = d2.powf(-power / 2.0);
+        // The usual power 2 needs no `powf`: the same weight, sooner.
+        let w = if power == 2.0 {
+            1.0 / d2
+        } else {
+            d2.powf(-power / 2.0)
+        };
         sum += v * w;
         weight += w;
     }

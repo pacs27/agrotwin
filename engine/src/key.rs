@@ -73,12 +73,16 @@ impl Hasher {
     fn values(&mut self, width: usize, height: usize, data: &[f64]) {
         self.0.update((width as u64).to_le_bytes());
         self.0.update((height as u64).to_le_bytes());
-        let mut buf = Vec::with_capacity(data.len() * 8);
-        for v in data {
-            let v = if v.is_nan() { f64::NAN } else { *v };
-            buf.extend_from_slice(&v.to_bits().to_le_bytes());
+        // A few thousand values at a time: the same bytes, without a copy of the whole raster.
+        let mut buf = Vec::with_capacity(data.len().min(4096) * 8);
+        for chunk in data.chunks(4096) {
+            buf.clear();
+            for v in chunk {
+                let v = if v.is_nan() { f64::NAN } else { *v };
+                buf.extend_from_slice(&v.to_bits().to_le_bytes());
+            }
+            self.0.update(&buf);
         }
-        self.0.update(&buf);
     }
 
     pub(crate) fn finish(self) -> Key {

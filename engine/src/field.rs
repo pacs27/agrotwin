@@ -290,12 +290,43 @@ pub fn mask(
     size: f64,
     window: crate::plugin::Window,
 ) {
+    // Row by row: where each edge crosses the row, once, instead of every edge for every pixel.
+    // The same test as `Boundary::contains`, so the same pixels.
+    let mut inside = vec![false; window.width];
+    let mut crossings = Vec::new();
     for row in 0..window.height {
         let y = bbox[3] - (window.y + row) as f64 * size - size / 2.0;
-        for col in 0..window.width {
-            let x = bbox[0] + (window.x + col) as f64 * size + size / 2.0;
-            if !boundary.contains(x, y) {
-                values[row * window.width + col] = f64::NAN;
+        inside.fill(false);
+        for polygon in &boundary.polygons {
+            crossings.clear();
+            for ring in polygon {
+                for e in ring.windows(2) {
+                    let ([x0, y0], [x1, y1]) = (e[0], e[1]);
+                    if (y0 > y) != (y1 > y) {
+                        crossings.push(x0 + (y - y0) / (y1 - y0) * (x1 - x0));
+                    }
+                }
+            }
+            if crossings.is_empty() {
+                continue;
+            }
+            crossings.sort_by(f64::total_cmp);
+            // Inside when an odd number of crossings lie to the right of the centre.
+            let mut left = 0;
+            for (col, inside) in inside.iter_mut().enumerate() {
+                let x = bbox[0] + (window.x + col) as f64 * size + size / 2.0;
+                while left < crossings.len() && x >= crossings[left] {
+                    left += 1;
+                }
+                *inside |= (crossings.len() - left) % 2 == 1;
+            }
+        }
+        for (v, &inside) in values[row * window.width..(row + 1) * window.width]
+            .iter_mut()
+            .zip(&inside)
+        {
+            if !inside {
+                *v = f64::NAN;
             }
         }
     }
@@ -308,6 +339,54 @@ mod tests {
 
     fn square() -> Value {
         json!({"type": "Polygon", "coordinates": [[[-4.81, 37.89], [-4.80, 37.89], [-4.80, 37.90], [-4.81, 37.90], [-4.81, 37.89]]]})
+    }
+
+    #[test]
+    fn a_mask_keeps_the_pixels_whose_centre_is_inside() {
+        // A star with a hole and a second square, on a grid that cuts through vertices.
+        let star: Vec<[f64; 2]> = (0..=14)
+            .map(|k| {
+                let a = k as f64 * std::f64::consts::TAU / 14.0;
+                let r = if k % 2 == 0 { 40.0 } else { 17.0 };
+                [50.0 + r * a.cos(), 50.0 + r * a.sin()]
+            })
+            .collect();
+        let hole = vec![
+            [45.0, 45.0],
+            [55.0, 45.0],
+            [55.0, 55.0],
+            [45.0, 55.0],
+            [45.0, 45.0],
+        ];
+        let square = vec![
+            [80.0, 0.0],
+            [100.0, 0.0],
+            [100.0, 20.0],
+            [80.0, 20.0],
+            [80.0, 0.0],
+        ];
+        let b = Boundary {
+            polygons: vec![vec![star, hole], vec![square]],
+        };
+        let bbox = [0.0, 0.0, 100.0, 100.0];
+        let window = Window {
+            x: 3,
+            y: 2,
+            width: 90,
+            height: 95,
+        };
+        let mut values = vec![1.0; 90 * 95];
+        mask(&mut values, &b, &bbox, 1.0, window);
+        for row in 0..95 {
+            for col in 0..90 {
+                let (x, y) = (3.0 + col as f64 + 0.5, 100.0 - (2 + row) as f64 - 0.5);
+                assert_eq!(
+                    values[row * 90 + col] == 1.0,
+                    b.contains(x, y),
+                    "({x}, {y})"
+                );
+            }
+        }
     }
 
     #[test]

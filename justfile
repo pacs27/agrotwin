@@ -38,6 +38,10 @@ catalog-verify:
 live:
     cargo test --all-features -p agrotwin-engine --test live -- --ignored --nocapture
 
+# Times the executor on synthetic rasters (SIDE pixels a side; FILTER keeps the cases named so).
+bench side="2000" filter="":
+    cargo run --release -p agrotwin-engine --example bench -- {{side}} {{filter}}
+
 deny:
     if [ -f Cargo.toml ]; then cargo deny check; fi
 

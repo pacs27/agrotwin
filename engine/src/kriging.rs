@@ -200,10 +200,16 @@ fn solve(mut a: Vec<f64>, mut b: Vec<f64>) -> Option<Vec<f64>> {
 
 /// The kriged value at `at` from `data` with variogram `v`.
 pub fn estimate(data: &[(Point, f64)], v: &Variogram, at: &Point) -> f64 {
-    let mut near: Vec<(f64, usize)> = data
+    let all: Vec<usize> = (0..data.len()).collect();
+    estimate_among(data, v, at, &all)
+}
+
+/// [`estimate`] measuring only `candidates` (indices into `data`), which must hold every point
+/// as near as the `NEIGHBOURS`-th nearest.
+fn estimate_among(data: &[(Point, f64)], v: &Variogram, at: &Point, candidates: &[usize]) -> f64 {
+    let mut near: Vec<(f64, usize)> = candidates
         .iter()
-        .enumerate()
-        .map(|(i, (p, _))| (dist(p, at), i))
+        .map(|&i| (dist(&data[i].0, at), i))
         .collect();
     let k = NEIGHBOURS.min(near.len());
     if k < near.len() {
@@ -252,12 +258,46 @@ pub fn krige(points: &[Point], values: &[f64], centres: &[Point]) -> Result<Vec<
         let mean = data.iter().map(|d| d.1).sum::<f64>() / data.len() as f64;
         return Ok(vec![mean; centres.len()]);
     }
-    Ok(centres.iter().map(|c| estimate(&data, &v, c)).collect())
+    // Each centre is its own small system: they are solved on every core.
+    let places: Vec<Point> = data.iter().map(|d| d.0).collect();
+    let cells = crate::near::Cells::new(&places);
+    Ok(crate::exec::by_chunks(centres.len(), |pixels| {
+        let mut candidates = Vec::new();
+        centres[pixels]
+            .iter()
+            .map(|c| {
+                cells.around(&places, c, NEIGHBOURS, &mut candidates);
+                estimate_among(&data, &v, c, &candidates)
+            })
+            .collect()
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kriging_a_grid_is_kriging_each_centre_from_every_point() {
+        let mut state = 5u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as f64 / f64::from(1u32 << 31)
+        };
+        let points: Vec<Point> = (0..400).map(|_| [next() * 200.0, next() * 80.0]).collect();
+        let values: Vec<f64> = points.iter().map(|p| p[0] * 0.1 + 3.0 * next()).collect();
+        let centres: Vec<Point> = (0..500)
+            .map(|_| [next() * 260.0 - 30.0, next() * 100.0])
+            .collect();
+        let grid = krige(&points, &values, &centres).unwrap();
+        let data = merged(&points, &values);
+        let v = fit(&data);
+        for (c, got) in centres.iter().zip(grid) {
+            assert_eq!(got, estimate(&data, &v, c), "at {c:?}");
+        }
+    }
 
     #[test]
     fn the_variogram_of_a_trend_grows_with_distance() {

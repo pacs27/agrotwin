@@ -59,9 +59,15 @@ pub(crate) fn reduce(values: &mut [f64], stat: &str) -> f64 {
         "min" => values.iter().copied().fold(f64::INFINITY, f64::min),
         "max" => values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
         s => match percent(s) {
+            // Only the two values around the percentile are needed, not the whole order.
             Some(p) => {
-                values.sort_by(f64::total_cmp);
-                percentile(values, p)
+                let at = p / 100.0 * (values.len() - 1) as f64;
+                let (lo, t) = (at.floor() as usize, at - at.floor());
+                let (_, &mut low, above) = values.select_nth_unstable_by(lo, f64::total_cmp);
+                match above.iter().copied().min_by(f64::total_cmp) {
+                    Some(high) if t > 0.0 => low + t * (high - low),
+                    _ => low,
+                }
             }
             None => values.iter().sum::<f64>() / values.len() as f64,
         },

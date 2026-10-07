@@ -171,6 +171,52 @@ pub fn horn(
     out
 }
 
+/// The hillshade (0 to 255) of the `width` x `height` pixels inside `padded`, lit from `azimuth`
+/// (degrees clockwise from north) at `altitude` degrees: `255 (cos zenith cos slope + sin zenith
+/// sin slope cos(azimuth - aspect))`, never below 0, from the slope and aspect of [`horn`] taken
+/// in one pass. Flat ground has no aspect, and no side facing or away from the light; a pixel
+/// with a nodata neighbour is nodata.
+pub fn hillshade(
+    padded: &[f64],
+    width: usize,
+    height: usize,
+    azimuth: f64,
+    altitude: f64,
+    pixel: impl Fn(usize) -> (f64, f64),
+) -> Vec<f64> {
+    let stride = width + 2;
+    let zenith = (90.0 - altitude).to_radians();
+    let (zc, zs) = (zenith.cos(), zenith.sin());
+    let (ac, as_) = (azimuth.to_radians().cos(), azimuth.to_radians().sin());
+    let mut out = vec![f64::NAN; width * height];
+    for row in 0..height {
+        let (dx, dy) = pixel(row);
+        for col in 0..width {
+            let at = |r: usize, c: usize| padded[(row + r) * stride + col + c];
+            let [a, b, c] = [at(0, 0), at(0, 1), at(0, 2)];
+            let [d, f] = [at(1, 0), at(1, 2)];
+            let [g, h, i] = [at(2, 0), at(2, 1), at(2, 2)];
+            if [a, b, c, d, f, g, h, i].iter().any(|v| v.is_nan()) || at(1, 1).is_nan() {
+                continue;
+            }
+            let east = ((c + 2.0 * f + i) - (a + 2.0 * d + g)) / (8.0 * dx);
+            let south = ((g + 2.0 * h + i) - (a + 2.0 * b + c)) / (8.0 * dy);
+            let rise = east.hypot(south);
+            // cos and sin of the slope, atan(rise).
+            let cos_s = 1.0 / (1.0 + rise * rise).sqrt();
+            let sin_s = rise * cos_s;
+            // The aspect's sin is -east / rise and its cos south / rise.
+            let facing = if rise < FLAT {
+                0.0
+            } else {
+                (ac * south - as_ * east) / rise
+            };
+            out[row * width + col] = (255.0 * (zc * cos_s + zs * sin_s * facing)).max(0.0);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

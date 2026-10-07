@@ -182,17 +182,152 @@ fn fmt_bound(x: Option<f64>) -> String {
 /// `stat` of the `(2r+1)^2` window around each of the `width` x `height` pixels of `padded`,
 /// over the values that are not nodata (nodata when there are none).
 pub fn focal(padded: &[f64], width: usize, height: usize, r: usize, stat: &str) -> Vec<f64> {
-    let stride = width + 2 * r;
-    let mut out = Vec::with_capacity(width * height);
-    let mut window = Vec::with_capacity((2 * r + 1).pow(2));
-    for row in 0..height {
-        for col in 0..width {
-            window.clear();
-            for y in row..=row + 2 * r {
-                let line = &padded[y * stride + col..y * stride + col + 2 * r + 1];
-                window.extend(line.iter().copied().filter(|v| !v.is_nan()));
+    match stat {
+        "mean" | "sum" => {
+            let (sum, count) = box_sums(padded, width, height, r);
+            sum.iter()
+                .zip(&count)
+                .map(|(&s, &n)| match n {
+                    0 => f64::NAN,
+                    _ if stat == "sum" => s,
+                    _ => s / f64::from(n),
+                })
+                .collect()
+        }
+        "min" | "max" | "range" => {
+            let lo = || extremes(padded, width, height, r, f64::INFINITY, f64::min);
+            let hi = || extremes(padded, width, height, r, f64::NEG_INFINITY, f64::max);
+            match stat {
+                "min" => lo(),
+                "max" => hi(),
+                _ => hi().iter().zip(lo()).map(|(h, l)| h - l).collect(),
             }
-            out.push(window_stat(&mut window, stat));
+        }
+        "std" => spreads(padded, width, height, r),
+        _ => {
+            let stride = width + 2 * r;
+            let mut out = Vec::with_capacity(width * height);
+            let mut window = Vec::with_capacity((2 * r + 1).pow(2));
+            for row in 0..height {
+                for col in 0..width {
+                    window.clear();
+                    for y in row..=row + 2 * r {
+                        let line = &padded[y * stride + col..y * stride + col + 2 * r + 1];
+                        window.extend(line.iter().copied().filter(|v| !v.is_nan()));
+                    }
+                    out.push(window_stat(&mut window, stat));
+                }
+            }
+            out
+        }
+    }
+}
+
+/// The sum and the count of the values that are not nodata in the `(2r+1)^2` window around each
+/// of the `width` x `height` pixels of `padded`: each output row adds its window's rows column by
+/// column, then slides along them, so a pixel costs `2r+1` additions instead of `(2r+1)^2`.
+fn box_sums(padded: &[f64], width: usize, height: usize, r: usize) -> (Vec<f64>, Vec<u32>) {
+    let stride = width + 2 * r;
+    let side = 2 * r + 1;
+    let mut sum = Vec::with_capacity(width * height);
+    let mut count = Vec::with_capacity(width * height);
+    let (mut col_sum, mut col_n) = (vec![0.0; stride], vec![0u32; stride]);
+    for row in 0..height {
+        col_sum.fill(0.0);
+        col_n.fill(0);
+        for y in row..row + side {
+            let line = &padded[y * stride..(y + 1) * stride];
+            for ((s, n), &v) in col_sum.iter_mut().zip(col_n.iter_mut()).zip(line) {
+                if !v.is_nan() {
+                    *s += v;
+                    *n += 1;
+                }
+            }
+        }
+        // Each pixel adds its own columns: a running sum would carry rounding along the row.
+        for col in 0..width {
+            sum.push(col_sum[col..col + side].iter().sum());
+            count.push(col_n[col..col + side].iter().sum());
+        }
+    }
+    (sum, count)
+}
+
+/// The standard deviation (population) of the values that are not nodata in the `(2r+1)^2`
+/// window around each pixel: the count, mean and sum of squared deviations of each column of the
+/// window, merged column by column (Chan et al.), which keeps the precision of two passes.
+fn spreads(padded: &[f64], width: usize, height: usize, r: usize) -> Vec<f64> {
+    let stride = width + 2 * r;
+    let side = 2 * r + 1;
+    let mut out = Vec::with_capacity(width * height);
+    let mut columns = vec![(0.0, 0.0, 0.0); stride];
+    for row in 0..height {
+        for (x, c) in columns.iter_mut().enumerate() {
+            let values = (row..row + side)
+                .map(|y| padded[y * stride + x])
+                .filter(|v| !v.is_nan());
+            let (n, sum) = values
+                .clone()
+                .fold((0.0, 0.0), |(n, s), v| (n + 1.0, s + v));
+            let mean = if n > 0.0 { sum / n } else { 0.0 };
+            *c = (n, mean, values.map(|v| (v - mean).powi(2)).sum());
+        }
+        for col in 0..width {
+            let (n, _, m2) = columns[col..col + side].iter().fold(
+                (0.0, 0.0, 0.0),
+                |(na, ma, sa): (f64, f64, f64), &(nb, mb, sb)| {
+                    if nb == 0.0 {
+                        return (na, ma, sa);
+                    }
+                    let n = na + nb;
+                    let delta = mb - ma;
+                    (
+                        n,
+                        ma + delta * nb / n,
+                        sa + sb + delta * delta * na * nb / n,
+                    )
+                },
+            );
+            out.push(if n == 0.0 { f64::NAN } else { (m2 / n).sqrt() });
+        }
+    }
+    out
+}
+
+/// The least (`pick = f64::min`, `empty = inf`) or greatest value that is not nodata in the
+/// `(2r+1)^2` window around each pixel, nodata when there is none: the column's extreme over the
+/// window's rows first, then over the window's columns.
+fn extremes(
+    padded: &[f64],
+    width: usize,
+    height: usize,
+    r: usize,
+    empty: f64,
+    pick: fn(f64, f64) -> f64,
+) -> Vec<f64> {
+    let stride = width + 2 * r;
+    let side = 2 * r + 1;
+    let mut out = Vec::with_capacity(width * height);
+    let mut column = vec![empty; stride];
+    let mut seen = vec![false; stride];
+    for row in 0..height {
+        column.fill(empty);
+        seen.fill(false);
+        for y in row..row + side {
+            let line = &padded[y * stride..(y + 1) * stride];
+            for ((c, s), &v) in column.iter_mut().zip(seen.iter_mut()).zip(line) {
+                // `f64::min` and `max` skip NaN.
+                *c = pick(*c, v);
+                *s |= !v.is_nan();
+            }
+        }
+        for col in 0..width {
+            let any = seen[col..col + side].iter().any(|&s| s);
+            out.push(if any {
+                column[col..col + side].iter().copied().fold(empty, pick)
+            } else {
+                f64::NAN
+            });
         }
     }
     out
@@ -404,12 +539,14 @@ fn window_stat(values: &mut [f64], stat: &str) -> f64 {
             (values.iter().map(|v| (v - m).powi(2)).sum::<f64>() / n).sqrt()
         }
         "median" => {
-            values.sort_by(f64::total_cmp);
+            // Only the middle is needed, not the whole order.
             let k = values.len();
+            let (below, &mut mid, _) = values.select_nth_unstable_by(k / 2, f64::total_cmp);
             if k % 2 == 1 {
-                values[k / 2]
+                mid
             } else {
-                (values[k / 2 - 1] + values[k / 2]) / 2.0
+                let lower = below.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                (lower + mid) / 2.0
             }
         }
         _ => mean(),
@@ -499,33 +636,18 @@ pub fn relief(
     metres: f64,
     pixel: impl Fn(usize) -> (f64, f64),
 ) -> Vec<f64> {
-    let scaled = || -> Vec<f64> { padded.iter().map(|z| z * metres).collect() };
+    let scaled = || -> std::borrow::Cow<[f64]> {
+        if metres == 1.0 {
+            padded.into()
+        } else {
+            padded.iter().map(|z| z * metres).collect::<Vec<_>>().into()
+        }
+    };
     match what {
         Relief::Slope => horn(&scaled(), width, height, Terrain::Slope, pixel),
         Relief::Aspect => horn(&scaled(), width, height, Terrain::Aspect, pixel),
         Relief::Hillshade { azimuth, altitude } => {
-            let z = scaled();
-            let slope = horn(&z, width, height, Terrain::Slope, &pixel);
-            let aspect = horn(&z, width, height, Terrain::Aspect, &pixel);
-            let zenith = (90.0 - altitude).to_radians();
-            slope
-                .iter()
-                .zip(&aspect)
-                .map(|(&s, &a)| {
-                    if s.is_nan() {
-                        return f64::NAN;
-                    }
-                    let s = s.to_radians();
-                    // Flat ground has no aspect, and no side facing or away from the light.
-                    let facing = if a.is_nan() {
-                        0.0
-                    } else {
-                        (azimuth - a).to_radians().cos()
-                    };
-                    let lit = zenith.cos() * s.cos() + zenith.sin() * s.sin() * facing;
-                    (255.0 * lit).max(0.0)
-                })
-                .collect()
+            crate::terrain::hillshade(&scaled(), width, height, azimuth, altitude, pixel)
         }
         Relief::Ruggedness => {
             let stride = width + 2;
@@ -695,6 +817,85 @@ mod tests {
         assert_eq!(focal_stat_word(" Maximum "), "max");
         assert_eq!(focal_stat_word("stddev"), "std");
         assert_eq!(focal_stat_word("mode"), "mode");
+    }
+
+    /// Rough ground with holes, padded by `r` with nodata: what the fast kernels are checked on.
+    fn rough(width: usize, height: usize, r: usize) -> Vec<f64> {
+        let mut state = 11u64;
+        let (pw, ph) = (width + 2 * r, height + 2 * r);
+        (0..pw * ph)
+            .map(|i| {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let u = (state >> 33) as f64 / f64::from(1u32 << 31);
+                let (x, y) = (i % pw, i / pw);
+                if u < 0.15 || x < r || y < r || x >= r + width || y >= r + height {
+                    f64::NAN
+                } else {
+                    // Far from zero, as elevations are: what loses precision in a sum of squares.
+                    1000.0 + 40.0 * u
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn focal_statistics_match_the_window_one_by_one() {
+        for r in [1, 2, 4] {
+            let (w, h) = (23, 17);
+            let p = rough(w, h, r);
+            let stride = w + 2 * r;
+            for stat in ["mean", "sum", "min", "max", "range", "std", "median"] {
+                let fast = focal(&p, w, h, r, stat);
+                for row in 0..h {
+                    for col in 0..w {
+                        let mut window: Vec<f64> = (row..=row + 2 * r)
+                            .flat_map(|y| {
+                                p[y * stride + col..y * stride + col + 2 * r + 1].to_vec()
+                            })
+                            .filter(|v| !v.is_nan())
+                            .collect();
+                        let want = window_stat(&mut window, stat);
+                        let got = fast[row * w + col];
+                        assert!(
+                            (want.is_nan() && got.is_nan()) || (want - got).abs() < 1e-9,
+                            "{stat} r={r} at ({col}, {row}): {got} != {want}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hillshade_is_the_light_on_slope_and_aspect() {
+        let (w, h) = (9, 7);
+        let z = rough(w, h, 1);
+        let ten = |_| (10.0, 10.0);
+        let (azimuth, altitude) = (315.0, 45.0);
+        let shade = relief(&z, w, h, Relief::Hillshade { azimuth, altitude }, 1.0, ten);
+        let slope = horn(&z, w, h, Terrain::Slope, ten);
+        let aspect = horn(&z, w, h, Terrain::Aspect, ten);
+        let zenith = (90.0 - altitude).to_radians();
+        for k in 0..w * h {
+            let want = if slope[k].is_nan() {
+                f64::NAN
+            } else {
+                let s = slope[k].to_radians();
+                let facing = if aspect[k].is_nan() {
+                    0.0
+                } else {
+                    (azimuth - aspect[k]).to_radians().cos()
+                };
+                (255.0 * (zenith.cos() * s.cos() + zenith.sin() * s.sin() * facing)).max(0.0)
+            };
+            let got = shade[k];
+            assert!(
+                (want.is_nan() && got.is_nan()) || (want - got).abs() < 1e-9,
+                "pixel {k}: {got} != {want}"
+            );
+        }
     }
 
     #[test]

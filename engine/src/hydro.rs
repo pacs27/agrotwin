@@ -69,6 +69,18 @@ impl Dem<'_> {
         inside.then(|| rn as usize * self.width + cn as usize)
     }
 
+    /// The 8 pixels around `i` in [`DX`]'s order, `None` for those outside the raster: one
+    /// division for all of them.
+    fn around(&self, i: usize) -> [Option<usize>; 8] {
+        let (r, c) = ((i / self.width) as isize, (i % self.width) as isize);
+        std::array::from_fn(|k| {
+            let (rn, cn) = (r + DY[k], c + DX[k]);
+            let inside =
+                rn >= 0 && cn >= 0 && rn < self.height as isize && cn < self.width as isize;
+            inside.then(|| rn as usize * self.width + cn as usize)
+        })
+    }
+
     /// The ground distance from a pixel to its neighbour in direction `k`.
     fn step(&self, k: usize) -> f64 {
         if k.is_multiple_of(2) {
@@ -154,7 +166,11 @@ fn small_step(dem: &Dem) -> f64 {
 fn edges(dem: &Dem) -> Vec<usize> {
     (0..dem.len())
         .filter(|&i| {
-            !dem.z[i].is_nan() && (0..8).any(|k| dem.next(i, k).is_none_or(|n| dem.z[n].is_nan()))
+            !dem.z[i].is_nan()
+                && dem
+                    .around(i)
+                    .iter()
+                    .any(|n| n.is_none_or(|n| dem.z[n].is_nan()))
         })
         .collect()
 }
@@ -169,15 +185,30 @@ pub fn fill(dem: &Dem, increment: f64) -> Vec<f64> {
         done[i] = true;
         heap.push(Low { z: out[i], i });
     }
-    while let Some(Low { z, i }) = heap.pop() {
-        for k in 0..8 {
-            let Some(n) = dem.next(i, k) else { continue };
+    // With no increment a hollow fills flat to its spill level whatever the order its pixels are
+    // reached in: those go through a plain queue, without the heap's sorting (Barnes et al.).
+    let mut pit = std::collections::VecDeque::new();
+    loop {
+        let (z, i) = match pit.pop_front() {
+            Some(i) => (out[i], i),
+            None => match heap.pop() {
+                Some(Low { z, i }) => (z, i),
+                None => break,
+            },
+        };
+        for n in dem.around(i) {
+            let Some(n) = n else { continue };
             if done[n] || out[n].is_nan() {
                 continue;
             }
             done[n] = true;
-            out[n] = out[n].max(z + increment);
-            heap.push(Low { z: out[n], i: n });
+            if increment == 0.0 && out[n] <= z {
+                out[n] = z;
+                pit.push_back(n);
+            } else {
+                out[n] = out[n].max(z + increment);
+                heap.push(Low { z: out[n], i: n });
+            }
         }
     }
     out
@@ -207,7 +238,10 @@ pub fn flow(dem: &Dem) -> Flow {
     // The flood starts at edge pixels with no lower neighbour inside: water leaves there.
     let outer = edges(dem);
     for &i in &outer {
-        let lowest = (0..8).all(|k| dem.next(i, k).is_none_or(|m| z[m].is_nan() || z[m] >= z[i]));
+        let lowest = dem
+            .around(i)
+            .iter()
+            .all(|m| m.is_none_or(|m| z[m].is_nan() || z[m] >= z[i]));
         if lowest {
             seen[i] = true;
             breached[i] = z[i];
@@ -217,8 +251,8 @@ pub fn flow(dem: &Dem) -> Flow {
     loop {
         while let Some(Low { i, .. }) = heap.pop() {
             let zout = breached[i];
-            for (k, &back) in BACK.iter().enumerate() {
-                let Some(m) = dem.next(i, k) else { continue };
+            for (m, &back) in dem.around(i).into_iter().zip(&BACK) {
+                let Some(m) = m else { continue };
                 if z[m].is_nan() {
                     continue;
                 }
@@ -266,14 +300,15 @@ pub fn flow(dem: &Dem) -> Flow {
     }
     // Down the steepest way where there is one. It always falls, and the flood's directions
     // that stay (on flats) never climb, so water never runs in a circle.
+    let steps: [f64; 8] = std::array::from_fn(|k| dem.step(k));
     for i in 0..n {
         if z[i].is_nan() {
             continue;
         }
         let mut best = (0.0, -1i8);
-        for k in 0..8 {
-            let Some(m) = dem.next(i, k) else { continue };
-            let drop = (breached[i] - breached[m]) / dem.step(k);
+        for (k, m) in dem.around(i).into_iter().enumerate() {
+            let Some(m) = m else { continue };
+            let drop = (breached[i] - breached[m]) / steps[k];
             if drop > best.0 {
                 best = (drop, k as i8);
             }
@@ -315,6 +350,30 @@ pub fn flow(dem: &Dem) -> Flow {
         dir,
         cells,
     }
+}
+
+/// [`flow`] of `dem`, worked out once for the DEMs used last: the ops that read where water goes
+/// (wetness, streams, height above them...) over one DEM in one run share it. A DEM is the same
+/// one when every value, the size and the pixel are.
+pub fn shared_flow(dem: &Dem) -> Arc<Flow> {
+    type Seen = Vec<(Vec<u64>, usize, usize, u64, Arc<Flow>)>;
+    static LAST: std::sync::Mutex<Seen> = std::sync::Mutex::new(Vec::new());
+    let bits: Vec<u64> = dem.z.iter().map(|v| v.to_bits()).collect();
+    let key = (dem.width, dem.height, dem.res.to_bits());
+    // Held while computing: another op on the same DEM waits for it instead of repeating it.
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((.., f)) = last
+        .iter()
+        .find(|(z, w, h, r, _)| (*w, *h, *r) == key && *z == bits)
+    {
+        return f.clone();
+    }
+    let f = Arc::new(flow(dem));
+    if last.len() >= 2 {
+        last.remove(0);
+    }
+    last.push((bits, key.0, key.1, key.2, f.clone()));
+    f
 }
 
 impl Flow {
@@ -398,63 +457,71 @@ impl Flow {
 /// The slope in degrees (Horn's kernel; missing neighbours take the centre's elevation, so
 /// edge pixels have a slope too).
 pub fn slope(dem: &Dem) -> Vec<f64> {
-    (0..dem.len())
-        .map(|i| {
-            let Some([a, b, c, d, _, f, g, h, k]) = dem.window(i) else {
-                return f64::NAN;
-            };
-            let dzdx = ((c + 2.0 * f + k) - (a + 2.0 * d + g)) / (8.0 * dem.res);
-            let dzdy = ((g + 2.0 * h + k) - (a + 2.0 * b + c)) / (8.0 * dem.res);
-            dzdx.hypot(dzdy).atan().to_degrees()
-        })
-        .collect()
+    crate::exec::by_chunks(dem.len(), |pixels| {
+        pixels
+            .map(|i| {
+                let Some([a, b, c, d, _, f, g, h, k]) = dem.window(i) else {
+                    return f64::NAN;
+                };
+                let dzdx = ((c + 2.0 * f + k) - (a + 2.0 * d + g)) / (8.0 * dem.res);
+                let dzdy = ((g + 2.0 * h + k) - (a + 2.0 * b + c)) / (8.0 * dem.res);
+                dzdx.hypot(dzdy).atan().to_degrees()
+            })
+            .collect()
+    })
 }
 
 /// The topographic wetness index, `ln(sca / tan(slope))`, with `tan(slope)` at least
 /// [`MIN_TAN`].
 pub fn wetness(sca: &[f64], slope_deg: &[f64]) -> Vec<f64> {
-    sca.iter()
-        .zip(slope_deg)
-        .map(|(&a, &s)| {
-            if a.is_nan() || s.is_nan() || a <= 0.0 {
-                return f64::NAN;
-            }
-            (a / s.to_radians().tan().max(MIN_TAN)).ln()
-        })
-        .collect()
+    crate::exec::by_chunks(sca.len(), |pixels| {
+        pixels
+            .map(|i| (sca[i], slope_deg[i]))
+            .map(|(a, s)| {
+                if a.is_nan() || s.is_nan() || a <= 0.0 {
+                    return f64::NAN;
+                }
+                (a / s.to_radians().tan().max(MIN_TAN)).ln()
+            })
+            .collect()
+    })
 }
 
 /// The sediment transport index (the LS factor of USLE, Moore and Burch):
 /// `(n + 1) (sca / 22.13)^n (sin(slope) / 0.0896)^m`; 0 on flat ground.
 pub fn sediment_transport(sca: &[f64], slope_deg: &[f64], n: f64, m: f64) -> Vec<f64> {
-    sca.iter()
-        .zip(slope_deg)
-        .map(|(&a, &s)| {
-            if a.is_nan() || s.is_nan() || a <= 0.0 {
-                return f64::NAN;
-            }
-            let sin = s.to_radians().sin() / 0.0896;
-            if sin <= 0.0 {
-                return 0.0;
-            }
-            (n + 1.0) * (a / 22.13).powf(n) * sin.powf(m)
-        })
-        .collect()
+    crate::exec::by_chunks(sca.len(), |pixels| {
+        pixels
+            .map(|i| (sca[i], slope_deg[i]))
+            .map(|(a, s)| {
+                if a.is_nan() || s.is_nan() || a <= 0.0 {
+                    return f64::NAN;
+                }
+                let sin = s.to_radians().sin() / 0.0896;
+                if sin <= 0.0 {
+                    return 0.0;
+                }
+                (n + 1.0) * (a / 22.13).powf(n) * sin.powf(m)
+            })
+            .collect()
+    })
 }
 
 /// The stream power index, `sca · tan(slope)` (m): the erosive power of water running over the
 /// ground.
 pub fn stream_power(sca: &[f64], slope_deg: &[f64]) -> Vec<f64> {
-    sca.iter()
-        .zip(slope_deg)
-        .map(|(&a, &s)| {
-            if a.is_nan() || s.is_nan() {
-                f64::NAN
-            } else {
-                a * s.to_radians().tan()
-            }
-        })
-        .collect()
+    crate::exec::by_chunks(sca.len(), |pixels| {
+        pixels
+            .map(|i| (sca[i], slope_deg[i]))
+            .map(|(a, s)| {
+                if a.is_nan() || s.is_nan() {
+                    f64::NAN
+                } else {
+                    a * s.to_radians().tan()
+                }
+            })
+            .collect()
+    })
 }
 
 /// Which curvature of the ground.
@@ -488,38 +555,43 @@ impl Curvature {
 /// is concave (water slows and gathers), negative convex.
 pub fn curvature(dem: &Dem, kind: Curvature) -> Vec<f64> {
     let (dx, dy) = (dem.res, dem.res);
-    (0..dem.len())
-        .map(|i| {
-            let Some([z1, z2, z3, z4, z5, z6, z7, z8, z9]) = dem.window(i) else {
-                return f64::NAN;
-            };
-            let p = (z6 - z4) / (2.0 * dx);
-            let q = (z2 - z8) / (2.0 * dy);
-            let r = (z4 - 2.0 * z5 + z6) / (dx * dx);
-            let t = (z2 - 2.0 * z5 + z8) / (dy * dy);
-            let s = (-z1 + z3 + z7 - z9) / (4.0 * dx * dy);
-            let g2 = p * p + q * q;
-            let w = 1.0 + g2;
-            let flat = g2 <= f64::EPSILON;
-            match kind {
-                Curvature::Plan if flat => 0.0,
-                Curvature::Plan => -(q * q * r - 2.0 * p * q * s + p * p * t) / (g2 * g2.sqrt()),
-                Curvature::Profile if flat => 0.0,
-                Curvature::Profile => {
-                    -(p * p * r + 2.0 * p * q * s + q * q * t) / (g2 * w.powf(1.5))
+    crate::exec::by_chunks(dem.len(), |pixels| {
+        pixels
+            .map(|i| {
+                let Some([z1, z2, z3, z4, z5, z6, z7, z8, z9]) = dem.window(i) else {
+                    return f64::NAN;
+                };
+                let p = (z6 - z4) / (2.0 * dx);
+                let q = (z2 - z8) / (2.0 * dy);
+                let r = (z4 - 2.0 * z5 + z6) / (dx * dx);
+                let t = (z2 - 2.0 * z5 + z8) / (dy * dy);
+                let s = (-z1 + z3 + z7 - z9) / (4.0 * dx * dy);
+                let g2 = p * p + q * q;
+                let w = 1.0 + g2;
+                let flat = g2 <= f64::EPSILON;
+                match kind {
+                    Curvature::Plan if flat => 0.0,
+                    Curvature::Plan => {
+                        -(q * q * r - 2.0 * p * q * s + p * p * t) / (g2 * g2.sqrt())
+                    }
+                    Curvature::Profile if flat => 0.0,
+                    Curvature::Profile => {
+                        -(p * p * r + 2.0 * p * q * s + q * q * t) / (g2 * w.powf(1.5))
+                    }
+                    Curvature::Tangential if flat => 0.0,
+                    Curvature::Tangential => {
+                        -(q * q * r - 2.0 * p * q * s + p * p * t) / (g2.sqrt() * w.sqrt())
+                    }
+                    Curvature::Mean => {
+                        -((1.0 + q * q) * r + (1.0 + p * p) * t - 2.0 * p * q * s)
+                            / (2.0 * w.powf(1.5))
+                    }
+                    Curvature::Gaussian => (r * t - s * s) / (w * w),
+                    Curvature::Total => r + t,
                 }
-                Curvature::Tangential if flat => 0.0,
-                Curvature::Tangential => {
-                    -(q * q * r - 2.0 * p * q * s + p * p * t) / (g2.sqrt() * w.sqrt())
-                }
-                Curvature::Mean => {
-                    -((1.0 + q * q) * r + (1.0 + p * p) * t - 2.0 * p * q * s) / (2.0 * w.powf(1.5))
-                }
-                Curvature::Gaussian => (r * t - s * s) / (w * w),
-                Curvature::Total => r + t,
-            }
-        })
-        .collect()
+            })
+            .collect()
+    })
 }
 
 /// The ten landforms of geomorphons (Jasiewicz and Stepinski, 2013), whitebox's
@@ -540,47 +612,50 @@ pub fn landforms(dem: &Dem, search: usize, flat: f64) -> Vec<f64> {
         [2, 0, 0, 0, 0, 0, 0, 0, 0],
     ];
     let (w, h) = (dem.width as isize, dem.height as isize);
-    (0..dem.len())
-        .map(|i| {
-            let z = dem.z[i];
-            if z.is_nan() {
-                return f64::NAN;
-            }
-            let (r0, c0) = ((i / dem.width) as isize, (i % dem.width) as isize);
-            let (mut up, mut down) = (0usize, 0usize);
-            for k in 0..8 {
-                let (mut zenith, mut nadir) = (0.0f64, 0.0f64);
-                let (mut seen_up, mut seen_down) = (false, false);
-                for d in 1..=search as isize {
-                    let (r, c) = (r0 + d * DY[k], c0 + d * DX[k]);
-                    if r < 0 || c < 0 || r >= h || c >= w {
-                        break;
+    let steps: [f64; 8] = std::array::from_fn(|k| dem.step(k));
+    crate::exec::by_chunks(dem.len(), |pixels| {
+        pixels
+            .map(|i| {
+                let z = dem.z[i];
+                if z.is_nan() {
+                    return f64::NAN;
+                }
+                let (r0, c0) = ((i / dem.width) as isize, (i % dem.width) as isize);
+                let (mut up, mut down) = (0usize, 0usize);
+                for k in 0..8 {
+                    let (mut zenith, mut nadir) = (0.0f64, 0.0f64);
+                    let (mut seen_up, mut seen_down) = (false, false);
+                    for d in 1..=search as isize {
+                        let (r, c) = (r0 + d * DY[k], c0 + d * DX[k]);
+                        if r < 0 || c < 0 || r >= h || c >= w {
+                            break;
+                        }
+                        let z2 = dem.z[(r * w + c) as usize];
+                        if z2.is_nan() {
+                            continue;
+                        }
+                        let slope = (z2 - z) / (d as f64 * steps[k]);
+                        if slope > zenith {
+                            zenith = slope;
+                            seen_up = true;
+                        }
+                        if slope < nadir {
+                            nadir = slope;
+                            seen_down = true;
+                        }
                     }
-                    let z2 = dem.z[(r * w + c) as usize];
-                    if z2.is_nan() {
-                        continue;
-                    }
-                    let slope = (z2 - z) / (d as f64 * dem.step(k));
-                    if slope > zenith {
-                        zenith = slope;
-                        seen_up = true;
-                    }
-                    if slope < nadir {
-                        nadir = slope;
-                        seen_down = true;
+                    let a_up = if seen_up { zenith.atan() } else { 0.0 };
+                    let a_down = if seen_down { (-nadir).atan() } else { 0.0 };
+                    if a_up - a_down > flat {
+                        up += 1;
+                    } else if a_up - a_down < -flat {
+                        down += 1;
                     }
                 }
-                let a_up = if seen_up { zenith.atan() } else { 0.0 };
-                let a_down = if seen_down { (-nadir).atan() } else { 0.0 };
-                if a_up - a_down > flat {
-                    up += 1;
-                } else if a_up - a_down < -flat {
-                    down += 1;
-                }
-            }
-            f64::from(CLASS[down][up])
-        })
-        .collect()
+                f64::from(CLASS[down][up])
+            })
+            .collect()
+    })
 }
 
 /// The topographic position index: each pixel's elevation minus the mean of the pixels within
@@ -1242,13 +1317,13 @@ impl Operator for TerrainOp {
         };
         let out = match self.which {
             Ground::Wetness => {
-                let f = flow(&dem);
+                let f = shared_flow(&dem);
                 wetness(&f.sca(&dem), &slope(&dem))
             }
             Ground::UpslopeArea => {
-                let f = flow(&dem);
+                let f = shared_flow(&dem);
                 match word("as", "area").as_str() {
-                    "cells" => f.cells,
+                    "cells" => f.cells.clone(),
                     "per_width" => f.sca(&dem),
                     _ => f.area(&dem),
                 }
@@ -1259,7 +1334,7 @@ impl Operator for TerrainOp {
                 .map(|(f, z)| f - z)
                 .collect(),
             Ground::Erosion => {
-                let f = flow(&dem);
+                let f = shared_flow(&dem);
                 sediment_transport(
                     &f.sca(&dem),
                     &slope(&dem),
@@ -1268,10 +1343,10 @@ impl Operator for TerrainOp {
                 )
             }
             Ground::Fill => fill(&dem, number("increment", 0.0)),
-            Ground::Breach => flow(&dem).breached,
-            Ground::FlowDirection => flow(&dem).pointer(&dem),
+            Ground::Breach => shared_flow(&dem).breached.clone(),
+            Ground::FlowDirection => shared_flow(&dem).pointer(&dem),
             Ground::Streams => {
-                let f = flow(&dem);
+                let f = shared_flow(&dem);
                 streams(&f)
                     .iter()
                     .zip(dem.z)
@@ -1285,15 +1360,15 @@ impl Operator for TerrainOp {
                     .collect()
             }
             Ground::HeightAboveStream => {
-                let f = flow(&dem);
+                let f = shared_flow(&dem);
                 f.to_stream(&dem, &streams(&f)).0
             }
             Ground::DistanceToStream => {
-                let f = flow(&dem);
+                let f = shared_flow(&dem);
                 f.to_stream(&dem, &streams(&f)).1
             }
             Ground::StreamPower => {
-                let f = flow(&dem);
+                let f = shared_flow(&dem);
                 stream_power(&f.sca(&dem), &slope(&dem))
             }
             Ground::Curvature => {
