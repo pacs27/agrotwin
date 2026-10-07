@@ -352,17 +352,48 @@ pub fn peaks(padded: &[f64], width: usize, height: usize, r: usize, min: Option<
         }
     };
     let disc = |dx: isize, dy: isize| dx * dx + dy * dy <= ri * ri + ri;
-    // Not below `min`, and nothing within `r` higher.
-    let highest = |cx: isize, cy: isize| -> bool {
-        let v = at(cx, cy);
-        if v.is_nan() || min.is_some_and(|m| v < m) {
+    // Where in `padded` each pixel of the disc is from its centre. Every pixel asked about is
+    // within `r` of the output, so its disc is inside `padded` (grown by `2r`).
+    let around: Vec<isize> = (-ri..=ri)
+        .flat_map(|dy| (-ri..=ri).map(move |dx| (dx, dy)))
+        .filter(|&(dx, dy)| disc(dx, dy))
+        .map(|(dx, dy)| dy * stride + dx)
+        .collect();
+    let counts = |v: f64| !v.is_nan() && !min.is_some_and(|m| v < m);
+    let higher_around = |cx: isize, cy: isize, v: f64| {
+        let c = cy * stride + cx;
+        around.iter().any(|&o| padded[(c + o) as usize] > v)
+    };
+    // Most pixels have a higher one close by and are settled by looking around them. Where many
+    // are not (flat ground), the highest value around each output pixel is worked out once, from
+    // the output's rows grown by `r`.
+    let mut full = 0usize;
+    let mut top: Option<Vec<f64>> = None;
+    let band = || {
+        let from = (pad - ri) as usize * stride as usize;
+        let to = (pad + height as isize + ri) as usize * stride as usize;
+        disc_max(&padded[from..to], stride as usize, height + 2 * r, r)
+    };
+    // Not below `min`, and nothing within `r` higher (nodata around is not higher).
+    let highest = |cx: isize, cy: isize, top: Option<&Vec<f64>>| -> bool {
+        let v = padded[(cy * stride + cx) as usize];
+        if !counts(v) {
             return false;
         }
-        // Nodata around is not higher.
-        !(-ri..=ri).any(|dy| (-ri..=ri).any(|dx| disc(dx, dy) && at(cx + dx, cy + dy) > v))
+        match top {
+            Some(t) if cy >= pad && cy < pad + height as isize => {
+                t[((cy - pad + ri) * stride + cx) as usize] <= v
+            }
+            _ => !higher_around(cx, cy, v),
+        }
     };
     let mut out = Vec::with_capacity(width * height);
     let mut seen = Vec::new();
+    // Which offsets of the disc the search of the current pixel has met: marked with the
+    // pixel's own number, so nothing needs clearing between pixels.
+    let side = 2 * r + 1;
+    let mut met = vec![usize::MAX; side * side];
+    let cell = |x: isize, y: isize| (y + ri) as usize * side + (x + ri) as usize;
     for row in 0..height as isize {
         for col in 0..width as isize {
             let (cx, cy) = (col + pad, row + pad);
@@ -371,14 +402,20 @@ pub fn peaks(padded: &[f64], width: usize, height: usize, r: usize, min: Option<
                 out.push(f64::NAN);
                 continue;
             }
-            if !highest(cx, cy) {
+            if !highest(cx, cy, top.as_ref()) {
                 out.push(0.0);
                 continue;
             }
+            full += 1;
+            if top.is_none() && full > width * height / 8 {
+                top = Some(band());
+            }
             // The flat top this pixel is on, within `r` of it: if an earlier pixel of it is
             // highest too, that one is the peak.
+            let stamp = (row as usize) * width + col as usize;
             seen.clear();
             seen.push((0isize, 0isize));
+            met[cell(0, 0)] = stamp;
             let mut next = 0;
             let mut first = true;
             while next < seen.len() && first {
@@ -395,11 +432,12 @@ pub fn peaks(padded: &[f64], width: usize, height: usize, r: usize, min: Option<
                     (1, 1),
                 ] {
                     let (nx, ny) = (x + dx, y + dy);
-                    if !disc(nx, ny) || at(cx + nx, cy + ny) != v || seen.contains(&(nx, ny)) {
+                    if !disc(nx, ny) || met[cell(nx, ny)] == stamp || at(cx + nx, cy + ny) != v {
                         continue;
                     }
+                    met[cell(nx, ny)] = stamp;
                     seen.push((nx, ny));
-                    if (ny < 0 || (ny == 0 && nx < 0)) && highest(cx + nx, cy + ny) {
+                    if (ny < 0 || (ny == 0 && nx < 0)) && highest(cx + nx, cy + ny, top.as_ref()) {
                         first = false;
                         break;
                     }
@@ -409,6 +447,97 @@ pub fn peaks(padded: &[f64], width: usize, height: usize, r: usize, min: Option<
         }
     }
     out
+}
+
+/// The highest value that is not nodata within the disc of [`peaks`] (`dx² + dy² <= r² + r`)
+/// around each of the `width` x `height` values of `grid`, minus infinity where there is none:
+/// each row of the disc is a run of the row it lies on, whose highest values come from a sliding
+/// maximum of that half-width (van Herk), so a value costs one look per row of the disc.
+fn disc_max(grid: &[f64], width: usize, height: usize, r: usize) -> Vec<f64> {
+    let ri = r as isize;
+    let half = |dy: isize| -> usize {
+        let mut k = 0;
+        while ((k + 1) * (k + 1)) as isize + dy * dy <= ri * ri + ri {
+            k += 1;
+        }
+        k
+    };
+    // The sliding maximum of each half-width the disc's rows need.
+    let mut runs: Vec<Option<Vec<f64>>> = vec![None; r + 1];
+    for dy in -ri..=ri {
+        let k = half(dy);
+        if runs[k].is_none() {
+            let mut out = vec![f64::NEG_INFINITY; width * height];
+            let (mut ahead, mut behind) = (Vec::new(), Vec::new());
+            for y in 0..height {
+                sliding_max(
+                    &grid[y * width..(y + 1) * width],
+                    k,
+                    &mut out[y * width..(y + 1) * width],
+                    &mut ahead,
+                    &mut behind,
+                );
+            }
+            runs[k] = Some(out);
+        }
+    }
+    let mut out = vec![f64::NEG_INFINITY; width * height];
+    for y in 0..height as isize {
+        let line = &mut out[y as usize * width..(y as usize + 1) * width];
+        for dy in -ri..=ri {
+            let from = y + dy;
+            if from < 0 || from >= height as isize {
+                continue;
+            }
+            let run = runs[half(dy)].as_ref().expect("made above");
+            let source = &run[from as usize * width..(from as usize + 1) * width];
+            for (o, &v) in line.iter_mut().zip(source) {
+                if v > *o {
+                    *o = v;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The highest value that is not nodata among `line[i - k..=i + k]` (cut at the ends) for each
+/// `i`, minus infinity where there is none: van Herk / Gil-Werman, two passes over blocks of
+/// `2k + 1`. `ahead` and `behind` are scratch space.
+fn sliding_max(
+    line: &[f64],
+    k: usize,
+    out: &mut [f64],
+    ahead: &mut Vec<f64>,
+    behind: &mut Vec<f64>,
+) {
+    let n = line.len();
+    let b = 2 * k + 1;
+    let m = n + 2 * k;
+    // The line padded with `k` nothing at each end, nodata as nothing.
+    ahead.clear();
+    ahead.resize(m, f64::NEG_INFINITY);
+    behind.clear();
+    behind.resize(m, f64::NEG_INFINITY);
+    for (i, &v) in line.iter().enumerate() {
+        let v = if v.is_nan() { f64::NEG_INFINITY } else { v };
+        ahead[i + k] = v;
+        behind[i + k] = v;
+    }
+    for i in 1..m {
+        if i % b != 0 {
+            ahead[i] = ahead[i].max(ahead[i - 1]);
+        }
+    }
+    for i in (0..m - 1).rev() {
+        if i % b != b - 1 {
+            behind[i] = behind[i].max(behind[i + 1]);
+        }
+    }
+    for (i, o) in out.iter_mut().enumerate() {
+        // The window is padded positions `i ..= i + 2k`.
+        *o = behind[i].max(ahead[i + 2 * k]);
+    }
 }
 
 /// `core/regions@1`: the pixels equal to `value` grouped into patches of pixels that share an
@@ -715,6 +844,166 @@ mod tests {
             let e = area_canonical(&bad).unwrap_err();
             assert_eq!(e.r#where, "/params/min_area");
             assert!(e.fix[0].contains("500m2"), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn the_disc_maximum_is_the_highest_value_in_the_disc() {
+        for r in [1, 2, 3, 5] {
+            let (w, h) = (19, 13);
+            let g = rough(w - 2 * r, h - 2 * r, r);
+            let top = disc_max(&g, w, h, r);
+            let ri = r as isize;
+            for y in 0..h as isize {
+                for x in 0..w as isize {
+                    let mut want = f64::NEG_INFINITY;
+                    for dy in -ri..=ri {
+                        for dx in -ri..=ri {
+                            let (xx, yy) = (x + dx, y + dy);
+                            if dx * dx + dy * dy > ri * ri + ri
+                                || xx < 0
+                                || yy < 0
+                                || xx >= w as isize
+                                || yy >= h as isize
+                            {
+                                continue;
+                            }
+                            let v = g[(yy * w as isize + xx) as usize];
+                            if !v.is_nan() && v > want {
+                                want = v;
+                            }
+                        }
+                    }
+                    assert_eq!(top[(y * w as isize + x) as usize], want, "r={r} ({x}, {y})");
+                }
+            }
+        }
+    }
+
+    /// [`peaks`] as first written: every pixel of the disc looked at for every pixel.
+    fn peaks_one_by_one(
+        padded: &[f64],
+        width: usize,
+        height: usize,
+        r: usize,
+        min: Option<f64>,
+    ) -> Vec<f64> {
+        let pad = 2 * r as isize;
+        let stride = width as isize + 2 * pad;
+        let rows = height as isize + 2 * pad;
+        let ri = r as isize;
+        let at = |x: isize, y: isize| -> f64 {
+            if x < 0 || y < 0 || x >= stride || y >= rows {
+                f64::NAN
+            } else {
+                padded[(y * stride + x) as usize]
+            }
+        };
+        let disc = |dx: isize, dy: isize| dx * dx + dy * dy <= ri * ri + ri;
+        // Not below `min`, and nothing within `r` higher.
+        let highest = |cx: isize, cy: isize| -> bool {
+            let v = at(cx, cy);
+            if v.is_nan() || min.is_some_and(|m| v < m) {
+                return false;
+            }
+            // Nodata around is not higher.
+            !(-ri..=ri).any(|dy| (-ri..=ri).any(|dx| disc(dx, dy) && at(cx + dx, cy + dy) > v))
+        };
+        let mut out = Vec::with_capacity(width * height);
+        let mut seen = Vec::new();
+        for row in 0..height as isize {
+            for col in 0..width as isize {
+                let (cx, cy) = (col + pad, row + pad);
+                let v = at(cx, cy);
+                if v.is_nan() {
+                    out.push(f64::NAN);
+                    continue;
+                }
+                if !highest(cx, cy) {
+                    out.push(0.0);
+                    continue;
+                }
+                // The flat top this pixel is on, within `r` of it: if an earlier pixel of it is
+                // highest too, that one is the peak.
+                seen.clear();
+                seen.push((0isize, 0isize));
+                let mut next = 0;
+                let mut first = true;
+                while next < seen.len() && first {
+                    let (x, y) = seen[next];
+                    next += 1;
+                    for (dx, dy) in [
+                        (-1, -1),
+                        (0, -1),
+                        (1, -1),
+                        (-1, 0),
+                        (1, 0),
+                        (-1, 1),
+                        (0, 1),
+                        (1, 1),
+                    ] {
+                        let (nx, ny) = (x + dx, y + dy);
+                        if !disc(nx, ny) || at(cx + nx, cy + ny) != v || seen.contains(&(nx, ny)) {
+                            continue;
+                        }
+                        seen.push((nx, ny));
+                        if (ny < 0 || (ny == 0 && nx < 0)) && highest(cx + nx, cy + ny) {
+                            first = false;
+                            break;
+                        }
+                    }
+                }
+                out.push(if first { 1.0 } else { 0.0 });
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn peaks_are_what_looking_at_every_pixel_of_the_disc_gives() {
+        let mut state = 21u64;
+        for (r, min) in [
+            (1, None),
+            (2, Some(3.0)),
+            (3, None),
+            (4, Some(1.0)),
+            (6, None),
+        ] {
+            let (w, h) = (31, 23);
+            let (pw, ph) = (w + 4 * r, h + 4 * r);
+            // Terraces (flat tops of every size), holes, and a flat corner.
+            let grid: Vec<f64> = (0..pw * ph)
+                .map(|i| {
+                    state = state
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    let u = (state >> 33) as f64 / f64::from(1u32 << 31);
+                    let (x, y) = (i % pw, i / pw);
+                    if u < 0.05 {
+                        f64::NAN
+                    } else if x < pw / 3 && y < ph / 3 {
+                        2.0
+                    } else {
+                        ((x / 3 + y / 4) % 5) as f64 + (u * 1.5).floor()
+                    }
+                })
+                .collect();
+            // And the same ground flat all over (where the highest values around are worked
+            // out once for the whole output).
+            let flat: Vec<f64> = grid
+                .iter()
+                .map(|v| if v.is_nan() { *v } else { 1.0 })
+                .collect();
+            for (g, min) in [(&grid, min), (&flat, None)] {
+                let fast = peaks(g, w, h, r, min);
+                let slow = peaks_one_by_one(g, w, h, r, min);
+                for (k, (a, b)) in fast.iter().zip(&slow).enumerate() {
+                    assert!(
+                        a == b || (a.is_nan() && b.is_nan()),
+                        "r={r} pixel {k}: {a} != {b}"
+                    );
+                }
+            }
         }
     }
 

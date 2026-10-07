@@ -57,6 +57,11 @@ const CASES: &[(&str, &str)] = &[
         "  - { id: out, op: core/peaks@1, inputs: [a], params: { radius: 10 } }",
     ),
     (
+        "peaks r8 flat",
+        "  - { id: f, op: core/expr@1, inputs: [b], params: { expr: \"b * 0 + 1\" } }
+  - { id: out, op: core/peaks@1, inputs: [f], params: { radius: 8 } }",
+    ),
+    (
         "fill_nodata r5",
         "  - { id: out, op: core/fill_nodata@1, inputs: [a], params: { radius: 5 } }",
     ),
