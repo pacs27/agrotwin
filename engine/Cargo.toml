@@ -11,7 +11,8 @@ rust-version.workspace = true
 agrotwin-gdal = { path = "gdal-io", version = "0.0.0", optional = true }
 # Vector geometry (union, intersection, difference, buffer of shapes), through the GEOS C library.
 geos = { version = "11", optional = true, features = ["v3_8_0"] }
-hmac-sha256 = "1"
+# SHA-256 of cache keys, with the processor's SHA instructions where it has them.
+sha2 = { version = "0.10", features = ["asm"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"

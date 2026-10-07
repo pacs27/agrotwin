@@ -810,8 +810,8 @@ pub fn answer(
             .get("property")
             .and_then(Value::as_str)
             .unwrap_or(&e.layer);
-        let collection = sink::geojson_points(points, &raster.data, crs, property)?;
-        return Ok(json_answer(&collection, "application/geo+json", time));
+        let text = sink::geojson_points_text(points, &raster.data, crs, property)?;
+        return Ok(text_answer(text, "application/geo+json", time));
     }
     if let Some(points) = &spec.points {
         let mut body = header(e, spec, time);
@@ -890,9 +890,9 @@ pub fn answer(
             corners: None,
         }),
         "geojson" => {
-            let collection =
-                sink::geojson_layer(raster, &georef, property, spec.variable.as_deref())?;
-            Ok(json_answer(&collection, "application/geo+json", time))
+            let text =
+                sink::geojson_layer_text(raster, &georef, property, spec.variable.as_deref())?;
+            Ok(text_answer(text, "application/geo+json", time))
         }
         _ => {
             let mut body = header(e, spec, time);
@@ -969,6 +969,15 @@ fn header(e: &Endpoint, spec: &Spec, time: Option<i64>) -> Map<String, Value> {
         out.insert("time".into(), json!(format_time(t)));
     }
     out
+}
+
+fn text_answer(text: String, content_type: &'static str, time: Option<i64>) -> Answer {
+    Answer {
+        content_type,
+        body: text.into_bytes(),
+        time,
+        corners: None,
+    }
 }
 
 fn json_answer(value: &Value, content_type: &'static str, time: Option<i64>) -> Answer {

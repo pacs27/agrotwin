@@ -1241,8 +1241,8 @@ fn write_to(
         return sink::write_geojson(path, &collection);
     }
     if let (Some(points), Some(crs)) = (&spec.points, &spec.crs) {
-        let collection = sink::geojson_points(points, &raster.data, crs, property)?;
-        return sink::write_geojson(path, &collection);
+        let text = sink::geojson_points_text(points, &raster.data, crs, property)?;
+        return sink::write_text(path, &text);
     }
     let (Some(crs), Some(bbox), Some(res)) = (&spec.crs, &spec.bbox, &spec.resolution) else {
         unreachable!("`triggers` checked that the layer has a grid");
@@ -1290,9 +1290,9 @@ fn write_to(
         }
         _ => {
             let variable = spec.variable.as_deref();
-            sink::write_geojson(
+            sink::write_text(
                 path,
-                &sink::geojson_layer(raster, &georef, property, variable)?,
+                &sink::geojson_layer_text(raster, &georef, property, variable)?,
             )
         }
     }

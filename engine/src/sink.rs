@@ -84,6 +84,118 @@ fn point_features(
     Ok(json!({"type": "FeatureCollection", "features": features}))
 }
 
+/// [`geojson_cells`] as JSON text, the same text as its `Value` gives (`to_string`), written
+/// straight from the numbers on every core: a layer of a million cells is a million features,
+/// and a `Value` of each is a dozen allocations.
+pub fn geojson_cells_text(
+    raster: &Raster,
+    georef: &Georef,
+    property: &str,
+) -> Result<String, Error> {
+    let t = georef.geo_transform;
+    let mut cells = Vec::new();
+    let mut points = Vec::new();
+    for row in 0..raster.height {
+        for col in 0..raster.width {
+            let v = raster.data[row * raster.width + col];
+            if v.is_nan() {
+                continue;
+            }
+            let (c, r) = (col as f64 + 0.5, row as f64 + 0.5);
+            points.push([t[0] + c * t[1] + r * t[2], t[3] + c * t[4] + r * t[5]]);
+            cells.push(v);
+        }
+    }
+    point_features_text(points, &cells, &georef.projection_wkt, property)
+}
+
+/// [`geojson_points`] as JSON text, the same text as its `Value` gives.
+pub fn geojson_points_text(
+    points: &[[f64; 2]],
+    values: &[f64],
+    crs: &str,
+    property: &str,
+) -> Result<String, Error> {
+    point_features_text(points.to_vec(), values, crs, property)
+}
+
+/// [`geojson_layer`] as JSON text, the same text as its `Value` gives.
+pub fn geojson_layer_text(
+    raster: &Raster,
+    georef: &Georef,
+    property: &str,
+    variable: Option<&str>,
+) -> Result<String, Error> {
+    if variable == Some("region") {
+        Ok(geojson_regions(raster, georef, property)?.to_string())
+    } else {
+        geojson_cells_text(raster, georef, property)
+    }
+}
+
+/// The text `serde_json` writes for [`point_features`]' collection: keys in their sorted order,
+/// numbers written by `serde_json` itself, nodata and non-finite numbers as `null`.
+fn point_features_text(
+    mut points: Vec<[f64; 2]>,
+    values: &[f64],
+    crs: &str,
+    property: &str,
+) -> Result<String, Error> {
+    if epsg(crs).as_deref() != Some("EPSG:4326") {
+        to_wgs84(crs, &mut points)?;
+    }
+    let key = Value::from(property).to_string();
+    let n = points.len().min(values.len());
+    let number = |out: &mut Vec<u8>, x: f64| {
+        if x.is_finite() {
+            serde_json::to_writer(&mut *out, &x).expect("a number is written");
+        } else {
+            out.extend_from_slice(b"null");
+        }
+    };
+    const CHUNK: usize = 1 << 13;
+    let parts = crate::exec::parallel(n.div_ceil(CHUNK), |j| -> Result<Vec<u8>, ()> {
+        let mut out = Vec::with_capacity(CHUNK * 110);
+        for k in j * CHUNK..((j + 1) * CHUNK).min(n) {
+            if k > j * CHUNK {
+                out.push(b',');
+            }
+            out.extend_from_slice(b"{\"geometry\":{\"coordinates\":[");
+            number(&mut out, points[k][0]);
+            out.push(b',');
+            number(&mut out, points[k][1]);
+            out.extend_from_slice(b"],\"type\":\"Point\"},\"properties\":{");
+            out.extend_from_slice(key.as_bytes());
+            out.push(b':');
+            number(&mut out, values[k]);
+            out.extend_from_slice(b"},\"type\":\"Feature\"}");
+        }
+        Ok(out)
+    })
+    .expect("never fails");
+    let mut out = Vec::with_capacity(parts.iter().map(Vec::len).sum::<usize>() + 64);
+    out.extend_from_slice(b"{\"features\":[");
+    for (j, part) in parts.iter().enumerate() {
+        if j > 0 {
+            out.push(b',');
+        }
+        out.extend_from_slice(part);
+    }
+    out.extend_from_slice(b"],\"type\":\"FeatureCollection\"}");
+    Ok(String::from_utf8(out).expect("JSON is UTF-8"))
+}
+
+/// Writes JSON text made by one of the `*_text` functions.
+pub fn write_text(path: impl AsRef<Path>, text: &str) -> Result<(), Error> {
+    let path = path.as_ref();
+    std::fs::write(path, text).map_err(|e| {
+        bad(
+            format!("cannot write {}: {e}", path.display()),
+            "check that the folder exists and is writable",
+        )
+    })
+}
+
 #[cfg(feature = "gdal")]
 fn to_wgs84(crs: &str, points: &mut [[f64; 2]]) -> Result<(), Error> {
     agrotwin_gdal::to_wgs84(crs, points).map_err(|e| bad(e.detail, &e.fix))
@@ -345,6 +457,33 @@ pub fn write_layer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_text_of_points_is_the_text_of_their_value() {
+        let points: Vec<[f64; 2]> = (0..20_000)
+            .map(|k| [k as f64 / 7.0 - 3.0, -(k as f64) * 1e-7])
+            .collect();
+        let values: Vec<f64> = (0..20_000)
+            .map(|k| match k % 5 {
+                0 => f64::NAN,
+                1 => k as f64,
+                2 => 1e21 * k as f64,
+                _ => k as f64 / 3.0,
+            })
+            .collect();
+        for property in ["ndvi", "a \"quoted\" name"] {
+            let value = point_features(points.clone(), &values, "EPSG:4326", property).unwrap();
+            let text = point_features_text(points.clone(), &values, "EPSG:4326", property).unwrap();
+            assert_eq!(text, value.to_string());
+        }
+        let none = point_features_text(vec![], &[], "EPSG:4326", "v").unwrap();
+        assert_eq!(
+            none,
+            point_features(vec![], &[], "EPSG:4326", "v")
+                .unwrap()
+                .to_string()
+        );
+    }
 
     #[test]
     fn adler32_is_the_checksum_byte_by_byte() {

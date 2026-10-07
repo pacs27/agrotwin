@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use serde_json::Value;
+use sha2::Digest as _;
 
 use crate::exec::Raster;
 use crate::ir::Graph;
@@ -51,11 +52,11 @@ impl fmt::Debug for Key {
 }
 
 /// Every field is written with its length first, so no two different inputs hash the same bytes.
-pub(crate) struct Hasher(hmac_sha256::Hash);
+pub(crate) struct Hasher(sha2::Sha256);
 
 impl Hasher {
     pub(crate) fn new(kind: &[u8]) -> Self {
-        let mut h = Hasher(hmac_sha256::Hash::new());
+        let mut h = Hasher(<sha2::Sha256 as sha2::Digest>::new());
         h.bytes(VERSION);
         h.bytes(kind);
         h
@@ -86,7 +87,7 @@ impl Hasher {
     }
 
     pub(crate) fn finish(self) -> Key {
-        Key(self.0.finalize())
+        Key(sha2::Digest::finalize(self.0).into())
     }
 }
 
