@@ -688,29 +688,35 @@ fn window_stat(values: &mut [f64], stat: &str) -> f64 {
 pub fn fill_nodata(padded: &[f64], width: usize, height: usize, r: usize) -> Vec<f64> {
     let stride = width + 2 * r;
     let reach = (r * r) as i64;
+    // The circle's pixels as offsets from its centre with their weights, in the order they are
+    // added up (row by row).
+    let ri = r as i64;
+    let circle: Vec<(isize, f64)> = (-ri..=ri)
+        .flat_map(|dy| (-ri..=ri).map(move |dx| (dx, dy)))
+        .filter(|&(dx, dy)| {
+            let d2 = dx * dx + dy * dy;
+            d2 != 0 && d2 <= reach
+        })
+        .map(|(dx, dy)| {
+            let o = dy as isize * stride as isize + dx as isize;
+            (o, 1.0 / (dx * dx + dy * dy) as f64)
+        })
+        .collect();
     let mut out = Vec::with_capacity(width * height);
     for row in 0..height {
         for col in 0..width {
-            let here = padded[(row + r) * stride + col + r];
+            let at = (row + r) * stride + col + r;
+            let here = padded[at];
             if !here.is_nan() {
                 out.push(here);
                 continue;
             }
             let (mut sum, mut weights) = (0.0, 0.0);
-            for dy in -(r as i64)..=r as i64 {
-                for dx in -(r as i64)..=r as i64 {
-                    let d2 = dx * dx + dy * dy;
-                    if d2 == 0 || d2 > reach {
-                        continue;
-                    }
-                    let y = (row as i64 + r as i64 + dy) as usize;
-                    let x = (col as i64 + r as i64 + dx) as usize;
-                    let v = padded[y * stride + x];
-                    if !v.is_nan() {
-                        let w = 1.0 / d2 as f64;
-                        sum += w * v;
-                        weights += w;
-                    }
+            for &(o, w) in &circle {
+                let v = padded[(at as isize + o) as usize];
+                if !v.is_nan() {
+                    sum += w * v;
+                    weights += w;
                 }
             }
             out.push(if weights == 0.0 {
@@ -1184,6 +1190,63 @@ mod tests {
                 (want.is_nan() && got.is_nan()) || (want - got).abs() < 1e-9,
                 "pixel {k}: {got} != {want}"
             );
+        }
+    }
+
+    /// [`fill_nodata`] as first written.
+    fn fill_nodata_one_by_one(padded: &[f64], width: usize, height: usize, r: usize) -> Vec<f64> {
+        let stride = width + 2 * r;
+        let reach = (r * r) as i64;
+        let mut out = Vec::with_capacity(width * height);
+        for row in 0..height {
+            for col in 0..width {
+                let here = padded[(row + r) * stride + col + r];
+                if !here.is_nan() {
+                    out.push(here);
+                    continue;
+                }
+                let (mut sum, mut weights) = (0.0, 0.0);
+                for dy in -(r as i64)..=r as i64 {
+                    for dx in -(r as i64)..=r as i64 {
+                        let d2 = dx * dx + dy * dy;
+                        if d2 == 0 || d2 > reach {
+                            continue;
+                        }
+                        let y = (row as i64 + r as i64 + dy) as usize;
+                        let x = (col as i64 + r as i64 + dx) as usize;
+                        let v = padded[y * stride + x];
+                        if !v.is_nan() {
+                            let w = 1.0 / d2 as f64;
+                            sum += w * v;
+                            weights += w;
+                        }
+                    }
+                }
+                out.push(if weights == 0.0 {
+                    f64::NAN
+                } else {
+                    sum / weights
+                });
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn filling_gives_what_it_gave_bit_for_bit() {
+        for r in [1, 3, 7] {
+            let (w, h) = (29, 17);
+            let p = rough(w, h, r);
+            let (fast, slow) = (
+                fill_nodata(&p, w, h, r),
+                fill_nodata_one_by_one(&p, w, h, r),
+            );
+            for (k, (a, b)) in fast.iter().zip(&slow).enumerate() {
+                assert!(
+                    a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()),
+                    "r={r} {k}"
+                );
+            }
         }
     }
 

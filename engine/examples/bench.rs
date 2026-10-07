@@ -66,6 +66,11 @@ const CASES: &[(&str, &str)] = &[
         "  - { id: out, op: core/fill_nodata@1, inputs: [a], params: { radius: 5 } }",
     ),
     (
+        "fill_nodata r30 clouds",
+        "  - { id: c, op: core/expr@1, inputs: [b], params: { expr: \"where(b > 62, (b - b) / (b - b), b)\" } }
+  - { id: out, op: core/fill_nodata@1, inputs: [c], params: { radius: 30 } }",
+    ),
+    (
         "slope+hillshade",
         "  - { id: s, op: core/slope@1, inputs: [a] }
   - { id: h, op: core/hillshade@1, inputs: [a] }
