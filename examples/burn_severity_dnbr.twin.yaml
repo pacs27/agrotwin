@@ -2,8 +2,9 @@
 # infrared) of Sentinel-2 before and after the Sierra de la Culebra fires (Zamora, June and July
 # 2022, Spain's largest in decades), and its drop, the dNBR, sorted into the USGS severity
 # classes: 0 unburned, 1 low, 2 moderate-low, 3 moderate-high, 4 high. `burned_share` is the part
-# of the area burned moderate or worse. The usual first map after a fire, for insurance claims,
-# replanting and erosion control. An area around Tábara.
+# of the area burned moderate or worse: about 80 % of this area west of Tábara, the farmland
+# around the town to the east the part that did not burn. The usual first map after a fire, for
+# insurance claims, replanting and erosion control.
 ir: agrotwin/1
 nodes:
   - id: area

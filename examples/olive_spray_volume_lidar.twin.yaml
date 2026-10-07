@@ -4,14 +4,14 @@
 # times a hectare is the canopy volume per hectare, and the volume of mix is a few litres per
 # 100 m3 of canopy, kept between a least and a most. Set the litres per m3 and the limits.
 # `spray_mix` is the prescription in L/ha (select it, Shapefile, the row spacing as the working
-# width, Download); `tanks` how many tank loads the grove takes. Made-up grove near Torredelcampo
-# (Jaén).
+# width, Download); `tanks` how many tank loads the grove takes. A rainfed olive grove of 12 ha
+# near Torredelcampo (Jaén), as declared for the CAP (SIGPAC).
 ir: agrotwin/1
 nodes:
   - id: grove
     op: core/shape@1
     params:
-      geometry: { type: Polygon, coordinates: [[[-3.905, 37.795], [-3.895, 37.795], [-3.895, 37.801], [-3.905, 37.801], [-3.905, 37.795]]] }
+      geometry: { type: Polygon, coordinates: [[[-3.891215, 37.79169], [-3.891006, 37.791865], [-3.89079, 37.792125], [-3.890563, 37.792594], [-3.89042, 37.793294], [-3.889877, 37.794743], [-3.889627, 37.795494], [-3.889385, 37.796591], [-3.885826, 37.795041], [-3.886455, 37.794312], [-3.886847, 37.794005], [-3.887201, 37.793665], [-3.887497, 37.793156], [-3.88761, 37.793036], [-3.887868, 37.792854], [-3.887943, 37.792752], [-3.887993, 37.792484], [-3.888743, 37.792378], [-3.889669, 37.792142], [-3.890752, 37.791802], [-3.891215, 37.79169]]] }
   # What you set: 0.05 L of mix per m3 of canopy (5 L per 100 m3).
   - { id: litres_per_m3, op: core/const@1, params: { value: 0.05, units: L/m3 } }
   - { id: least, op: core/const@1, params: { value: 250, units: L/ha } }

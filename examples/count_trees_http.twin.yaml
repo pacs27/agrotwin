@@ -1,12 +1,13 @@
 # How many trees in any plot, asked over HTTP: a request brings the plot and the answer is the
-# count. It is `count_trees.twin.yaml` (the same steps) with an endpoint: the drawn plot (a made-up one over an
-# olive grove near Baena, Córdoba) is the example, and the answer when a request brings none.
+# count. It is `count_trees.twin.yaml` (the same steps) with an endpoint: the drawn plot (a rainfed
+# olive parcel near Baena, Córdoba, as declared for the CAP in SIGPAC, about 530 trees) is the
+# example, and the answer when a request brings none.
 #
 #   uv run --project bindings/python agrotwin run examples/count_trees_http.twin.yaml
 #
 # then open in the browser (west,south,east,north in degrees):
 #
-#   http://127.0.0.1:8766/trees?bbox=-4.345,37.655,-4.34,37.658
+#   http://127.0.0.1:8766/trees?bbox=-4.3471,37.6549,-4.3427,37.6572
 #
 # or post any polygon (a GeoJSON geometry, Feature or FeatureCollection):
 #
@@ -20,9 +21,7 @@ nodes:
   - id: plot
     op: core/shape@1
     params:
-      geometry:
-        type: Polygon
-        coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
+      geometry: { type: Polygon, coordinates: [[[-4.347063, 37.656114], [-4.346848, 37.656245], [-4.345647, 37.656812], [-4.345059, 37.657027], [-4.344957, 37.657099], [-4.344069, 37.656833], [-4.343691, 37.65715], [-4.343497, 37.656908], [-4.342751, 37.656204], [-4.343778, 37.654935], [-4.344667, 37.655397], [-4.344932, 37.655474], [-4.345189, 37.655655], [-4.345802, 37.655881], [-4.346254, 37.65523], [-4.346547, 37.655405], [-4.346983, 37.655915], [-4.347063, 37.656114]]] }
   # The PNOA orthophoto, Spain's latest aerial photograph (25 cm), its three colour bands.
   - { id: red, op: pnoa/ortho@1, inputs: [plot], params: { product: red } }
   - { id: green, op: pnoa/ortho@1, inputs: [plot], params: { product: green } }

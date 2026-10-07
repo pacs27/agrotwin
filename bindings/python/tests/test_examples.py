@@ -1,4 +1,5 @@
-"""Every example twin in `examples/` is one the engine takes: its nodes add, with no download."""
+"""Every example twin in `examples/` is one the engine takes: its nodes add and its triggers,
+endpoints and scenarios read, with no download."""
 
 from pathlib import Path
 
@@ -17,6 +18,8 @@ def test_an_example_adds(path):
     text = path.read_text()
     assert text.startswith("# "), "an example starts with a comment that says what it is about"
     graph = agrotwin.loads(text)
-    specs = agrotwin.add(graph)
+    # The binding's own ops (AquaCrop) are registered as the editor and `agrotwin run` do.
+    specs = agrotwin.add(graph, agrotwin.plugins.new())
     # A flow adds its own steps too (`trees__tree_tops`).
     assert set(specs) >= {n["id"] for n in graph["nodes"]}
+    agrotwin.canonical(graph)

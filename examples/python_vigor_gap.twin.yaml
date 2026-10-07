@@ -1,27 +1,29 @@
-# Your own equation in Python: a vigor index from Sentinel-2 bands, then the gap between each
-# pixel and its neighbourhood (where a tree does worse than those around it). The code runs in
-# the operating system's sandbox: it can only compute. Made-up olive plot near Baena.
+# Your own equation in Python: a chlorophyll index from Sentinel-2 bands, then the gap between
+# each pixel and its neighbourhood: positive where the crop does worse than the crop around it
+# (a blocked sprinkler, a wet or compacted patch, a headland), whatever the field's overall
+# level. The code runs in the operating system's sandbox: it can only compute. An irrigated
+# maize parcel of 37 ha at Lalueza (Monegros, Huesca), as declared for the CAP (SIGPAC), in July
+# 2026 with the canopy closed.
 ir: agrotwin/1
 nodes:
   - id: plot
     op: core/shape@1
     params:
-      geometry:
-        type: Polygon
-        coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
+      geometry: { type: Polygon, coordinates: [[[-0.285952, 41.81857], [-0.286844, 41.821506], [-0.285842, 41.821738], [-0.285676, 41.821738], [-0.285206, 41.821884], [-0.284606, 41.821908], [-0.282786, 41.823556], [-0.284604, 41.824549], [-0.281744, 41.825201], [-0.280166, 41.825972], [-0.277799, 41.826404], [-0.276336, 41.821444], [-0.277369, 41.821402], [-0.277816, 41.821314], [-0.278117, 41.821318], [-0.279509, 41.82096], [-0.279882, 41.820919], [-0.280715, 41.820946], [-0.281214, 41.820774], [-0.28247, 41.820608], [-0.282033, 41.819863], [-0.283275, 41.819953], [-0.283489, 41.819936], [-0.285577, 41.81888], [-0.285952, 41.81857]]] }
   - id: nir
     op: sentinel2/l2a@1
     inputs: [plot]
-    params: { start: "2026-09-01", end: "2026-09-30", cloud_max: 20, product: nir }
+    params: { start: "2026-07-10", end: "2026-07-31", cloud_max: 20, product: nir }
   - id: red
     op: sentinel2/l2a@1
     inputs: [plot]
-    params: { start: "2026-09-01", end: "2026-09-30", cloud_max: 20, product: red }
+    params: { start: "2026-07-10", end: "2026-07-31", cloud_max: 20, product: red }
   - id: rededge
     op: sentinel2/l2a@1
     inputs: [plot]
-    params: { start: "2026-09-01", end: "2026-09-30", cloud_max: 20, product: rededge1 }
-  # MTCI-like chlorophyll index, smoothed, minus the pixel itself: positive where a pixel lags.
+    params: { start: "2026-07-10", end: "2026-07-31", cloud_max: 20, product: rededge1 }
+  # MTCI-like chlorophyll index, the mean of its neighbours minus the pixel itself: positive where
+  # a pixel lags.
   - id: vigor_gap
     op: code/python@1
     inputs: [nir, red, rededge]
@@ -30,5 +32,10 @@ nodes:
       code: |
         index = (nir - rededge) / (rededge - red + 1e-6)
         index = np.clip(index, 0, 10)
-        around = ndimage.uniform_filter(np.nan_to_num(index), 5)
-        return np.where(np.isnan(index), np.nan, around - index)
+        inside = ~np.isnan(index)
+        # The mean of the neighbours that are in the field (5 x 5 pixels, 50 m), not of the zeros
+        # around it, so the edge does not look weak.
+        total = ndimage.uniform_filter(np.where(inside, index, 0.0), 5)
+        share = ndimage.uniform_filter(inside.astype(float), 5)
+        around = total / np.maximum(share, 1e-6)
+        return np.where(inside, around - index, np.nan)

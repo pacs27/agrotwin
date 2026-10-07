@@ -1,20 +1,22 @@
 # Where may the wheat lodge? A rank, lush crop has long weak stems that a storm of wind and rain
-# lays flat before harvest. The greenest clear NDVI of April says where the canopy is rank (above
-# `rank`, 0.85); NASA POWER's daily weather counts the storm days of May and June (mean wind of at
-# least 6 m/s and 15 mm of rain or more). `rank_share` is the share of the field that is rank,
-# where a growth regulator or less nitrogen would have helped, and `storm_days` per month says
-# how hard the season tested it. Made-up wheat field on the plain of Caen (Normandy).
+# lays flat before harvest. The greenest clear NDVI of late April and early May says where the
+# canopy is rank (above `rank`, 0.85); NASA POWER's daily weather counts the storm days of May and
+# June (a mean wind of at least 3 m/s at 2 m, its gusts far stronger, and 10 mm of rain or more).
+# `rank_share` is the share of the field that is rank, where a growth regulator or less nitrogen
+# would have helped, and `storm_days` per month says how hard the season tested it. A field of
+# winter wheat of 11 ha on the plain of Caen (Normandy), in the French crop register of 2024
+# (RPG), that wet year.
 ir: agrotwin/1
 
 nodes:
   - id: field
     op: core/shape@1
     params:
-      geometry: { type: Polygon, coordinates: [[[-0.310, 49.100], [-0.300, 49.100], [-0.300, 49.106], [-0.310, 49.106], [-0.310, 49.100]]] }
+      geometry: { type: Polygon, coordinates: [[[-0.319903, 49.11396], [-0.319415, 49.113853], [-0.317059, 49.113124], [-0.314854, 49.112611], [-0.313795, 49.110208], [-0.318816, 49.110959], [-0.320308, 49.113529], [-0.320601, 49.114082], [-0.320184, 49.114011], [-0.320182, 49.11398], [-0.320103, 49.11393], [-0.319933, 49.113934], [-0.319903, 49.11396]]] }
   - id: ndvi
     op: sentinel2/ndvi@1
     inputs: [field]
-    params: { start: "2026-04-01T00:00:00Z", end: "2026-04-30T00:00:00Z", cloud_max: 40 }
+    params: { start: "2024-04-25T00:00:00Z", end: "2024-05-16T00:00:00Z", cloud_max: 60 }
   - id: april
     op: core/composite@1
     inputs: [ndvi]
@@ -31,13 +33,13 @@ nodes:
   - id: wind
     op: nasapower/daily@1
     inputs: [field]
-    params: { product: wind_speed, start: "2026-05-01T00:00:00Z", end: "2026-06-30T00:00:00Z" }
+    params: { product: wind_speed, start: "2024-05-01T00:00:00Z", end: "2024-06-30T00:00:00Z" }
   - id: rain
     op: nasapower/daily@1
     inputs: [field]
-    params: { product: rain, start: "2026-05-01T00:00:00Z", end: "2026-06-30T00:00:00Z" }
-  - { id: windy, op: core/const@1, params: { value: 6, units: m/s } }
-  - { id: heavy_rain, op: core/const@1, params: { value: 15, units: mm } }
+    params: { product: rain, start: "2024-05-01T00:00:00Z", end: "2024-06-30T00:00:00Z" }
+  - { id: windy, op: core/const@1, params: { value: 3, units: m/s } }
+  - { id: heavy_rain, op: core/const@1, params: { value: 10, units: mm } }
   - id: storm_day
     op: core/expr@1
     inputs: [wind, rain, windy, heavy_rain]

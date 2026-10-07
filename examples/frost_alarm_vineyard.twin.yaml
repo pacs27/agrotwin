@@ -6,14 +6,15 @@
 #   uv run --project bindings/python agrotwin run examples/frost_alarm_vineyard.twin.yaml
 #
 # Email goes through the SMTP server in AGROTWIN_SMTP_HOST (and _PORT, _USERNAME, _PASSWORD,
-# _FROM); change the address to yours. A made-up vineyard near Laguardia (Rioja Alavesa).
+# _FROM); change the address to yours. A 3 ha vineyard just west of Laguardia (Rioja Alavesa), as
+# declared for the CAP (SIGPAC).
 ir: agrotwin/1
 
 nodes:
   - id: vineyard
     op: core/shape@1
     params:
-      geometry: { type: Polygon, coordinates: [[[-2.592, 42.548], [-2.586, 42.548], [-2.586, 42.552], [-2.592, 42.552], [-2.592, 42.548]]] }
+      geometry: { type: Polygon, coordinates: [[[-2.590569, 42.555232], [-2.590468, 42.554418], [-2.590257, 42.554079], [-2.590218, 42.553911], [-2.590064, 42.553684], [-2.590012, 42.553524], [-2.590006, 42.553341], [-2.59011, 42.553262], [-2.59035, 42.553251], [-2.590784, 42.553169], [-2.591461, 42.553099], [-2.592331, 42.555016], [-2.59206, 42.554962], [-2.59186, 42.554977], [-2.591797, 42.554996], [-2.591596, 42.555141], [-2.591443, 42.555187], [-2.590569, 42.555232]]] }
   # The lowest temperature of each day, over the last three weeks.
   - id: tmin
     op: openmeteo/tmin@1

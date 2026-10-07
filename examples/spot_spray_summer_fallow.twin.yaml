@@ -1,11 +1,13 @@
-# Spot spraying summer weeds in a fallow paddock, the way the Australian wheatbelt saves
-# herbicide (WeedSeeker and WEEDit came from there): after a summer storm the weeds are the only
-# green in the stubble, so the pixels whose NDVI rose above a threshold are weeds, grown by one
-# pixel all round so the boom opens a little early and closes a little late. The herbicide goes
-# there and nowhere else. Set the threshold and the rate. `weed_rate` is the prescription in
-# L/ha (select it, Shapefile, the boom section width as the working width, Download); `total`
-# the litres to buy, and the scenario `blanket` sprays the whole paddock to compare. Made-up
-# paddock south of Merredin (Western Australia), February.
+# Spot spraying summer weeds in a fallow, the way the dryland wheat of the Great Plains saves
+# herbicide (wheat, then a year of fallow to store the rain): after the June storms kochia and
+# Russian thistle come up in the stubble, thickest along the draws where the water runs, so the
+# pixels whose NDVI rose above a threshold are weeds, grown by one pixel all round so the boom
+# opens a little early and closes a little late. The herbicide goes there and nowhere else. Set
+# the threshold and the rate. `weed_rate` is the prescription in L/ha (the outputs at the end
+# write it for the sprayer and for a drone); `sprayed_share` the share of the field it covers,
+# `total` the litres to buy, and the scenario `blanket` sprays the whole field to compare. A
+# field of 64 ha near Akron (Colorado) that lay fallow in 2022, from the USDA's Crop Sequence
+# Boundaries, in the last days of June.
 ir: agrotwin/1
 scenarios:
   blanket: { weed_rate: { layer: everywhere } }
@@ -13,16 +15,16 @@ nodes:
   - id: paddock
     op: core/shape@1
     params:
-      geometry: { type: Polygon, coordinates: [[[118.2507, -31.6061], [118.2773, -31.6061], [118.2773, -31.5915], [118.2507, -31.5915], [118.2507, -31.6061]]] }
+      geometry: { type: Polygon, coordinates: [[[-103.170163, 40.169336], [-103.171241, 40.169515], [-103.171241, 40.169246], [-103.172319, 40.169246], [-103.172229, 40.168168], [-103.172499, 40.167359], [-103.172229, 40.164934], [-103.172588, 40.164934], [-103.172409, 40.163048], [-103.172678, 40.162509], [-103.172319, 40.162509], [-103.172319, 40.162059], [-103.163066, 40.162059], [-103.163156, 40.163587], [-103.162887, 40.163587], [-103.162887, 40.163856], [-103.163336, 40.168617], [-103.162976, 40.168707], [-103.163066, 40.169156], [-103.16621, 40.169336], [-103.168007, 40.169156], [-103.168097, 40.169426], [-103.170163, 40.169336]]] }
   # What you set.
-  - { id: green_enough, op: core/const@1, params: { value: 0.25, units: "1" } }
+  - { id: green_enough, op: core/const@1, params: { value: 0.5, units: "1" } }
   - { id: rate, op: core/const@1, params: { value: 1.5, units: L/ha } }
   # Each Sentinel-2 pixel is 10 m x 10 m.
   - { id: pixel_area, op: core/const@1, params: { value: 100, units: m2 } }
   - id: ndvi
     op: sentinel2/ndvi@1
     inputs: [paddock]
-    params: { start: "2026-02-01", end: "2026-03-10", cloud_max: 20 }
+    params: { start: "2022-06-20", end: "2022-06-30", cloud_max: 20 }
   # The greenest each pixel was: a weed seen once counts.
   - id: greenest
     op: core/composite@1
@@ -62,3 +64,19 @@ nodes:
     op: core/aggregate@1
     inputs: [per_pixel_l, paddock]
     params: { dim: space, to: zones, stat: sum }
+# Two ways to take `weed_rate` to the field, written into `prescriptions/` next to this file
+# every Monday when the twin runs (`agrotwin run`); in the editor select an output and press
+# Download. For the boom sprayer, a Shapefile of 24 m cells (half of a 48 m boom: a smaller cell
+# makes more polygons than a monitor loads over a field this size) along the driving
+# direction; for a spray drone, the weed patches as KML polygons.
+triggers:
+  - every: monday 07:00
+    layer: weed_rate
+    format: shp
+    uri: prescriptions/
+    options: { cell: 24m, heading: east, units: L/ha, property: RATE }
+  - every: monday 07:00
+    layer: weed_rate
+    format: kml
+    uri: prescriptions/
+    options: { units: L/ha, property: RATE }

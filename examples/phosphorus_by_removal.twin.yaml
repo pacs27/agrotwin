@@ -2,16 +2,17 @@
 # the NDVI of the wheat in June, an expected yield for each, and the P2O5 the grain removes per
 # tonne, turned into kg of fertiliser. Set the three yields (from your yield maps or your own
 # records), the removal per tonne and the share of P2O5 in the fertiliser. `fertiliser` is the
-# prescription in kg/ha (select it, Shapefile, the spreader's working width, Download); `total`
-# the fertiliser to buy, and `zone_ndvi` the NDVI of each zone, to check the split. Made-up
-# field in the Palouse near Colfax (Washington), where the hills make the wheat yield from 2 to
-# 8 t/ha in one field.
+# prescription in kg/ha (the output at the end writes it for the spreader); `total`
+# the fertiliser to buy (about 8 t here), and `zone_ndvi` the NDVI of each zone, to check the
+# split. A field of 80 ha in the Palouse near Colfax (Washington), from the USDA Crop Sequence
+# Boundaries: winter wheat every third year (2019, 2022, 2025) after peas and spring wheat, and
+# hills that make the wheat yield from 2 to 8 t/ha in one field.
 ir: agrotwin/1
 nodes:
   - id: field
     op: core/shape@1
     params:
-      geometry: { type: Polygon, coordinates: [[[-117.2896, 46.8006], [-117.2772, 46.8006], [-117.2772, 46.8084], [-117.2896, 46.8084], [-117.2896, 46.8006]]] }
+      geometry: { type: Polygon, coordinates: [[[-117.294105, 46.825942], [-117.29415, 46.826057], [-117.294345, 46.825733], [-117.29581, 46.824861], [-117.296979, 46.82172], [-117.298509, 46.819673], [-117.299532, 46.819206], [-117.299728, 46.818952], [-117.299731, 46.8182], [-117.299045, 46.817228], [-117.298956, 46.816689], [-117.298776, 46.816689], [-117.298776, 46.816869], [-117.298417, 46.816869], [-117.298417, 46.817049], [-117.296889, 46.817138], [-117.296979, 46.817318], [-117.296081, 46.817228], [-117.296081, 46.817049], [-117.295722, 46.817049], [-117.295722, 46.817228], [-117.294554, 46.817228], [-117.294464, 46.816959], [-117.292488, 46.817228], [-117.292488, 46.816959], [-117.291949, 46.816959], [-117.291769, 46.816779], [-117.29123, 46.816869], [-117.291189, 46.817192], [-117.289636, 46.817447], [-117.289254, 46.817228], [-117.289254, 46.816959], [-117.287188, 46.817228], [-117.287008, 46.817318], [-117.287008, 46.817857], [-117.286649, 46.817857], [-117.286469, 46.818216], [-117.286559, 46.819025], [-117.286738, 46.819025], [-117.286738, 46.819294], [-117.286469, 46.819294], [-117.286469, 46.819743], [-117.286843, 46.820796], [-117.286386, 46.82283], [-117.286559, 46.823337], [-117.286379, 46.824055], [-117.286469, 46.825044], [-117.287547, 46.825313], [-117.287993, 46.824608], [-117.288176, 46.824774], [-117.287906, 46.824954], [-117.287727, 46.825493], [-117.289613, 46.826121], [-117.290781, 46.826121], [-117.29105, 46.825852], [-117.291769, 46.825762], [-117.292062, 46.825978], [-117.293206, 46.825762], [-117.293925, 46.826032], [-117.294105, 46.825942]]] }
   # What you set: t of grain per ha in each zone.
   - { id: low_yield, op: core/const@1, params: { value: 3, units: t/ha } }
   - { id: mid_yield, op: core/const@1, params: { value: 5.5, units: t/ha } }
@@ -68,3 +69,12 @@ nodes:
     op: core/aggregate@1
     inputs: [june, zones]
     params: { dim: space, to: zones, stat: mean }
+# The prescription for the spreader: a Shapefile of 24 m cells (the working width) laid along
+# the driving direction, written into `prescriptions/` next to this file every Monday when the
+# twin runs (`agrotwin run`). In the editor select the output and press Download.
+triggers:
+  - every: monday 07:00
+    layer: fertiliser
+    format: shp
+    uri: prescriptions/
+    options: { cell: 24m, heading: north, units: kg/ha, property: RATE }

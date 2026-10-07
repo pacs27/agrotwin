@@ -1,8 +1,11 @@
 # Field segmentation without a model: a cloud-free NDVI composite of spring 2026 over an area of
-# cereal fields west of Écija (Sevilla), the green pixels (NDVI above 0.5) and each patch of them
-# as a numbered field of at least half a hectare. Save `fields` as GeoJSON to get one polygon per
-# field with its area. (The model-based `agrotwin/field_boundaries@1` flow separates touching
-# fields better; it runs once its model is published.)
+# cereal, sunflower and olive land west of Écija (Sevilla), the edges between fields (where the
+# NDVI changes within a pixel or two: its standard deviation over 3 x 3 pixels), the green pixels
+# (NDVI above 0.5) away from those edges, and each patch of them as a numbered field of at least
+# half a hectare: 16 fields of winter crops here, to set against the parcels declared in SIGPAC.
+# Save `fields` as GeoJSON to get one polygon per field with its area. (The model-based
+# `agrotwin/field_boundaries@1` flow separates touching fields of the same green better; it runs
+# once its model is published.)
 ir: agrotwin/1
 nodes:
   - id: area
@@ -20,10 +23,15 @@ nodes:
     op: core/composite@1
     inputs: [ndvi]
     params: { stat: p50 }
+  # How much the NDVI changes around each pixel: high on the edge between two fields.
+  - id: edges
+    op: core/focal@1
+    inputs: [spring]
+    params: { stat: std, radius: 1 }
   - id: crop
     op: core/expr@1
-    inputs: [spring]
-    params: { expr: "spring > 0.5" }
+    inputs: [spring, edges]
+    params: { expr: "(spring > 0.5) * (edges < 0.04)" }
   - id: fields
     op: core/regions@1
     inputs: [crop]

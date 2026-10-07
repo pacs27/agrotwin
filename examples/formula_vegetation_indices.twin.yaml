@@ -1,15 +1,15 @@
 # Vegetation indices written as formulas from the Sentinel-2 bands: EVI (greenness in dense
 # canopies), NDRE (chlorophyll and nitrogen where NDVI saturates) and NDMI (water in the leaves),
 # over September 2026. Each Formula names its inputs by node id; change one and the map follows.
-# A made-up olive plot near Baena (Córdoba).
+# An irrigated sugar beet parcel of 8 ha near Toro (Zamora), as declared for the CAP (SIGPAC):
+# the beet under the centre pivot is green, wet and rich in chlorophyll, the corner the pivot
+# does not reach is bare.
 ir: agrotwin/1
 nodes:
   - id: plot
     op: core/shape@1
     params:
-      geometry:
-        type: Polygon
-        coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
+      geometry: { type: Polygon, coordinates: [[[-5.350853, 41.543122], [-5.350543, 41.540799], [-5.35411, 41.540411], [-5.35444, 41.542851], [-5.350853, 41.543122]]] }
   - id: blue
     op: sentinel2/l2a@1
     inputs: [plot]

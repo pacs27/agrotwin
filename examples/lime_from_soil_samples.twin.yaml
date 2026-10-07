@@ -1,17 +1,19 @@
-# How much lime does each part of an acid field need? Twelve soil samples, their pH in water given
+# How much lime does each part of an acid field need? Ten soil samples, their pH in water given
 # when the twin runs ("My data", one value per point, in the order of `points`), spread over the
 # field by inverse distance on the grid of a Sentinel-2 image of it. The lime to raise each spot
 # to `target_ph` is the gap times `lime_per_ph` (the tonnes of ground limestone per hectare that
 # raise this soil's pH by one unit: about 2.5 for a loam, more for a clay or a soil rich in
 # organic matter), in steps of 1 t/ha the spreader can follow, and `lime_total` the tonnes to
-# buy. Made-up maize and grass field on the acid soils near Lugo (Galicia).
+# buy. The samples lie on a grid about 50 m apart over a rainfed maize parcel of 4 ha on the
+# acid soils west of Lugo (Galicia), as declared for the CAP (SIGPAC). The map shows once the pH
+# values come: with `agrotwin run`, each new set of samples writes the prescription.
 ir: agrotwin/1
 
 nodes:
   - id: field
     op: core/shape@1
     params:
-      geometry: { type: Polygon, coordinates: [[[-7.5523, 42.9988], [-7.5474, 42.9988], [-7.5474, 43.0015], [-7.5523, 43.0015], [-7.5523, 42.9988]]] }
+      geometry: { type: Polygon, coordinates: [[[-7.601149, 42.986862], [-7.601041, 42.988524], [-7.600672, 42.988608], [-7.600627, 42.988514], [-7.600512, 42.988541], [-7.600559, 42.988634], [-7.600231, 42.988709], [-7.60022, 42.988682], [-7.600162, 42.988702], [-7.600161, 42.988751], [-7.599213, 42.988988], [-7.598705, 42.98829], [-7.598368, 42.987704], [-7.59851, 42.987072], [-7.601149, 42.986862]]] }
   # Where each sample was taken (longitude, latitude); its pH comes with the data.
   - id: ph
     op: core/input@1
@@ -19,18 +21,16 @@ nodes:
       units: "1"
       crs: "EPSG:4326"
       points:
-        - [-7.5515, 42.9993]
-        - [-7.5500, 42.9993]
-        - [-7.5487, 42.9993]
-        - [-7.5480, 42.9994]
-        - [-7.5515, 43.0002]
-        - [-7.5502, 43.0001]
-        - [-7.5490, 43.0002]
-        - [-7.5479, 43.0003]
-        - [-7.5516, 43.0010]
-        - [-7.5503, 43.0010]
-        - [-7.5491, 43.0011]
-        - [-7.5480, 43.0010]
+        - [-7.60060, 42.98735]
+        - [-7.60004, 42.98734]
+        - [-7.59947, 42.98733]
+        - [-7.59891, 42.98733]
+        - [-7.60059, 42.98792]
+        - [-7.60003, 42.98791]
+        - [-7.59946, 42.98791]
+        - [-7.59890, 42.98790]
+        - [-7.60001, 42.98849]
+        - [-7.59945, 42.98848]
   # Any clear image of the field gives the 10 m grid the samples are spread on.
   - id: ndvi
     op: sentinel2/ndvi@1
@@ -68,3 +68,12 @@ nodes:
     op: core/aggregate@1
     inputs: [lime_per_pixel_t, field]
     params: { dim: space, to: zones, stat: sum }
+# The prescription for the lime spreader: a Shapefile of 12 m cells (its spread width), written
+# into `prescriptions/` next to this file each time new soil samples arrive when the twin runs
+# (`agrotwin run`). In the editor select the output and press Download.
+triggers:
+  - on_new: ph
+    layer: lime_rate
+    format: shp
+    uri: prescriptions/
+    options: { cell: 12m, heading: east, units: t/ha, property: RATE }

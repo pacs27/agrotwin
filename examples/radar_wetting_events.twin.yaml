@@ -1,23 +1,24 @@
 # When did rain really wet the soil of a rain-fed field? Sentinel-1's radar echo (VV) rises when
 # the topsoil gets wet and falls as it dries, through any cloud. The field's mean echo in
-# decibels for each dawn pass of the last three months; each pixel (smoothed over 50 m against
-# the radar's speckle) is 1 at a pass where it moved by at least 3 dB from the last value that
-# counted, and `changed_share` is the share of the field that changed: most of it at once is a
-# wetting (or a drying) of the soil. Set against the week's rain from Open-Meteo, it tells a
-# shower that only wet the stubble from a rain that reached the soil: the time to sow or to
-# spread fertiliser. Made-up cereal field near Albacete.
+# decibels for each dawn pass of the autumn of 2025, when it was sown; each pixel (smoothed over
+# 50 m against the radar's speckle) is 1 at a pass where it moved by at least 3 dB from the last
+# value that counted, and `changed_share` is the share of the field that changed: most of it at
+# once is a wetting (or a drying) of the soil. Set against the week's rain from Open-Meteo, it
+# tells a shower that only wet the stubble from a rain that reached the soil: the time to sow or
+# to spread fertiliser. A rain-fed barley field of 30 ha near Albacete, as declared for the CAP
+# (SIGPAC).
 ir: agrotwin/1
 
 nodes:
   - id: field
     op: core/shape@1
     params:
-      geometry: { type: Polygon, coordinates: [[[-1.905, 39.045], [-1.895, 39.045], [-1.895, 39.052], [-1.905, 39.052], [-1.905, 39.045]]] }
+      geometry: { type: Polygon, coordinates: [[[-1.905482, 39.055705], [-1.906396, 39.056508], [-1.906774, 39.05704], [-1.908839, 39.058706], [-1.910632, 39.060373], [-1.911573, 39.061169], [-1.911977, 39.06195], [-1.913202, 39.062836], [-1.912122, 39.06357], [-1.911335, 39.06405], [-1.910047, 39.065002], [-1.90992, 39.064887], [-1.909127, 39.063906], [-1.903842, 39.057594], [-1.904317, 39.056944], [-1.904881, 39.056411], [-1.905482, 39.055705]]] }
   # Keep one orbit: the two see the field from opposite sides and do not compare.
   - id: vv
     op: sentinel1/rtc@1
     inputs: [field]
-    params: { start: "now-P90D", end: "now", product: vv, orbit: descending }
+    params: { start: "2025-09-01", end: "2025-12-15", product: vv, orbit: descending }
   - id: vv_db
     op: core/expr@1
     inputs: [vv]
@@ -42,7 +43,7 @@ nodes:
   - id: rain
     op: openmeteo/rain@1
     inputs: [field]
-    params: { start: "now-P90D", end: "now" }
+    params: { start: "2025-09-01", end: "2025-12-15" }
   - id: weekly_rain
     op: core/aggregate@1
     inputs: [rain]

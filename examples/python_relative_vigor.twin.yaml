@@ -1,15 +1,14 @@
 # Which trees lag behind the rest of the plot? In Python, each pixel's NDVI as a percentage of
 # the plot's median (100 is a normal tree, 80 one fifth weaker), from a cloud-free composite of
 # September 2026. The plot comes into the code as a shape: `plot.mask` is True inside it, so the
-# median is the plot's own. A made-up olive plot near Baena (Córdoba).
+# median is the plot's own. An irrigated olive grove of 9.9 ha near Baena (Córdoba), as declared
+# for the CAP (SIGPAC): about 15 % of it, a patch in the south-east, lags by more than a fifth.
 ir: agrotwin/1
 nodes:
   - id: plot
     op: core/shape@1
     params:
-      geometry:
-        type: Polygon
-        coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
+      geometry: { type: Polygon, coordinates: [[[-4.333067, 37.655547], [-4.333583, 37.655593], [-4.334636, 37.65632], [-4.334967, 37.656709], [-4.335275, 37.656924], [-4.335437, 37.657628], [-4.335319, 37.658719], [-4.335365, 37.659243], [-4.33511, 37.659145], [-4.33502, 37.659273], [-4.334428, 37.65906], [-4.334718, 37.658704], [-4.334052, 37.6586], [-4.333981, 37.658661], [-4.331979, 37.658322], [-4.330413, 37.658102], [-4.333067, 37.655547]]] }
   - id: ndvi
     op: sentinel2/ndvi@1
     inputs: [plot]

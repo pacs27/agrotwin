@@ -9,8 +9,9 @@
 #   AGROTWIN_MQTT_HOST=broker.local uv run --project bindings/python agrotwin run examples/soil_probe_irrigation_alarm.twin.yaml
 #
 # The broker's user and password come from AGROTWIN_MQTT_USERNAME and AGROTWIN_MQTT_PASSWORD,
-# Telegram's bot from AGROTWIN_TELEGRAM_TOKEN; change the chat id and the address to yours. A
-# made-up olive grove near Baena (Córdoba).
+# Telegram's bot from AGROTWIN_TELEGRAM_TOKEN; change the chat id and the address to yours. The
+# probes sit at the north and south ends of a 16 ha drip-irrigated olive grove near Baena
+# (Córdoba), as declared for the CAP (SIGPAC).
 ir: agrotwin/1
 
 nodes:
@@ -21,7 +22,7 @@ nodes:
       topic: "farm/{sensor}/moisture"
       units: m3/m3
       crs: "EPSG:4326"
-      sensors: { north: [-4.3435, 37.6572], south: [-4.3415, 37.6558] }
+      sensors: { north: [-4.3592, 37.65889], south: [-4.35401, 37.6564] }
       value: /moisture
       freq: PT1H
       stat: mean

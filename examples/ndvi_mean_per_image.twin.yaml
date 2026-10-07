@@ -1,25 +1,25 @@
-# NDVI of an olive plot: how green and dense the canopy is, from Sentinel-2, and its mean over
-# the plot for each image of September 2026. A made-up plot over an olive grove near Baena
-# (Córdoba). Run it, then click a box to see its result on the map.
+# NDVI of a maize field: how green and dense the canopy is, from Sentinel-2, image by image from
+# sowing in May 2026 to the closed canopy of July, and its mean over the field for each image
+# (0.16 on the bare soil of late May, 0.77 by 3 July). An irrigated maize parcel of
+# 17 ha at Lalueza (Monegros, Huesca), as declared for the CAP (SIGPAC). Run it, then click a box
+# to see its result on the map.
 ir: agrotwin/1
 nodes:
   - id: plot
     op: core/shape@1
     params:
-      geometry:
-        type: Polygon
-        coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
+      geometry: { type: Polygon, coordinates: [[[-0.239696, 41.821684], [-0.241021, 41.822661], [-0.243108, 41.824288], [-0.239817, 41.826102], [-0.240418, 41.826711], [-0.240262, 41.826754], [-0.240007, 41.826729], [-0.239631, 41.826743], [-0.239311, 41.826839], [-0.239194, 41.826844], [-0.238493, 41.826789], [-0.237949, 41.826812], [-0.237866, 41.826788], [-0.237746, 41.826675], [-0.237655, 41.826637], [-0.23755, 41.826643], [-0.237503, 41.826669], [-0.237172, 41.826653], [-0.237041, 41.826627], [-0.236916, 41.826543], [-0.236891, 41.826469], [-0.237109, 41.826307], [-0.23744, 41.825953], [-0.237843, 41.825673], [-0.237881, 41.825626], [-0.237653, 41.825478], [-0.236595, 41.824903], [-0.236572, 41.824804], [-0.236598, 41.82473], [-0.236762, 41.824546], [-0.236884, 41.824457], [-0.236896, 41.824419], [-0.23678, 41.824384], [-0.236695, 41.824312], [-0.236525, 41.824333], [-0.239696, 41.821684]]] }
   - id: ndvi
     op: sentinel2/ndvi@1
     inputs: [plot]
-    params: { start: "2026-09-01", end: "2026-09-30", cloud_max: 20 }
+    params: { start: "2026-05-15", end: "2026-07-15", cloud_max: 20 }
   # One number per image: the mean NDVI of the plot.
   - id: mean_ndvi
     op: core/aggregate@1
     inputs: [ndvi, plot]
     params: { dim: space, to: zones, stat: mean }
-  # Where the canopy is dense: 1 where NDVI is above 0.4, 0 elsewhere.
+  # Where the canopy is dense: 1 where NDVI is above 0.6, 0 where the maize is thin or patchy.
   - id: dense
     op: core/expr@1
     inputs: [ndvi]
-    params: { expr: "ndvi > 0.4" }
+    params: { expr: "ndvi > 0.6" }

@@ -1,12 +1,12 @@
 # Spray volume matched to the canopy, a fungicide pass in a vineyard: where the vines are thin a
 # full dose overflows onto the ground, where they are dense it falls short. The NDVI of the vines
-# in January (midsummer) split into three vigour zones, and a volume of spray mix for each: set
-# the three volumes, the dose of product in the tank and the tank size. `spray_mix` is the
-# prescription in L/ha (select it, Shapefile, the sprayer's working width, Download); `product`
-# the fungicide in L/ha; `tanks` how many tank loads the block takes, `product_total` the litres
-# of fungicide to buy. A scenario tries a lighter set of volumes. Made-up block of Sauvignon
-# blanc on the Wairau Plains (Marlborough, New Zealand), where old river channels make the
-# vigour patchy.
+# in July (canopy full, mildew season) split into three vigour zones, and a volume of spray mix
+# for each: set the three volumes, the dose of product in the tank and the tank size.
+# `spray_mix` is the prescription in L/ha (select it, Shapefile, the sprayer's working width,
+# Download); `product` the fungicide in L/ha; `tanks` how many tank loads the block takes,
+# `product_total` the litres of fungicide to buy. A scenario tries a lighter set of volumes. A
+# rainfed vineyard of 12 ha near Cenicero (Rioja Alta), as declared for the CAP (SIGPAC), where
+# the soil changes from the terrace gravels to the clay of the slope.
 ir: agrotwin/1
 scenarios:
   lighter: { thin_canopy: 150, medium_canopy: 225, dense_canopy: 300 }
@@ -14,7 +14,7 @@ nodes:
   - id: block
     op: core/shape@1
     params:
-      geometry: { type: Polygon, coordinates: [[[173.801, -41.496], [173.812, -41.496], [173.812, -41.488], [173.801, -41.488], [173.801, -41.496]]] }
+      geometry: { type: Polygon, coordinates: [[[-2.639146, 42.492352], [-2.639199, 42.492149], [-2.63939, 42.491944], [-2.63935, 42.491931], [-2.639757, 42.491533], [-2.640071, 42.491168], [-2.640389, 42.490857], [-2.641071, 42.490363], [-2.642284, 42.489592], [-2.643003, 42.489002], [-2.644352, 42.488128], [-2.644736, 42.487864], [-2.644711, 42.487863], [-2.644868, 42.487849], [-2.645092, 42.487695], [-2.645458, 42.487768], [-2.645583, 42.487894], [-2.645683, 42.488224], [-2.645682, 42.48853], [-2.645617, 42.489042], [-2.645643, 42.489491], [-2.645761, 42.489785], [-2.64641, 42.490661], [-2.646428, 42.490855], [-2.645212, 42.491043], [-2.644749, 42.49114], [-2.644503, 42.49117], [-2.643188, 42.491224], [-2.640921, 42.491576], [-2.640615, 42.491654], [-2.640254, 42.491794], [-2.639357, 42.492204], [-2.639146, 42.492352]]] }
   # What you set.
   - { id: thin_canopy, op: core/const@1, params: { value: 200, units: L/ha } }
   - { id: medium_canopy, op: core/const@1, params: { value: 300, units: L/ha } }
@@ -27,7 +27,7 @@ nodes:
   - id: ndvi
     op: sentinel2/ndvi@1
     inputs: [block]
-    params: { start: "2026-01-01", end: "2026-01-31", cloud_max: 30 }
+    params: { start: "2026-07-01", end: "2026-07-31", cloud_max: 30 }
   - id: canopy
     op: core/composite@1
     inputs: [ndvi]

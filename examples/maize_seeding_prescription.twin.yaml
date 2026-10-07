@@ -1,20 +1,23 @@
-# Variable-rate maize seeding for the planter monitor, as the agro WhatsApp group does it: the
-# field's productivity from a cloud-free NDVI of the last summer, three zones (low, medium, high)
-# and a seed rate for each. Select `rate` and save it as SHP: for a Precision Planting 20/20 or
-# a TIM monitor give the units it reads ({seed}/m with the row spacing, e.g. 0.52 m) and copy the
-# zip's .shp/.shx/.dbf/.prj to a FAT32 pen drive with a short name. Made-up field near Pergamino
-# (Buenos Aires).
+# Variable-rate maize seeding for the planter monitor: the field's productivity from the NDVI of
+# the end of last summer, three zones (low, medium, high) and a seed rate for each. At the peak
+# of July the canopy is closed and saturates NDVI everywhere; from late August, as the crop
+# dries down, the poorer ground (eroded knolls, wet hollows) goes first and the zones show. The
+# output at the end writes `rate` as a Shapefile for a Precision Planting 20/20 or a TIM
+# monitor, in the units it reads ({seed}/m with the row spacing); copy the zip's
+# .shp/.shx/.dbf/.prj to a FAT32 pen drive with a short name. A field of 41 ha in a corn and
+# soybean rotation near Bloomington (McLean County, Illinois), from the USDA Crop Sequence
+# Boundaries.
 ir: agrotwin/1
 nodes:
   - id: field
     op: core/shape@1
     params:
-      geometry: { type: Polygon, coordinates: [[[-60.625, -33.935], [-60.613, -33.935], [-60.613, -33.926], [-60.625, -33.926], [-60.625, -33.935]]] }
+      geometry: { type: Polygon, coordinates: [[[-88.980465, 40.435057], [-88.983292, 40.435209], [-88.983519, 40.433351], [-88.985315, 40.43344], [-88.984866, 40.429757], [-88.980327, 40.4298], [-88.980178, 40.429967], [-88.976748, 40.429732], [-88.976602, 40.430296], [-88.975883, 40.430296], [-88.976003, 40.43368], [-88.976242, 40.43389], [-88.976242, 40.434608], [-88.980465, 40.434788], [-88.980465, 40.435057]]] }
   - id: ndvi
     op: sentinel2/ndvi@1
     inputs: [field]
-    params: { start: "2025-12-15", end: "2026-02-28", cloud_max: 30 }
-  # The peak of the season as one image: each pixel the median of its clear days.
+    params: { start: "2025-08-25", end: "2025-09-25", cloud_max: 30 }
+  # The drydown as one image: each pixel the median of its clear days.
   - id: summer
     op: core/composite@1
     inputs: [ndvi]
@@ -38,3 +41,13 @@ nodes:
     op: core/expr@1
     inputs: [zones, low, mid, high]
     params: { expr: "(zones == 1) * low + (zones == 2) * mid + (zones == 3) * high" }
+# The prescription for the planter: a Shapefile of cells as wide as a 24-row planter at 0.52 m
+# (12.48 m), the rate in seeds per metre of row as the monitor reads it, written into
+# `prescriptions/` next to this file every Monday when the twin runs (`agrotwin run`). In the
+# editor select the output and press Download.
+triggers:
+  - every: monday 07:00
+    layer: rate
+    format: shp
+    uri: prescriptions/
+    options: { cell: 12.48m, heading: north, units: "{seed}/m", row_spacing: 0.52m, property: RATE }

@@ -1,12 +1,13 @@
 # How many trees are in the plot, counted three ways side by side? The dark crowns on the aerial
 # photograph (the PNOA orthophoto, 25 cm), the peaks of the PNOA-LiDAR vegetation heights (2.5 m)
 # and a few lines of Python that measure each LiDAR crown's area. Each count is one number for
-# the plot: select `by_photo`, `by_lidar` or `by_python` to see the trees it counted on the map
-# (a made-up plot over an olive grove near Baena, Córdoba).
+# the plot: select `by_photo`, `by_lidar` or `by_python` to see the trees it counted on the map.
+# The plot is a rainfed olive parcel of 5.2 ha near Baena (Córdoba), as declared for the CAP
+# (SIGPAC).
 #
 # The photograph separates touching crowns best; the LiDAR peaks lose small trees under 2 m; the
 # Python count splits touching crowns by their area, a guess where the grove is uneven. On this
-# plot they give about 1900, 1450 and 1700 trees; where the three agree, the count is solid.
+# plot they give about 530, 500 and 550 trees; where the three agree, the count is solid.
 #
 #   just editor examples/count_trees_three_ways.twin.yaml
 ir: agrotwin/1
@@ -16,9 +17,7 @@ nodes:
   - id: plot
     op: core/shape@1
     params:
-      geometry:
-        type: Polygon
-        coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
+      geometry: { type: Polygon, coordinates: [[[-4.347063, 37.656114], [-4.346848, 37.656245], [-4.345647, 37.656812], [-4.345059, 37.657027], [-4.344957, 37.657099], [-4.344069, 37.656833], [-4.343691, 37.65715], [-4.343497, 37.656908], [-4.342751, 37.656204], [-4.343778, 37.654935], [-4.344667, 37.655397], [-4.344932, 37.655474], [-4.345189, 37.655655], [-4.345802, 37.655881], [-4.346254, 37.65523], [-4.346547, 37.655405], [-4.346983, 37.655915], [-4.347063, 37.656114]]] }
 
   # 1. The aerial photograph: dark green crowns on paler soil, one hill each, its top a tree.
   # The PNOA orthophoto, Spain's latest aerial photograph (25 cm), its three colour bands.

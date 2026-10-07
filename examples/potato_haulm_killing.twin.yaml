@@ -4,8 +4,8 @@
 # the most where they are still green, kept between the two. Set the two doses and the NDVI of
 # dead and of green vines. `desiccant` is the prescription in L/ha (select it, Shapefile, the
 # sprayer's boom width, Download), `total` the litres to buy; the scenario `full_dose` sprays
-# the most everywhere, to see what the map saves. Made-up field in the Red River Valley near
-# Hoople (North Dakota), where potatoes are desiccated in late August.
+# the most everywhere, to see what the map saves. A field of ware potatoes in the 2025 Dutch
+# crop register (BRP) near Lelystad (Flevoland), where the haulm is killed from late August.
 ir: agrotwin/1
 scenarios:
   full_dose: { least: 2.0 }
@@ -13,7 +13,7 @@ nodes:
   - id: field
     op: core/shape@1
     params:
-      geometry: { type: Polygon, coordinates: [[[-97.6867, 48.5373], [-97.6776, 48.5373], [-97.6776, 48.5389], [-97.6867, 48.5389], [-97.6867, 48.5373]]] }
+      geometry: { type: Polygon, coordinates: [[[5.620124, 52.521495], [5.625566, 52.521715], [5.625285, 52.524227], [5.619816, 52.524], [5.620082, 52.52152], [5.620124, 52.521495]]] }
   # What you set.
   - { id: least, op: core/const@1, params: { value: 1.0, units: L/ha } }
   - { id: most, op: core/const@1, params: { value: 2.0, units: L/ha } }
@@ -24,8 +24,8 @@ nodes:
   - id: ndvi
     op: sentinel2/ndvi@1
     inputs: [field]
-    params: { start: "2025-08-20", end: "2025-09-05", cloud_max: 30 }
-  # The vines in the last days of August: the median of the clear days.
+    params: { start: "2025-08-20", end: "2025-08-27", cloud_max: 50 }
+  # The vines in the days before the pass: the median of the clear images (here the 24th).
   - id: vines
     op: core/composite@1
     inputs: [ndvi]

@@ -1,26 +1,25 @@
-# Does the sown field match the declared parcel? The parcel as declared for the CAP (with a pond
-# left out as a hole) against the area the drill covered (as its monitor drew it). Shape steps
-# do the comparing: the parcel with its hole filled, the part sown inside the parcel, the parcel
-# left unsown, the ground where only one of the two lies (sown outside the parcel or unsown
-# inside it), the outline of the sown area simplified to 2 m, its convex hull (a rubber band
-# around it) and the parcel's bounding box. The mean NDVI of this spring's Sentinel-2 images over
-# the sown part and over the unsown part says whether the unsown ground is really bare, and
-# the area of each part in hectares. Made-up parcel near Valladolid.
+# Does the sown field match the declared parcel? The parcel as declared for the CAP (with an enclave
+# of 0.4 ha left out as a hole) against the area the drill covered (as its monitor drew it). Shape
+# steps do the comparing: the parcel with its hole filled, the part sown inside the parcel, the
+# parcel left unsown, the ground where only one of the two lies (sown outside the parcel or unsown
+# inside it), the outline of the sown area simplified to 2 m, its convex hull (a rubber band around
+# it) and the parcel's bounding box. The mean NDVI of this spring's Sentinel-2 images over the sown
+# part and over the unsown part says whether the unsown ground is really bare, and the area of each
+# part in hectares. A rainfed wheat parcel of 23 ha at Simancas (Valladolid), as declared in SIGPAC;
+# the drill's outline is made up, shifted 15 m east and stopping 60 m short of the north end. The
+# NDVI gives it away: the "unsown" 0.97 ha is as green as the rest (0.44 against 0.45), so the whole
+# parcel was sown and the monitor's outline is off.
 ir: agrotwin/1
 
 nodes:
   - id: parcel
     op: core/shape@1
     params:
-      geometry:
-        type: Polygon
-        coordinates:
-          - [[-4.850, 41.650], [-4.842, 41.650], [-4.842, 41.656], [-4.850, 41.656], [-4.850, 41.650]]
-          - [[-4.847, 41.652], [-4.846, 41.652], [-4.846, 41.653], [-4.847, 41.653], [-4.847, 41.652]]
+      geometry: { type: Polygon, coordinates: [[[-4.835192, 41.613884], [-4.835947, 41.614057], [-4.840939, 41.615361], [-4.841762, 41.615626], [-4.842201, 41.615705], [-4.843016, 41.615806], [-4.843558, 41.615838], [-4.844071, 41.615834], [-4.844111, 41.615852], [-4.844112, 41.615888], [-4.844072, 41.616097], [-4.84428, 41.616318], [-4.844804, 41.616568], [-4.846265, 41.61901], [-4.844499, 41.617926], [-4.844172, 41.617786], [-4.843808, 41.617664], [-4.843191, 41.617565], [-4.842558, 41.61753], [-4.842018, 41.617536], [-4.840277, 41.617655], [-4.838371, 41.617714], [-4.838118, 41.617691], [-4.836545, 41.617347], [-4.835701, 41.617117], [-4.835034, 41.616967], [-4.834876, 41.616911], [-4.835131, 41.613929], [-4.835152, 41.613893], [-4.835192, 41.613884]], [[-4.842656, 41.616746], [-4.842454, 41.616747], [-4.841814, 41.616869], [-4.841678, 41.616879], [-4.841517, 41.616836], [-4.841501, 41.616854], [-4.8416, 41.616949], [-4.842218, 41.616855], [-4.842384, 41.616857], [-4.842503, 41.616805], [-4.84265, 41.616792], [-4.842771, 41.616826], [-4.843028, 41.617125], [-4.843257, 41.617149], [-4.843643, 41.617148], [-4.843751, 41.617171], [-4.843927, 41.617085], [-4.844222, 41.617047], [-4.844208, 41.616992], [-4.844003, 41.616982], [-4.843944, 41.616935], [-4.843904, 41.616785], [-4.843845, 41.616751], [-4.843561, 41.616827], [-4.84327, 41.616854], [-4.842656, 41.616746]]] }
   - id: sown
     op: core/shape@1
     params:
-      geometry: { type: Polygon, coordinates: [[[-4.8502, 41.6501], [-4.8425, 41.6500], [-4.8423, 41.6545], [-4.8445, 41.6555], [-4.8501, 41.6557], [-4.8502, 41.6501]]] }
+      geometry: { type: Polygon, coordinates: [[[-4.835767, 41.61406], [-4.840759, 41.615364], [-4.841582, 41.615629], [-4.842021, 41.615708], [-4.842836, 41.615809], [-4.843378, 41.615841], [-4.843892, 41.615836], [-4.843931, 41.615855], [-4.843932, 41.615891], [-4.843892, 41.6161], [-4.8441, 41.616321], [-4.844624, 41.616571], [-4.845765, 41.618478], [-4.845228, 41.618487], [-4.844319, 41.617929], [-4.843992, 41.617789], [-4.843628, 41.617667], [-4.843011, 41.617568], [-4.842378, 41.617533], [-4.841838, 41.617539], [-4.840097, 41.617658], [-4.838191, 41.617717], [-4.837939, 41.617694], [-4.836365, 41.61735], [-4.835521, 41.617119], [-4.834854, 41.61697], [-4.834696, 41.616914], [-4.834951, 41.613932], [-4.834972, 41.613896], [-4.835012, 41.613886], [-4.835767, 41.61406]]] }
   - { id: parcel_whole, op: core/fill_holes@1, inputs: [parcel] }
   - { id: sown_in_parcel, op: core/intersection@1, inputs: [parcel, sown] }
   - { id: unsown, op: core/difference@1, inputs: [parcel, sown] }

@@ -2,15 +2,14 @@
 # finds the open ground (under 1 m) that stays open after scipy's `binary_opening` with a disc
 # the size of one tree: the narrow ground between crowns closes, a missing tree's gap stays.
 # Each gap of at least 40 m2 becomes a numbered polygon: save `gaps` as GeoJSON or SHP to
-# replant. A made-up plot over an olive grove near Baena (Córdoba).
+# replant. A rainfed olive grove of 5.2 ha near Baena (Córdoba), as declared for the CAP (SIGPAC):
+# 29 gaps, most of them one or two missing trees.
 ir: agrotwin/1
 nodes:
   - id: plot
     op: core/shape@1
     params:
-      geometry:
-        type: Polygon
-        coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
+      geometry: { type: Polygon, coordinates: [[[-4.347063, 37.656114], [-4.346848, 37.656245], [-4.345647, 37.656812], [-4.345059, 37.657027], [-4.344957, 37.657099], [-4.344069, 37.656833], [-4.343691, 37.65715], [-4.343497, 37.656908], [-4.342751, 37.656204], [-4.343778, 37.654935], [-4.344667, 37.655397], [-4.344932, 37.655474], [-4.345189, 37.655655], [-4.345802, 37.655881], [-4.346254, 37.65523], [-4.346547, 37.655405], [-4.346983, 37.655915], [-4.347063, 37.656114]]] }
   - id: height
     op: pnoa/lidar@1
     inputs: [plot]

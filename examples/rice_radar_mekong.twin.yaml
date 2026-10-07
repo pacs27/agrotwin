@@ -1,8 +1,11 @@
 # How is the rice growing under the monsoon clouds? Optical satellites see little in the rainy
 # season, but Sentinel-1 radar sees through the clouds: the VH echo of a paddy is very low while
 # it is flooded at sowing and climbs as the rice grows, then drops at harvest. The mean VH of the
-# area in decibels, pass by pass, follows the season; the VH/VV ratio rises with the biomass.
-# Paddies near Long Xuyên (An Giang), in the Mekong Delta.
+# area in decibels, pass by pass, follows the season; the VH/VV ratio rises with the biomass. In
+# 2026 it shows two crops: VH down to about -20 dB at the flooding of May and of late August, and
+# up to -14 dB with the ripe rice of July between them. Each pass is also a map, field by field.
+# A 6 x 5 km area of paddies near Long Xuyên (An Giang), in the Mekong Delta (no public field
+# boundaries there).
 ir: agrotwin/1
 nodes:
   - id: area

@@ -1,10 +1,11 @@
 # Variable-rate growth regulator in cotton: mepiquat chloride holds back the plants that grow
 # too tall and leafy, so it goes where the crop is most vigorous and is left out where it is
 # weak. Two NDVI cuts split the field into weak, normal and rank growth, and each gets its own
-# rate: set the cuts and the three rates. `regulator` is the prescription in L/ha (select it,
-# Shapefile, the sprayer's working width, Download); `total` the litres to buy, and the scenario
-# `flat` sprays the normal rate everywhere to compare. Made-up field in the marshes of Lebrija
-# (Seville), the heart of Spain's cotton, in July.
+# rate: set the cuts and the three rates. `regulator` is the prescription in L/ha (the output
+# at the end writes it for the sprayer); `total` the litres to buy, and the scenario
+# `flat` sprays the normal rate everywhere to compare. An irrigated cotton field of 11 ha in
+# the marshes of Lebrija (Seville), the heart of Spain's cotton, as declared for the CAP
+# (SIGPAC), in July.
 ir: agrotwin/1
 scenarios:
   flat: { none: 0.5, full: 0.5 }
@@ -12,10 +13,10 @@ nodes:
   - id: field
     op: core/shape@1
     params:
-      geometry: { type: Polygon, coordinates: [[[-6.1889, 36.8965], [-6.1853, 36.8965], [-6.1853, 36.9020], [-6.1889, 36.9020], [-6.1889, 36.8965]]] }
+      geometry: { type: Polygon, coordinates: [[[-6.190584, 36.903593], [-6.190642, 36.902307], [-6.193314, 36.902402], [-6.193166, 36.906394], [-6.190415, 36.906277], [-6.190476, 36.90503], [-6.190584, 36.903593]]] }
   # What you set.
-  - { id: weak_below, op: core/const@1, params: { value: 0.45, units: "1" } }
-  - { id: rank_above, op: core/const@1, params: { value: 0.65, units: "1" } }
+  - { id: weak_below, op: core/const@1, params: { value: 0.5, units: "1" } }
+  - { id: rank_above, op: core/const@1, params: { value: 0.72, units: "1" } }
   - { id: none, op: core/const@1, params: { value: 0, units: L/ha } }
   - { id: some, op: core/const@1, params: { value: 0.5, units: L/ha } }
   - { id: full, op: core/const@1, params: { value: 1.0, units: L/ha } }
@@ -24,7 +25,7 @@ nodes:
   - id: ndvi
     op: sentinel2/ndvi@1
     inputs: [field]
-    params: { start: "2025-07-05", end: "2025-07-25", cloud_max: 20 }
+    params: { start: "2026-07-05", end: "2026-07-25", cloud_max: 20 }
   - id: crop
     op: core/composite@1
     inputs: [ndvi]
@@ -45,3 +46,12 @@ nodes:
     op: core/aggregate@1
     inputs: [per_pixel_l, field]
     params: { dim: space, to: zones, stat: sum }
+# The prescription for the sprayer: a Shapefile of 27 m cells (the boom width) laid along the
+# rows, written into `prescriptions/` next to this file every Monday when the twin runs
+# (`agrotwin run`). In the editor select the output and press Download.
+triggers:
+  - every: monday 07:00
+    layer: regulator
+    format: shp
+    uri: prescriptions/
+    options: { cell: 27m, heading: north, units: L/ha, property: RATE }

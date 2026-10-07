@@ -2,9 +2,11 @@
 # from the most fertiliser where the crop is weakest to the least where it is strongest, read
 # from the NDVI of March. Set the five numbers at the top (rates, the NDVI of a weak and of a
 # strong crop, the N in the fertiliser) and the rest follows: `product` is the prescription in
-# kg of fertiliser per hectare (select it, choose Shapefile and the spreader's working width,
-# and Download), `total` the fertiliser to buy. The scenarios try other rates: pick one at the
-# top of the editor. Made-up wheat plot in Tierra de Campos (Valladolid).
+# kg of fertiliser per hectare (the output at the end writes it as a Shapefile at the
+# spreader's working width), `total` the fertiliser to buy (about 3.4 t of urea here, 70 kg N/ha
+# on average). The scenarios try other rates: pick one at the top of the editor. A rainfed wheat
+# parcel of 22 ha in Tierra de Campos near Medina de Rioseco (Valladolid), as declared for the
+# CAP (SIGPAC).
 ir: agrotwin/1
 scenarios:
   more_nitrogen: { min_rate: 60, max_rate: 120 }
@@ -14,7 +16,7 @@ nodes:
   - id: plot
     op: core/shape@1
     params:
-      geometry: { type: Polygon, coordinates: [[[-5.0930, 41.8756], [-5.0897, 41.8756], [-5.0878, 41.8730], [-5.0882, 41.8726], [-5.0930, 41.8734], [-5.0930, 41.8756]]] }
+      geometry: { type: Polygon, coordinates: [[[-5.098794, 41.908234], [-5.10574, 41.909014], [-5.105793, 41.909349], [-5.105786, 41.909771], [-5.105842, 41.910073], [-5.105916, 41.910282], [-5.106128, 41.910553], [-5.106131, 41.910607], [-5.105601, 41.912648], [-5.102816, 41.912305], [-5.102129, 41.912141], [-5.101822, 41.912038], [-5.10147, 41.911879], [-5.10062, 41.911415], [-5.100507, 41.91132], [-5.1003, 41.911205], [-5.099737, 41.910936], [-5.099079, 41.91072], [-5.098819, 41.910661], [-5.098318, 41.9106], [-5.098794, 41.908234]]] }
   # What you set.
   - { id: min_rate, op: core/const@1, params: { value: 40, units: kg/ha } }
   - { id: max_rate, op: core/const@1, params: { value: 100, units: kg/ha } }
@@ -67,3 +69,12 @@ nodes:
     op: core/aggregate@1
     inputs: [n_rate, plot]
     params: { dim: space, to: zones, stat: mean }
+# The prescription for the spreader: a Shapefile of 24 m cells (the working width) laid along
+# the driving direction, written into `prescriptions/` next to this file every Monday when the
+# twin runs (`agrotwin run`). In the editor select the output and press Download.
+triggers:
+  - every: monday 07:00
+    layer: product
+    format: shp
+    uri: prescriptions/
+    options: { cell: 24m, heading: east, units: kg/ha, property: RATE }

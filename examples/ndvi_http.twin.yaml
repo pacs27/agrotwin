@@ -1,6 +1,7 @@
 # The NDVI of any plot, asked from a browser: a request brings the plot and the answer is the
-# map. The drawn plot (a made-up one over an olive grove near Baena, Córdoba) is the example the
-# editor checks and shows, and the answer when a request brings none.
+# map. The drawn plot (an irrigated orange grove of 5.4 ha near Palma del Río, Córdoba, as declared
+# for the CAP in SIGPAC) is the example the editor checks and shows, and the answer when a
+# request brings none.
 #
 #   uv run --project bindings/python agrotwin run examples/ndvi_http.twin.yaml
 #
@@ -10,9 +11,9 @@
 #
 # or ask for the data itself (west,south,east,north in degrees):
 #
-#   http://127.0.0.1:8766/ndvi?bbox=-4.345,37.655,-4.34,37.658        the image
-#   http://127.0.0.1:8766/ndvi/stats?bbox=-4.345,37.655,-4.34,37.658  min, max and mean
-#   http://127.0.0.1:8766/ndvi.tif?bbox=-4.345,37.655,-4.34,37.658    a GeoTIFF for QGIS
+#   http://127.0.0.1:8766/ndvi?bbox=-5.2888,37.7037,-5.2860,37.7070        the image
+#   http://127.0.0.1:8766/ndvi/stats?bbox=-5.2888,37.7037,-5.2860,37.7070  min, max and mean
+#   http://127.0.0.1:8766/ndvi.tif?bbox=-5.2888,37.7037,-5.2860,37.7070    a GeoTIFF for QGIS
 #
 # or post any polygon (a GeoJSON geometry, Feature or FeatureCollection):
 #
@@ -26,9 +27,7 @@ nodes:
   - id: plot
     op: core/shape@1
     params:
-      geometry:
-        type: Polygon
-        coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]
+      geometry: { type: Polygon, coordinates: [[[-5.287404, 37.703709], [-5.287862, 37.703885], [-5.288462, 37.704047], [-5.288754, 37.704094], [-5.288409, 37.705256], [-5.287958, 37.706956], [-5.286924, 37.706697], [-5.286548, 37.706555], [-5.28616, 37.706375], [-5.286073, 37.70633], [-5.285978, 37.706231], [-5.286068, 37.705877], [-5.28629, 37.705279], [-5.286335, 37.704728], [-5.28694, 37.704718], [-5.286936, 37.70459], [-5.287296, 37.703916], [-5.287278, 37.703901], [-5.287404, 37.703709]]] }
   # The last month of Sentinel-2 over it; an answer is its latest clear image.
   - id: ndvi
     op: sentinel2/ndvi@1

@@ -1,22 +1,24 @@
-# Is the soil wetter than a month ago? Sentinel-1 radar sees through cloud: its VV echo grows
-# with soil moisture. A Formula turns it into decibels (`4.3429 * ln(vv)`), and the change from
-# the median of the first two weeks to the median of the last two, in dB, shows where the soil
-# got wetter (above 0) or drier. Descending passes only, so every image sees the field from the
-# same side. A made-up field near Pergamino (Buenos Aires).
+# Did the autumn rain wet the soil? Sentinel-1 radar sees through cloud: its VV echo grows with
+# soil moisture. A Formula turns it into decibels (`4.3429 * ln(vv)`), and the change from the
+# median of the dry first half of October 2025 to that of early November, after the 17 mm of
+# 1 November and the rain that followed, in dB, shows where the soil got wetter (above 0) or
+# drier: about 3.4 dB wetter over the field. Descending passes only, so every image sees the
+# field from the same side. A rainfed wheat parcel of 20 ha at Castromocho (Tierra de Campos,
+# Palencia), as declared for the CAP (SIGPAC), bare between harvest and sowing.
 ir: agrotwin/1
 nodes:
   - id: field
     op: core/shape@1
     params:
-      geometry: { type: Polygon, coordinates: [[[-60.625, -33.935], [-60.613, -33.935], [-60.613, -33.926], [-60.625, -33.926], [-60.625, -33.935]]] }
+      geometry: { type: Polygon, coordinates: [[[-4.810417, 42.037322], [-4.811808, 42.037933], [-4.812224, 42.037886], [-4.812546, 42.037725], [-4.812698, 42.037543], [-4.812871, 42.037409], [-4.815725, 42.039689], [-4.814314, 42.040322], [-4.814004, 42.040523], [-4.813493, 42.040942], [-4.81298, 42.041481], [-4.812578, 42.041951], [-4.812443, 42.042027], [-4.81227, 42.04221], [-4.811861, 42.0428], [-4.811028, 42.043335], [-4.808263, 42.041531], [-4.809278, 42.040594], [-4.80995, 42.03965], [-4.810218, 42.039196], [-4.810382, 42.038974], [-4.810424, 42.038864], [-4.810451, 42.038596], [-4.81043, 42.038456], [-4.810239, 42.037996], [-4.810221, 42.037811], [-4.810288, 42.037538], [-4.810417, 42.037322]]] }
   - id: vv_before
     op: sentinel1/rtc@1
     inputs: [field]
-    params: { product: vv, orbit: descending, start: "now-P30D", end: "now-P16D" }
+    params: { product: vv, orbit: descending, start: "2025-10-01", end: "2025-10-16" }
   - id: vv_now
     op: sentinel1/rtc@1
     inputs: [field]
-    params: { product: vv, orbit: descending, start: "now-P15D", end: "now" }
+    params: { product: vv, orbit: descending, start: "2025-11-01", end: "2025-11-16" }
   - id: before
     op: core/composite@1
     inputs: [vv_before]
