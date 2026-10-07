@@ -23,24 +23,96 @@ import sys
 
 MODULES = {"numpy", "math", "scipy", "scipy.ndimage"}
 NAMES = {
-    "__import__", "eval", "exec", "compile", "open", "globals", "locals", "vars", "getattr",
-    "setattr", "delattr", "input", "breakpoint", "help", "exit", "quit", "memoryview", "type",
-    "object", "super", "classmethod", "staticmethod", "property",
+    "__import__",
+    "eval",
+    "exec",
+    "compile",
+    "open",
+    "globals",
+    "locals",
+    "vars",
+    "getattr",
+    "setattr",
+    "delattr",
+    "input",
+    "breakpoint",
+    "help",
+    "exit",
+    "quit",
+    "memoryview",
+    "type",
+    "object",
+    "super",
+    "classmethod",
+    "staticmethod",
+    "property",
 }
 # What numpy and scipy offer that reads or writes files, loads native code or builds code.
 ATTRIBUTES = {
-    "load", "save", "savez", "savez_compressed", "savetxt", "loadtxt", "genfromtxt", "fromfile",
-    "tofile", "memmap", "ctypeslib", "ctypes", "DataSource", "lib", "f2py", "distutils",
-    "testing", "fromregex", "dump", "dumps", "frame", "f_globals", "gi_frame", "cr_frame",
+    "load",
+    "save",
+    "savez",
+    "savez_compressed",
+    "savetxt",
+    "loadtxt",
+    "genfromtxt",
+    "fromfile",
+    "tofile",
+    "memmap",
+    "ctypeslib",
+    "ctypes",
+    "DataSource",
+    "lib",
+    "f2py",
+    "distutils",
+    "testing",
+    "fromregex",
+    "dump",
+    "dumps",
+    "frame",
+    "f_globals",
+    "gi_frame",
+    "cr_frame",
 }
 BUILTINS = {
-    name: getattr(__builtins__, name, None) if not isinstance(__builtins__, dict)
+    name: getattr(__builtins__, name, None)
+    if not isinstance(__builtins__, dict)
     else __builtins__.get(name)
     for name in (
-        "abs", "all", "any", "bool", "dict", "divmod", "enumerate", "filter", "float", "int",
-        "isinstance", "len", "list", "map", "max", "min", "pow", "range", "reversed", "round",
-        "set", "slice", "sorted", "str", "sum", "tuple", "zip", "ValueError", "ZeroDivisionError",
-        "ArithmeticError", "Exception", "True", "False", "None",
+        "abs",
+        "all",
+        "any",
+        "bool",
+        "dict",
+        "divmod",
+        "enumerate",
+        "filter",
+        "float",
+        "int",
+        "isinstance",
+        "len",
+        "list",
+        "map",
+        "max",
+        "min",
+        "pow",
+        "range",
+        "reversed",
+        "round",
+        "set",
+        "slice",
+        "sorted",
+        "str",
+        "sum",
+        "tuple",
+        "zip",
+        "ValueError",
+        "ZeroDivisionError",
+        "ArithmeticError",
+        "Exception",
+        "True",
+        "False",
+        "None",
     )
 }
 RESERVED = {"grid", "np", "math", "ndimage", "print"}
@@ -137,15 +209,30 @@ def _import(name, globals=None, locals=None, fromlist=(), level=0):
     return __import__(name, globals, locals, fromlist, level)
 
 
+def uses_scipy(tree: ast.Module) -> bool:
+    """Whether the code names `ndimage` or imports from scipy."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == "ndimage":
+            return True
+        if isinstance(node, ast.Import) and any(a.name.startswith("scipy") for a in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("scipy"):
+            return True
+    return False
+
+
 def run(header: dict, data: bytes) -> tuple[bytes, list]:
     import numpy as np
 
-    try:
-        from scipy import ndimage
-    except ImportError:
-        ndimage = None
     names, w, h = header["names"], header["width"], header["height"]
     tree = check(header["code"], names)
+    # scipy takes longer to import than the rest of a run: only when the code uses it.
+    ndimage = None
+    if uses_scipy(tree):
+        try:
+            from scipy import ndimage
+        except ImportError:
+            pass
     size = w * h * 8
     shape = (w,) if header.get("points") else (h, w)
     blocks = iter(
@@ -232,8 +319,12 @@ def main() -> None:
         out, answer = b"", {"ok": False, "line": e.line, "detail": e.detail, "fix": e.fix}
     except MemoryError:
         out = b""
-        answer = {"ok": False, "line": None, "detail": "the code ran out of memory",
-                  "fix": "work on smaller arrays"}
+        answer = {
+            "ok": False,
+            "line": None,
+            "detail": "the code ran out of memory",
+            "fix": "work on smaller arrays",
+        }
     stdout.write(json.dumps(answer).encode() + b"\n" + out)
     stdout.flush()
 

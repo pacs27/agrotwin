@@ -176,3 +176,33 @@ fn a_wider_filter_needs_a_wider_halo() {
     );
     assert_ne!(whole["smooth"], short["smooth"]);
 }
+
+/// Every node of a chain of filters asked for at once (as the editor's Run asks) gives what each
+/// gives asked for alone, whatever the tiles: an output read by the next one is computed whole
+/// first and read from there.
+#[test]
+fn a_chain_asked_for_at_once_is_each_node_asked_for_alone() {
+    let text = "ir: agrotwin/1
+nodes:
+  - { id: a, op: core/input@1 }
+  - { id: f1, op: core/focal@1, inputs: [a], params: { radius: 1, stat: mean } }
+  - { id: f2, op: core/focal@1, inputs: [f1], params: { radius: 2, stat: max } }
+  - { id: g, op: core/expr@1, inputs: [f2, a], params: { expr: \"f2 - a\" } }
+  - { id: f3, op: core/focal@1, inputs: [g], params: { radius: 1, stat: std } }
+";
+    let raster = noise(37, 23, 5);
+    let ids = ["f1", "f2", "g", "f3"];
+    for tile in [4, 7, 256] {
+        let options = || Options {
+            tile,
+            ..Options::default()
+        };
+        let graph = ir::load(text).unwrap();
+        let inputs = HashMap::from([("a".to_string(), raster.clone())]);
+        let all = execute(&graph, &inputs, &ids, options()).unwrap();
+        for id in ids {
+            let alone = execute(&graph, &inputs, &[id], options()).unwrap();
+            assert_eq!(all[id].data, alone[id].data, "{id} with tiles of {tile}");
+        }
+    }
+}

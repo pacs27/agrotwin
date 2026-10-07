@@ -245,12 +245,7 @@ pub fn png(width: usize, height: usize, rgba: &[u8]) -> Vec<u8> {
     if blocks.is_empty() {
         zlib.extend_from_slice(&[1, 0, 0, 0xff, 0xff]);
     }
-    let (mut a, mut b) = (1u32, 0u32);
-    for &byte in &raw {
-        a = (a + u32::from(byte)) % 65_521;
-        b = (b + a) % 65_521;
-    }
-    zlib.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
 
     let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
     let mut header = Vec::with_capacity(13);
@@ -262,6 +257,21 @@ pub fn png(width: usize, height: usize, rgba: &[u8]) -> Vec<u8> {
     chunk(&mut out, b"IDAT", &zlib);
     chunk(&mut out, b"IEND", &[]);
     out
+}
+
+/// The Adler-32 checksum of `data`, reduced every 5552 bytes (the most that cannot overflow)
+/// instead of every byte.
+fn adler32(data: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for block in data.chunks(5552) {
+        for &byte in block {
+            a += u32::from(byte);
+            b += a;
+        }
+        a %= 65_521;
+        b %= 65_521;
+    }
+    (b << 16) | a
 }
 
 /// Writes `raster` as a Cloud Optimized GeoTIFF on the grid `georef` describes.
@@ -329,5 +339,22 @@ pub fn write_layer(
     match ext.as_str() {
         "geojson" => write_geojson(path, &geojson_layer(raster, georef, property, variable)?),
         _ => write_cog(path, raster, georef),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adler32_is_the_checksum_byte_by_byte() {
+        assert_eq!(adler32(b"Wikipedia"), 0x11E6_0398);
+        let data: Vec<u8> = (0..40_000u32).map(|k| 255 - (k % 7) as u8).collect();
+        let (mut a, mut b) = (1u32, 0u32);
+        for &byte in &data {
+            a = (a + u32::from(byte)) % 65_521;
+            b = (b + a) % 65_521;
+        }
+        assert_eq!(adler32(&data), (b << 16) | a);
     }
 }

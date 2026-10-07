@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use agrotwin_engine::exec::{execute, Options, Raster};
+use agrotwin_engine::exec::{execute, execute_series, Options, Raster, Series};
 use agrotwin_engine::ir;
 
 const HEADER: &str = "ir: agrotwin/1\nnodes:\n  - { id: a, op: core/input@1, params: { units: m, variable: elevation, crs: 25830, resolution: 1m, bbox: [500000, 4600000, XMAX, YMAX] } }\n  - { id: b, op: core/input@1, params: { units: \"1\", crs: 25830, resolution: 1m, bbox: [500000, 4600000, XMAX, YMAX] } }\n";
@@ -190,6 +190,34 @@ fn main() {
         let ms = start.elapsed().as_secs_f64() * 1000.0;
         total += ms;
         println!("{:<18} {ms:>9.1} ms", "tiny graph x100");
+    }
+
+    // Every node of a chain asked for at once, as the editor's Run asks.
+    if filter
+        .as_deref()
+        .is_none_or(|f| "chain x30 all".contains(f))
+    {
+        let mut text = header.clone();
+        for k in 1..30 {
+            let from = if k == 1 {
+                "b".to_string()
+            } else {
+                format!("c{}", k - 1)
+            };
+            text += &format!("  - {{ id: c{k}, op: core/focal@1, inputs: [{from}], params: {{ radius: 1, stat: mean }} }}\n");
+        }
+        let graph = ir::load(&text).unwrap();
+        let series: HashMap<String, Series> = inputs
+            .iter()
+            .map(|(k, r)| (k.clone(), Series::new(vec![], vec![r.clone()]).unwrap()))
+            .collect();
+        let want: Vec<String> = (1..30).map(|k| format!("c{k}")).collect();
+        let want: Vec<&str> = want.iter().map(String::as_str).collect();
+        let start = Instant::now();
+        execute_series(&graph, &series, &want, Options::default()).unwrap();
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        total += ms;
+        println!("{:<18} {ms:>9.1} ms", "chain x30 all");
     }
 
     // Points onto the grid: a yield monitor's readings.

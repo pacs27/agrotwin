@@ -220,3 +220,25 @@ nodes:
     );
     assert!(e.fix[0].contains("map or a points layer"), "{:?}", e.fix);
 }
+
+/// scipy is imported only by code that uses it, and is there when it does.
+#[test]
+fn scipy_s_ndimage_is_there_when_the_code_uses_it() {
+    if !ready() {
+        return;
+    }
+    let has_scipy = std::process::Command::new(
+        std::env::var("AGROTWIN_PYTHON").unwrap_or_else(|_| "python3".into()),
+    )
+    .args(["-c", "import scipy.ndimage"])
+    .status()
+    .is_ok_and(|s| s.success());
+    if !has_scipy {
+        eprintln!("no scipy here: skipped");
+        return;
+    }
+    let graph = twin("return ndimage.maximum_filter(np.nan_to_num(ndre), size=3)");
+    let out = execute(&graph, &inputs(), &["out"], Options::default()).unwrap();
+    // On 3 x 2 pixels every 3 x 3 window reaches the 0.4.
+    assert_eq!(out["out"].data, vec![0.4; 6]);
+}

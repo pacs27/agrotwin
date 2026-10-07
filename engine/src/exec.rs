@@ -623,7 +623,7 @@ pub fn execute(
             Expr::parse(text, &n.inputs).ok().map(|e| (i, e))
         })
         .collect();
-    let run = Run {
+    let mut run = Run {
         graph,
         index,
         units,
@@ -677,39 +677,51 @@ pub fn execute(
                 })
             })
             .collect();
-        // Tiles are independent (that is what halos are for): they run on every core, and
-        // their results are put in place and merged in tile order, as one thread would.
-        let done = parallel(tiles.len(), |t| -> Result<_, Error> {
-            let region = tiles[t];
-            let mut cache = HashMap::new();
-            let mut maps = Vec::with_capacity(mapped.len());
-            for &i in &mapped {
-                maps.push(run.eval(i, region, &mut cache)?);
-            }
-            let mut zones = Vec::with_capacity(reduced.len());
-            for &i in &reduced {
-                let cols = run.inputs_of(&graph.nodes[i], region, &mut cache)?;
-                let labels = match cols.get(1) {
-                    Some(labels) => labels.to_vec(),
-                    None => run.inside(i, region),
-                };
-                let mut z = Zonal::default();
-                z.add(&cols[0], &labels);
-                zones.push(z);
-            }
-            Ok((maps, zones))
-        })?;
-        for (region, (maps, zones)) in tiles.iter().zip(done) {
-            for (&i, values) in mapped.iter().zip(maps) {
-                let target = out.get_mut(&graph.nodes[i].id).expect("allocated above");
-                for row in 0..region.height() {
-                    let at = (region.y0 + row) * width + region.x0;
-                    target.data[at..at + region.width()]
-                        .copy_from_slice(&values[row * region.width()..(row + 1) * region.width()]);
+        // An output that reads another output runs after it, reading it whole: a tile would
+        // otherwise compute it again over its own wider window at each step of a chain.
+        let levels = levels(graph, &mapped, options.force_halo.is_none());
+        for (k, level) in levels.iter().enumerate() {
+            let reduced: &[usize] = if k + 1 == levels.len() { &reduced } else { &[] };
+            // Tiles are independent (that is what halos are for): they run on every core, and
+            // their results are put in place and merged in tile order, as one thread would.
+            let done = parallel(tiles.len(), |t| -> Result<_, Error> {
+                let region = tiles[t];
+                let mut cache = HashMap::new();
+                let mut maps = Vec::with_capacity(level.len());
+                for &i in level {
+                    maps.push(run.eval(i, region, &mut cache)?);
+                }
+                let mut zones = Vec::with_capacity(reduced.len());
+                for &i in reduced {
+                    let cols = run.inputs_of(&graph.nodes[i], region, &mut cache)?;
+                    let labels = match cols.get(1) {
+                        Some(labels) => labels.to_vec(),
+                        None => run.inside(i, region),
+                    };
+                    let mut z = Zonal::default();
+                    z.add(&cols[0], &labels);
+                    zones.push(z);
+                }
+                Ok((maps, zones))
+            })?;
+            for (region, (maps, zones)) in tiles.iter().zip(done) {
+                for (&i, values) in level.iter().zip(maps) {
+                    let target = out.get_mut(&graph.nodes[i].id).expect("allocated above");
+                    for row in 0..region.height() {
+                        let at = (region.y0 + row) * width + region.x0;
+                        target.data[at..at + region.width()].copy_from_slice(
+                            &values[row * region.width()..(row + 1) * region.width()],
+                        );
+                    }
+                }
+                for (&i, z) in reduced.iter().zip(zones) {
+                    zonal.get_mut(&i).expect("allocated above").merge(z);
                 }
             }
-            for (&i, z) in reduced.iter().zip(zones) {
-                zonal.get_mut(&i).expect("allocated above").merge(z);
+            if k + 1 < levels.len() {
+                for &i in level {
+                    run.kept.insert(i, out[&graph.nodes[i].id].clone());
+                }
             }
         }
     }
@@ -1101,8 +1113,9 @@ pub fn execute_series(
     }
 
     // Each output runs over its own time axis (a daily total and a 6-hourly layer can both be
-    // asked for), on just the nodes it needs.
-    let mut results = HashMap::new();
+    // asked for), on just the nodes it needs. Outputs that read the same series share that axis:
+    // they run together, so what they have in common is computed once at each step.
+    let mut groups: Vec<(Vec<String>, Vec<&str>, Vec<String>)> = Vec::new();
     for id in &want {
         if !index.contains_key(id.as_str()) {
             return Err(error(
@@ -1111,7 +1124,28 @@ pub fn execute_series(
                 "ask for a node id that exists",
             ));
         }
-        let own = subgraph(&g, &needed_nodes(&g, id));
+        let needed = needed_nodes(&g, id);
+        let mut reads: Vec<String> = needed
+            .iter()
+            .filter(|n| series.get(n.as_str()).is_some_and(|s| !s.is_static()))
+            .cloned()
+            .collect();
+        reads.sort();
+        match groups.iter_mut().find(|(r, ..)| *r == reads) {
+            Some((_, ids, nodes)) => {
+                ids.push(id.as_str());
+                for n in needed {
+                    if !nodes.contains(&n) {
+                        nodes.push(n);
+                    }
+                }
+            }
+            None => groups.push((reads, vec![id.as_str()], needed)),
+        }
+    }
+    let mut results = HashMap::new();
+    for (_, ids, nodes) in &groups {
+        let own = subgraph(&g, nodes);
         let (times, steps) = bind_steps(&own, &series, None)?;
         // Steps of a few tiles (a plot over a season) run side by side; big steps run one after
         // the other, each on every core.
@@ -1121,7 +1155,7 @@ pub fn execute_series(
             .map_or(1, |r| {
                 r.width.div_ceil(options.tile.max(1)) * r.height.div_ceil(options.tile.max(1))
             });
-        let run_step = |k: usize| execute(&own, &steps[k], &[id.as_str()], options.clone());
+        let run_step = |k: usize| execute(&own, &steps[k], ids, options.clone());
         let done = if tiles < threads() {
             parallel(steps.len(), run_step)?
         } else {
@@ -1358,49 +1392,39 @@ fn timed_source(node: &Node, spec: &Spec, options: &Options) -> Result<Series, E
         options.note(&node.id, true);
     }
     // The times not in the cache are read a few at a time: a read is mostly waiting (on the
-    // network, on a disk), and each is independent of the others.
-    for batch in missing.chunks(SOURCE_READS) {
-        let read = std::thread::scope(|s| {
-            let handles: Vec<_> = batch
-                .iter()
-                .map(|&i| {
-                    let (op, params, t) = (op, &node.params, times[i]);
-                    s.spawn(move || op.compute_at(params, window, t))
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().expect("a source read panicked"))
-                .collect::<Vec<_>>()
-        });
-        for (&i, values) in batch.iter().zip(read) {
-            options.note(&node.id, false);
-            let t = times[i];
-            let values = values.map_err(failed)?;
-            if values.len() != width * height {
-                return Err(error(
-                    Code::PluginFailed,
-                    format!(
-                        "`{}` returned {} values at {} for a {width}x{height} grid",
-                        node.op,
-                        values.len(),
-                        crate::time::format_time(t)
-                    ),
-                    "return one value per pixel of the window, row by row",
-                ));
-            }
-            let raster = Raster::new(width, height, values)?;
-            if let Some((cache, k)) = options.cache().zip(keys[i].as_ref()) {
-                cache.put(
-                    k,
-                    &Entry {
-                        times: vec![],
-                        rasters: vec![raster.clone()],
-                    },
-                );
-            }
-            steps[i] = Some(raster);
+    // network, on a disk), and each is independent of the others. A queue, so a slow scene
+    // holds up only its own reader.
+    // A failed read stops the reads not started yet.
+    let read = parallel_on(SOURCE_READS, missing.len(), |j| {
+        op.compute_at(&node.params, window, times[missing[j]])
+    })
+    .map_err(failed)?;
+    for (&i, values) in missing.iter().zip(read) {
+        options.note(&node.id, false);
+        let t = times[i];
+        if values.len() != width * height {
+            return Err(error(
+                Code::PluginFailed,
+                format!(
+                    "`{}` returned {} values at {} for a {width}x{height} grid",
+                    node.op,
+                    values.len(),
+                    crate::time::format_time(t)
+                ),
+                "return one value per pixel of the window, row by row",
+            ));
         }
+        let raster = Raster::new(width, height, values)?;
+        if let Some((cache, k)) = options.cache().zip(keys[i].as_ref()) {
+            cache.put(
+                k,
+                &Entry {
+                    times: vec![],
+                    rasters: vec![raster.clone()],
+                },
+            );
+        }
+        steps[i] = Some(raster);
     }
     let steps = steps.into_iter().map(|s| s.expect("read")).collect();
     Series::new(times, steps)
@@ -1805,6 +1829,66 @@ pub(crate) fn by_chunks(
     parts.concat()
 }
 
+/// `outputs` in levels: level 0 reads no other output, level `k` reads one of level `k - 1`.
+/// One level with all of them when `apart` is false, and always at least one level.
+fn levels(graph: &Graph, outputs: &[usize], apart: bool) -> Vec<Vec<usize>> {
+    if !apart || outputs.len() < 2 {
+        return vec![outputs.to_vec()];
+    }
+    let index: HashMap<&str, usize> = graph
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.id.as_str(), i))
+        .collect();
+    // The level of each node, from its inputs (the graph is checked to have no cycles).
+    fn level_of(
+        i: usize,
+        graph: &Graph,
+        index: &HashMap<&str, usize>,
+        outputs: &HashSet<usize>,
+        memo: &mut HashMap<usize, (usize, bool)>,
+    ) -> (usize, bool) {
+        if let Some(&hit) = memo.get(&i) {
+            return hit;
+        }
+        // (level of what this node passes on, whether an output is at or above it)
+        let mut deepest = (0, false);
+        for input in &graph.nodes[i].inputs {
+            let (l, above) = level_of(index[input.as_str()], graph, index, outputs, memo);
+            if above && (!deepest.1 || l > deepest.0) {
+                deepest = (l, true);
+            }
+        }
+        let own = if deepest.1 { deepest.0 + 1 } else { 0 };
+        let passed = if outputs.contains(&i) {
+            (own, true)
+        } else {
+            (deepest.0, deepest.1)
+        };
+        memo.insert(i, passed);
+        passed
+    }
+    let set: HashSet<usize> = outputs.iter().copied().collect();
+    let mut memo = HashMap::new();
+    let mut levels: Vec<Vec<usize>> = Vec::new();
+    for &i in outputs {
+        let mut deepest = (0, false);
+        for input in &graph.nodes[i].inputs {
+            let (l, above) = level_of(index[input.as_str()], graph, &index, &set, &mut memo);
+            if above && (!deepest.1 || l > deepest.0) {
+                deepest = (l, true);
+            }
+        }
+        let l = if deepest.1 { deepest.0 + 1 } else { 0 };
+        if levels.len() <= l {
+            levels.resize(l + 1, Vec::new());
+        }
+        levels[l].push(i);
+    }
+    levels
+}
+
 /// Per-zone accumulators filled tile by tile. Cells whose label or value is NaN are skipped.
 #[derive(Default)]
 struct Zonal {
@@ -1873,11 +1957,41 @@ pub(crate) fn parallel<T: Send, E: Send>(
     n: usize,
     work: impl Fn(usize) -> Result<T, E> + Sync,
 ) -> Result<Vec<T>, E> {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     // Work started by a worker (a step's tiles, inside steps run side by side) stays on it.
-    thread_local!(static WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
-    let threads = threads().min(n);
-    if threads <= 1 || WORKER.with(|w| w.get()) {
+    if WORKER.with(|w| w.get()) {
+        return (0..n).map(work).collect();
+    }
+    parallel_on(threads(), n, work)
+}
+
+thread_local!(static WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// While it lives, [`parallel`] on this thread uses every core even on a worker: for work the
+/// other workers wait for.
+struct AllCores(bool);
+
+impl AllCores {
+    fn new() -> Self {
+        AllCores(WORKER.with(|w| w.replace(false)))
+    }
+}
+
+impl Drop for AllCores {
+    fn drop(&mut self) {
+        WORKER.with(|w| w.set(self.0));
+    }
+}
+
+/// [`parallel`] on up to `threads` threads, wherever it is called from: for work that mostly
+/// waits (reads over the network), not for work that keeps a core busy.
+pub(crate) fn parallel_on<T: Send, E: Send>(
+    threads: usize,
+    n: usize,
+    work: impl Fn(usize) -> Result<T, E> + Sync,
+) -> Result<Vec<T>, E> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let threads = threads.min(n);
+    if threads <= 1 {
         return (0..n).map(work).collect();
     }
     let next = AtomicUsize::new(0);
@@ -2288,11 +2402,13 @@ impl Run<'_> {
 
     /// The whole result of global node `i`, computed the first time it is asked for.
     fn whole_of(&self, i: usize) -> Result<std::sync::Arc<Vec<f64>>, Error> {
-        // Held while computing: the other tiles wait for it instead of computing it again.
+        // Held while computing: the other tiles wait for it instead of computing it again, so
+        // it may use every core even when a tile's thread computes it.
         let mut slot = self.whole[i].lock().unwrap_or_else(|e| e.into_inner());
         if let Some(hit) = slot.as_ref() {
             return Ok(hit.clone());
         }
+        let _all_cores = AllCores::new();
         let node = &self.graph.nodes[i];
         let all = |(w, h): Shape| Region {
             x0: 0,

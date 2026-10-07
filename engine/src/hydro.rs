@@ -24,8 +24,7 @@
 //!
 //! Every op reads elevations in `m` on a grid in metres, and runs over the whole grid at once.
 
-use std::cmp::Ordering;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -125,27 +124,78 @@ impl Dem<'_> {
     }
 }
 
-/// A cell in a priority queue, lowest first.
-#[derive(Clone, Copy)]
-struct Low {
-    z: f64,
-    i: usize,
-}
+/// Cells by elevation, lowest first and on a tie the first in reading order: a 4-ary heap of
+/// keys that order as `(z, index)` do (`z` by `f64::total_cmp`). Each cell is queued once, so the
+/// cells come out in one order whatever the heap, as a sorted list would give them.
+struct Low(Vec<u128>);
 
-impl PartialEq for Low {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == Ordering::Equal
+impl Low {
+    fn new() -> Self {
+        Low(Vec::new())
     }
-}
-impl Eq for Low {}
-impl PartialOrd for Low {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
+
+    fn key(z: f64, i: usize) -> u128 {
+        // The bits of `z` turned so that they sort as `total_cmp` sorts the numbers.
+        let bits = z.to_bits();
+        let ordered = if bits >> 63 == 1 {
+            !bits
+        } else {
+            bits | 1 << 63
+        };
+        (u128::from(ordered) << 64) | i as u128
     }
-}
-impl Ord for Low {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other.z.total_cmp(&self.z).then(other.i.cmp(&self.i))
+
+    fn push(&mut self, z: f64, i: usize) {
+        let heap = &mut self.0;
+        let key = Self::key(z, i);
+        let mut at = heap.len();
+        heap.push(key);
+        while at > 0 {
+            let up = (at - 1) / 4;
+            if heap[up] <= key {
+                break;
+            }
+            heap[at] = heap[up];
+            at = up;
+        }
+        heap[at] = key;
+    }
+
+    /// The lowest cell, `(z, index)`.
+    fn pop(&mut self) -> Option<(f64, usize)> {
+        let heap = &mut self.0;
+        let top = *heap.first()?;
+        let last = heap.pop().expect("not empty");
+        if !heap.is_empty() {
+            let n = heap.len();
+            let mut at = 0;
+            loop {
+                let first = 4 * at + 1;
+                if first >= n {
+                    break;
+                }
+                let end = (first + 4).min(n);
+                let (mut low, mut k) = (heap[first], first);
+                for (j, &v) in heap[first + 1..end].iter().enumerate() {
+                    if v < low {
+                        (low, k) = (v, first + 1 + j);
+                    }
+                }
+                if low >= last {
+                    break;
+                }
+                heap[at] = low;
+                at = k;
+            }
+            heap[at] = last;
+        }
+        let ordered = (top >> 64) as u64;
+        let bits = if ordered >> 63 == 1 {
+            ordered & !(1 << 63)
+        } else {
+            !ordered
+        };
+        Some((f64::from_bits(bits), top as u64 as usize))
     }
 }
 
@@ -180,10 +230,10 @@ fn edges(dem: &Dem) -> Vec<usize> {
 pub fn fill(dem: &Dem, increment: f64) -> Vec<f64> {
     let mut out = dem.z.to_vec();
     let mut done = vec![false; dem.len()];
-    let mut heap = BinaryHeap::new();
+    let mut heap = Low::new();
     for i in edges(dem) {
         done[i] = true;
-        heap.push(Low { z: out[i], i });
+        heap.push(out[i], i);
     }
     // With no increment a hollow fills flat to its spill level whatever the order its pixels are
     // reached in: those go through a plain queue, without the heap's sorting (Barnes et al.).
@@ -192,7 +242,7 @@ pub fn fill(dem: &Dem, increment: f64) -> Vec<f64> {
         let (z, i) = match pit.pop_front() {
             Some(i) => (out[i], i),
             None => match heap.pop() {
-                Some(Low { z, i }) => (z, i),
+                Some((z, i)) => (z, i),
                 None => break,
             },
         };
@@ -207,7 +257,7 @@ pub fn fill(dem: &Dem, increment: f64) -> Vec<f64> {
                 pit.push_back(n);
             } else {
                 out[n] = out[n].max(z + increment);
-                heap.push(Low { z: out[n], i: n });
+                heap.push(out[n], n);
             }
         }
     }
@@ -234,7 +284,7 @@ pub fn flow(dem: &Dem) -> Flow {
     let mut breached = vec![f64::NAN; n];
     let mut seen = vec![false; n];
     let mut dir = vec![-1i8; n];
-    let mut heap = BinaryHeap::new();
+    let mut heap = Low::new();
     // The flood starts at edge pixels with no lower neighbour inside: water leaves there.
     let outer = edges(dem);
     for &i in &outer {
@@ -245,11 +295,11 @@ pub fn flow(dem: &Dem) -> Flow {
         if lowest {
             seen[i] = true;
             breached[i] = z[i];
-            heap.push(Low { z: z[i], i });
+            heap.push(z[i], i);
         }
     }
     loop {
-        while let Some(Low { i, .. }) = heap.pop() {
+        while let Some((_, i)) = heap.pop() {
             let zout = breached[i];
             for (m, &back) in dem.around(i).into_iter().zip(&BACK) {
                 let Some(m) = m else { continue };
@@ -260,7 +310,7 @@ pub fn flow(dem: &Dem) -> Flow {
                     seen[m] = true;
                     dir[m] = back;
                     breached[m] = z[m];
-                    heap.push(Low { z: z[m], i: m });
+                    heap.push(z[m], m);
                     if z[m] < zout + small {
                         // A hollow: cut a channel from it downstream, each pixel `small` lower.
                         let (mut at, mut target) = (m, z[m]);
@@ -290,7 +340,7 @@ pub fn flow(dem: &Dem) -> Flow {
         let Some(&i) = rim else { break };
         seen[i] = true;
         breached[i] = z[i];
-        heap.push(Low { z: z[i], i });
+        heap.push(z[i], i);
     }
     // Pixels whose flood never came (nodata all round) are their own outlet.
     for i in 0..n {
@@ -625,12 +675,18 @@ pub fn landforms(dem: &Dem, search: usize, flat: f64) -> Vec<f64> {
                 for k in 0..8 {
                     let (mut zenith, mut nadir) = (0.0f64, 0.0f64);
                     let (mut seen_up, mut seen_down) = (false, false);
-                    for d in 1..=search as isize {
-                        let (r, c) = (r0 + d * DY[k], c0 + d * DX[k]);
-                        if r < 0 || c < 0 || r >= h || c >= w {
-                            break;
-                        }
-                        let z2 = dem.z[(r * w + c) as usize];
+                    // How far the line stays inside the raster, and its step in the data.
+                    let room = |step: isize, at: isize, n: isize| match step {
+                        1 => n - 1 - at,
+                        -1 => at,
+                        _ => isize::MAX,
+                    };
+                    let reach = (search as isize)
+                        .min(room(DX[k], c0, w))
+                        .min(room(DY[k], r0, h));
+                    let stride = DY[k] * w + DX[k];
+                    for d in 1..=reach {
+                        let z2 = dem.z[(i as isize + d * stride) as usize];
                         if z2.is_nan() {
                             continue;
                         }
@@ -1453,6 +1509,30 @@ mod tests {
             width: 5,
             height: 5,
             res: 10.0,
+        }
+    }
+
+    #[test]
+    fn the_queue_gives_cells_lowest_first_then_in_reading_order() {
+        let mut state = 9u64;
+        let mut cells: Vec<(f64, usize)> = (0..5000)
+            .map(|i| {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let z = ((state >> 40) % 300) as f64 / 7.0 - 20.0;
+                (if i % 13 == 0 { -0.0 } else { z }, i)
+            })
+            .collect();
+        let mut q = Low::new();
+        for &(z, i) in &cells {
+            q.push(z, i);
+        }
+        cells.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let out: Vec<(f64, usize)> = std::iter::from_fn(|| q.pop()).collect();
+        assert_eq!(out.len(), cells.len());
+        for (a, b) in out.iter().zip(&cells) {
+            assert!(a.0.to_bits() == b.0.to_bits() && a.1 == b.1, "{a:?} {b:?}");
         }
     }
 
