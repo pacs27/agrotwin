@@ -355,6 +355,9 @@ pub fn execute(
             "run the graph with `execute_series` and bind each input as a series",
         ));
     }
+    if let Some(staged) = stage_per_zone(graph, &specs, inputs, want, &options)? {
+        return Ok(staged);
+    }
     let index: HashMap<&str, usize> = graph
         .nodes
         .iter()
@@ -1493,6 +1496,102 @@ fn has_temporal_above(
 }
 
 /// `g` cut down to the given node ids, in their original order.
+/// A per-zone result (`core/aggregate@1` over space) that another node reads, a threshold on a
+/// field's mean say, runs first on its own and is bound as an input holding one value per zone,
+/// as `execute_series` does with time aggregates; then the graph runs with it. `core/on@2` reads
+/// a per-zone result back on its zones' grid by itself and needs none of this. `None` when no
+/// node reads a per-zone result.
+fn stage_per_zone(
+    graph: &Graph,
+    specs: &HashMap<String, Spec>,
+    inputs: &HashMap<String, Raster>,
+    want: &[&str],
+    options: &Options,
+) -> Result<Option<HashMap<String, Raster>>, Error> {
+    let wanted: Vec<String> = if want.is_empty() {
+        let read: HashSet<&str> = graph
+            .nodes
+            .iter()
+            .flat_map(|n| n.inputs.iter().map(String::as_str))
+            .collect();
+        graph
+            .nodes
+            .iter()
+            .filter(|n| !read.contains(n.id.as_str()))
+            .map(|n| n.id.clone())
+            .collect()
+    } else {
+        want.iter().map(|s| s.to_string()).collect()
+    };
+    if wanted
+        .iter()
+        .any(|id| !graph.nodes.iter().any(|n| n.id == *id))
+    {
+        return Ok(None); // the run reports the unknown output
+    }
+    let mut needed: Vec<String> = Vec::new();
+    for id in &wanted {
+        for n in needed_nodes(graph, id) {
+            if !needed.contains(&n) {
+                needed.push(n);
+            }
+        }
+    }
+    let per_zone = |n: &Node| {
+        n.op == "core/aggregate@1"
+            && specs.get(&n.id).is_some_and(|s| s.kind == Kind::Reduce)
+            && (n.inputs.len() == 2 || n.params.contains_key("boundary"))
+    };
+    let read_as_values = |id: &str| {
+        graph.nodes.iter().any(|n| {
+            needed.contains(&n.id)
+                && n.inputs
+                    .iter()
+                    .enumerate()
+                    .any(|(j, input)| input == id && !(n.op == "core/on@2" && j == 0))
+        })
+    };
+    let Some(agg) = graph
+        .nodes
+        .iter()
+        .find(|n| needed.contains(&n.id) && per_zone(n) && read_as_values(&n.id))
+    else {
+        return Ok(None);
+    };
+    let above = subgraph(graph, &needed_nodes(graph, &agg.id));
+    let mut first = execute(&above, inputs, &[agg.id.as_str()], options.clone())?;
+    let values = first.remove(&agg.id).expect("asked for above");
+    let zones = first.remove(&format!("{}:zones", agg.id));
+    let mut g = graph.clone();
+    let spec = &specs[&agg.id];
+    let mut params = serde_json::Map::new();
+    params.insert("units".into(), spec.units.clone().into());
+    if let Some(v) = &spec.variable {
+        params.insert("variable".into(), v.clone().into());
+    }
+    let at = g
+        .nodes
+        .iter()
+        .position(|n| n.id == agg.id)
+        .expect("found above");
+    g.nodes[at] = Node {
+        id: agg.id.clone(),
+        op: "core/input@1".into(),
+        inputs: vec![],
+        params,
+    };
+    let mut bound = inputs.clone();
+    bound.insert(agg.id.clone(), values.clone());
+    let mut out = execute(&g, &bound, want, options.clone())?;
+    if out.contains_key(&agg.id) {
+        out.insert(agg.id.clone(), values);
+        if let Some(zones) = zones {
+            out.insert(format!("{}:zones", agg.id), zones);
+        }
+    }
+    Ok(Some(out))
+}
+
 fn subgraph(g: &Graph, keep: &[String]) -> Graph {
     let mut sub = g.clone();
     sub.nodes.retain(|n| keep.contains(&n.id));

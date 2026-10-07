@@ -193,3 +193,43 @@ fn case_11_3_ops_refused_before_they_run() {
     let e = refused(graph(json!(3), "a lot"));
     assert_eq!(e.r#where, "/nodes/3/params/headland");
 }
+
+/// A threshold on a per-zone result (an alarm when a zone's mean is too high) reads the zones'
+/// values, one per zone, whether or not the per-zone result is asked for too.
+#[test]
+fn a_node_reads_a_per_zone_result() {
+    let grid = json!({"units": "1", "crs": "EPSG:25830", "resolution": "20m", "bbox": BBOX});
+    let text = json!({
+        "ir": "agrotwin/1",
+        "nodes": [
+            {"id": "ndvi", "op": "core/input@1", "params": grid},
+            {"id": "zones", "op": "core/input@1", "params": grid},
+            {"id": "mean", "op": "core/aggregate@1", "inputs": ["ndvi", "zones"], "params": {"dim": "space", "to": "zones", "stat": "mean"}},
+            {"id": "limit", "op": "core/const@1", "params": {"value": 0.6}},
+            {"id": "alarm", "op": "core/expr@1", "inputs": ["mean", "limit"], "params": {"expr": "mean > limit"}},
+        ]
+    });
+    let g = ir::load(&text.to_string()).unwrap();
+    let ndvi: Vec<f64> = (0..50)
+        .map(|p| if p % 10 < 5 { 0.5 } else { 0.8 })
+        .collect();
+    let zones: Vec<f64> = (0..50)
+        .map(|p| if p % 10 < 5 { 1.0 } else { 2.0 })
+        .collect();
+    let bound = HashMap::from([
+        ("ndvi".to_string(), Raster::new(10, 5, ndvi).unwrap()),
+        ("zones".to_string(), Raster::new(10, 5, zones).unwrap()),
+    ]);
+    for want in [&["alarm"][..], &["mean", "alarm"][..]] {
+        let out = execute(&g, &bound, want, Options::default()).unwrap();
+        assert_eq!(out["alarm"].data, vec![0.0, 1.0], "{want:?}");
+        if want.contains(&"mean") {
+            let mean = &out["mean"].data;
+            assert!(
+                (mean[0] - 0.5).abs() < 1e-9 && (mean[1] - 0.8).abs() < 1e-9,
+                "{mean:?}"
+            );
+            assert_eq!(out["mean:zones"].data, vec![1.0, 2.0]);
+        }
+    }
+}

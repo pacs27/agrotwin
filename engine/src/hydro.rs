@@ -601,8 +601,9 @@ impl Curvature {
 }
 
 /// A curvature of the ground in 1/m (Gaussian in 1/m²), from the Evans–Young derivatives of
-/// each 3x3 window, as whitebox's `curvature_tools` computes it. For profile and plan, positive
-/// is concave (water slows and gathers), negative convex.
+/// each 3x3 window, adapted from whitebox's `curvature_tools`. For profile, plan and tangential,
+/// positive is concave (water slows, or gathers across the slope), negative convex: a valley's
+/// floor has positive plan curvature, the foot of a slope positive profile curvature.
 pub fn curvature(dem: &Dem, kind: Curvature) -> Vec<f64> {
     let (dx, dy) = (dem.res, dem.res);
     crate::exec::by_chunks(dem.len(), |pixels| {
@@ -621,16 +622,14 @@ pub fn curvature(dem: &Dem, kind: Curvature) -> Vec<f64> {
                 let flat = g2 <= f64::EPSILON;
                 match kind {
                     Curvature::Plan if flat => 0.0,
-                    Curvature::Plan => {
-                        -(q * q * r - 2.0 * p * q * s + p * p * t) / (g2 * g2.sqrt())
-                    }
+                    Curvature::Plan => (q * q * r - 2.0 * p * q * s + p * p * t) / (g2 * g2.sqrt()),
                     Curvature::Profile if flat => 0.0,
                     Curvature::Profile => {
-                        -(p * p * r + 2.0 * p * q * s + q * q * t) / (g2 * w.powf(1.5))
+                        (p * p * r + 2.0 * p * q * s + q * q * t) / (g2 * w.powf(1.5))
                     }
                     Curvature::Tangential if flat => 0.0,
                     Curvature::Tangential => {
-                        -(q * q * r - 2.0 * p * q * s + p * p * t) / (g2.sqrt() * w.sqrt())
+                        (q * q * r - 2.0 * p * q * s + p * p * t) / (g2.sqrt() * w.sqrt())
                     }
                     Curvature::Mean => {
                         -((1.0 + q * q) * r + (1.0 + p * p) * t - 2.0 * p * q * s)
@@ -1762,6 +1761,30 @@ mod tests {
             .collect();
         assert!(curvature(&dem(&bowl), Curvature::Total)[12] > 0.0);
         assert!(curvature(&dem(&bowl), Curvature::Gaussian)[12] > 0.0);
+    }
+
+    #[test]
+    fn a_valley_gathers_across_and_a_footslope_slows_along() {
+        // A valley running north-south that falls to the south: concave across the slope.
+        let valley: Vec<f64> = (0..25)
+            .map(|i| {
+                let (r, c) = ((i / 5) as f64 - 2.0, (i % 5) as f64 - 2.0);
+                c * c + 2.0 * r
+            })
+            .collect();
+        assert!(curvature(&dem(&valley), Curvature::Plan)[12] > 0.0);
+        assert!(curvature(&dem(&valley), Curvature::Tangential)[12] > 0.0);
+        // A ridge is convex across.
+        let ridge: Vec<f64> = valley.iter().map(|z| -z).collect();
+        assert!(curvature(&dem(&ridge), Curvature::Plan)[12] < 0.0);
+        // A slope to the south that flattens downhill: concave along the slope.
+        let foot: Vec<f64> = (0..25)
+            .map(|i| {
+                let r = (i / 5) as f64 - 2.0;
+                -3.0 * r + 0.5 * r * r
+            })
+            .collect();
+        assert!(curvature(&dem(&foot), Curvature::Profile)[12] > 0.0);
     }
 
     #[test]
