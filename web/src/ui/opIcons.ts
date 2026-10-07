@@ -31,6 +31,7 @@ import {
   IconMapPin,
   IconMathFunction,
   IconMountain,
+  IconShovel,
   IconPlant,
   IconPlus,
   IconPolygon,
@@ -107,6 +108,7 @@ const BY_GROUP: Record<string, Icon> = {
   mine: IconUpload,
   raster_terrain: IconMountain,
   irrigation: IconDroplet,
+  soil: IconShovel,
   time: IconClockHour4,
 };
 

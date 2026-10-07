@@ -212,6 +212,12 @@ pub const GROUPS: &[(&str, &str, &str, &str)] = &[
         "The shape of the ground: its height, how steep it is and which way it faces, downloaded for you.",
     ),
     (
+        "soil",
+        "sources",
+        "Soil",
+        "How the soil holds water, from its texture: field capacity, wilting point, the water it keeps for the roots.",
+    ),
+    (
         "mine",
         "sources",
         "My data",
@@ -675,6 +681,20 @@ const TAGS: &[(&str, &[&str])] = &[
         "mqtt/subscribe@1",
         &[
             "live", "sensor", "IoT", "MQTT", "readings", "probe", "LoRaWAN", "TTN",
+        ],
+    ),
+    (
+        "soil/rosetta@1",
+        &[
+            "soil",
+            "texture",
+            "field capacity",
+            "wilting point",
+            "available water",
+            "TAW",
+            "Rosetta",
+            "van Genuchten",
+            "pedotransfer",
         ],
     ),
     (
@@ -2217,6 +2237,65 @@ fn build_connectors() -> Vec<Op> {
         r.default = Some(json!(crate::terrain::RESOLUTION));
     }
     ops.push(dem);
+    let mut soil = connector(
+        crate::soil::OP,
+        (
+            "Soil from texture",
+            "The water a soil keeps for the crop, from how much sand, silt and clay it has: the total available water per metre of roots, for the soil water balance, field capacity and wilting point for soil probes. Free, no key; one soil per node.",
+        ),
+        ("soil", "Rosetta"),
+        vec![
+            param(
+                "sand",
+                "Sand in the mineral soil, %.",
+                json!({"type": "number", "minimum": 0, "maximum": 100, "examples": [40, 65, 20]}),
+            )
+            .required()
+            .reads(&[(json!("40%"), json!(40.0))]),
+            param(
+                "silt",
+                "Silt in the mineral soil, %.",
+                json!({"type": "number", "minimum": 0, "maximum": 100, "examples": [40, 20, 40]}),
+            )
+            .required(),
+            param(
+                "clay",
+                "Clay in the mineral soil, %; sand, silt and clay add up to 100.",
+                json!({"type": "number", "minimum": 0, "maximum": 100, "examples": [20, 15, 40]}),
+            )
+            .required(),
+            param(
+                "product",
+                &format!(
+                    "What to give: {}.",
+                    crate::soil::PRODUCTS
+                        .iter()
+                        .map(|p| format!("`{}` {}", p.0, p.4))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+                words(&crate::soil::PRODUCTS.iter().map(|p| p.0).collect::<Vec<_>>()),
+            )
+            .default(json!("taw"))
+            .reads(&[(json!("Field capacity"), json!("field_capacity")), (json!("PWP"), json!("wilting_point"))]),
+            param(
+                "capacity",
+                "The suction at field capacity, kPa (33; 10 for a sandy soil).",
+                json!({"type": "number", "exclusiveMinimum": 0}),
+            )
+            .default(json!(33))
+            .reads(&[(json!("0.33 bar"), json!(33.0))]),
+            param(
+                "wilting",
+                "The suction at the wilting point, kPa.",
+                json!({"type": "number", "exclusiveMinimum": 0}),
+            )
+            .default(json!(1500))
+            .reads(&[(json!("1500 kPa"), json!(1500.0))]),
+        ],
+    );
+    soil.params.retain(|p| p.name != "start" && p.name != "end");
+    ops.push(soil);
     use crate::pnoa::{Lidar, ALL as LIDAR};
     let mut pnoa = connector(
         "pnoa/lidar@1",

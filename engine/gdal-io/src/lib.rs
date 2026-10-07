@@ -708,6 +708,22 @@ extern "C" {
 /// The bytes at `location`: an `http(s)://` URL (a GET through GDAL's curl, retried on a server
 /// error) or a path.
 pub fn fetch(location: &str) -> Result<Vec<u8>, Error> {
+    request(location, None)
+}
+
+/// The answer of `url` (`http(s)://`) to a POST of `body`, sent as `content_type`, through GDAL's
+/// curl, retried on a server error.
+pub fn post(url: &str, body: &str, content_type: &str) -> Result<Vec<u8>, Error> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(Error {
+            detail: format!("cannot post to {url}: not an http(s) URL"),
+            fix: "give an http:// or https:// address".to_string(),
+        });
+    }
+    request(url, Some((body, content_type)))
+}
+
+fn request(location: &str, post: Option<(&str, &str)>) -> Result<Vec<u8>, Error> {
     init();
     let failed = |why: String| Error {
         detail: format!("cannot fetch {location}: {why}"),
@@ -722,6 +738,18 @@ pub fn fetch(location: &str) -> Result<Vec<u8>, Error> {
             let mut options = ptr::null_mut();
             for option in [c"MAX_RETRY=3", c"RETRY_DELAY=1", c"TIMEOUT=120"] {
                 options = sys::CSLAddString(options, option.as_ptr());
+            }
+            if let Some((body, content_type)) = post {
+                for option in [
+                    format!("POSTFIELDS={body}"),
+                    format!("HEADERS=Content-Type: {content_type}"),
+                ] {
+                    let option = CString::new(option).map_err(|_| Error {
+                        detail: format!("cannot post to {location}: a NUL in the request"),
+                        fix: "send a body with no NUL character".to_string(),
+                    })?;
+                    options = sys::CSLAddString(options, option.as_ptr());
+                }
             }
             let result = CPLHTTPFetch(c.as_ptr(), options);
             sys::CSLDestroy(options);

@@ -199,6 +199,7 @@ const RESERVED: &[&str] = &[
     "code",
     "terrain",
     "hydraulics",
+    "soil",
 ];
 
 /// The plugin ops a session knows besides the built-in ones. A new registry already holds the

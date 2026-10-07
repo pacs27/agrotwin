@@ -321,6 +321,37 @@ variables:
     values: [0, 400]
     cell_methods: { area: mean }
     upsample: { space: bilinear, time: constant }
+  field_capacity:
+    id: agrotwin:field_capacity # volumetric water content at field capacity; no CF name in v95
+    units: m3/m3
+    values: [0, 0.6]
+    cell_methods: { area: mean }
+    upsample: { space: bilinear, time: constant }
+  wilting_point:
+    id: agrotwin:wilting_point # volumetric water content at the permanent wilting point; no CF name in v95
+    units: m3/m3
+    values: [0, 0.5]
+    cell_methods: { area: mean }
+    upsample: { space: bilinear, time: constant }
+  saturation:
+    id: agrotwin:saturated_water_content # van Genuchten theta_s; no CF name in v95
+    units: m3/m3
+    values: [0, 0.7]
+    cell_methods: { area: mean }
+    upsample: { space: bilinear, time: constant }
+  residual_water:
+    id: agrotwin:residual_water_content # van Genuchten theta_r; no CF name in v95
+    units: m3/m3
+    values: [0, 0.3]
+    cell_methods: { area: mean }
+    upsample: { space: bilinear, time: constant }
+  ksat:
+    id: cf:soil_hydraulic_conductivity_at_saturation
+    match: exact
+    units: cm/d
+    values: [0, 5000]
+    cell_methods: { area: mean }
+    upsample: { space: bilinear, time: constant }
   soil_moisture:
     id: cf:volume_fraction_of_condensed_water_in_soil
     match: exact

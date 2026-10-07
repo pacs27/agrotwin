@@ -60,6 +60,7 @@ pub mod sentinel1;
 pub mod sentinel2;
 pub mod shape;
 pub mod sink;
+pub mod soil;
 pub mod spectral;
 #[cfg(feature = "gdal")]
 pub mod stac;

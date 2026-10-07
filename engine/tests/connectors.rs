@@ -1249,8 +1249,13 @@ fn every_registry_knows_the_connectors_and_describes_them_whole() {
             .map(|p| p["name"].as_str().unwrap())
             .collect();
         assert_eq!(names, op.manifest().params, "{id}");
-        // Scenes and days have times; the elevation and LiDAR models have none.
-        let timeless = ["copernicus/dem@1", "pnoa/lidar@1", "pnoa/ortho@1"];
+        // Scenes and days have times; the elevation and LiDAR models and the soil have none.
+        let timeless = [
+            "copernicus/dem@1",
+            "pnoa/lidar@1",
+            "pnoa/ortho@1",
+            "soil/rosetta@1",
+        ];
         assert_eq!(op.timed(), !timeless.contains(id), "{id}");
     }
     assert!(Registry::empty().ids().is_empty());

@@ -24,6 +24,9 @@
 //! - `pnoa/lidar@1`: Spain's PNOA-LiDAR as rasters from the IGN's WCS: the height of the
 //!   vegetation (by default) or of the buildings above the ground, or the surface, with no time
 //!   (see [`crate::pnoa`]).
+//! - `soil/rosetta@1`: how the soil holds water (field capacity, wilting point, the water held per
+//!   metre of roots, saturated conductivity) from its sand, silt and clay, through the Rosetta 3
+//!   API, with no time (see [`crate::soil`]).
 //! - `pnoa/ortho@1`: a colour band (red, green, blue; 0 to 255) of the PNOA orthophoto, Spain's
 //!   latest aerial photograph at 25 cm, from the IGN's WMS, with no time (see [`crate::pnoa`]).
 //!
@@ -58,6 +61,7 @@ pub const OPS: &[&str] = &[
     "hls/v2@1",
     "pnoa/lidar@1",
     "pnoa/ortho@1",
+    "soil/rosetta@1",
 ];
 
 pub fn is_connector(op: &str) -> bool {
@@ -73,6 +77,15 @@ pub(crate) const DEFAULT_RESOLUTION: &str = "10m";
 /// What a connector reads over the network: the bytes at a URL (a GET).
 pub trait Fetch: Send + Sync {
     fn get(&self, url: &str) -> Result<Vec<u8>, PluginError>;
+
+    /// The answer to a POST of the JSON `body` to `url`; only HTTP has one.
+    fn post(&self, url: &str, body: &str) -> Result<Vec<u8>, PluginError> {
+        let _ = body;
+        Err(PluginError::new(
+            format!("cannot post to {url} here"),
+            "run it with a build of agrotwin that reads over HTTP",
+        ))
+    }
 }
 
 /// HTTP through GDAL's curl.
@@ -83,6 +96,11 @@ pub struct Http;
 impl Fetch for Http {
     fn get(&self, url: &str) -> Result<Vec<u8>, PluginError> {
         agrotwin_gdal::fetch(url).map_err(|e| PluginError::new(e.detail, e.fix))
+    }
+
+    fn post(&self, url: &str, body: &str) -> Result<Vec<u8>, PluginError> {
+        agrotwin_gdal::post(url, body, "application/json")
+            .map_err(|e| PluginError::new(e.detail, e.fix))
     }
 }
 
@@ -209,7 +227,13 @@ pub fn register(registry: &mut Registry) {
             )))
             .expect("built-in connector");
         registry
-            .register(Arc::new(crate::pnoa::ortho(crate::pnoa::WMS, fetch)))
+            .register(Arc::new(crate::pnoa::ortho(
+                crate::pnoa::WMS,
+                fetch.clone(),
+            )))
+            .expect("built-in connector");
+        registry
+            .register(Arc::new(crate::soil::rosetta(crate::soil::ROSETTA, fetch)))
             .expect("built-in connector");
     }
     #[cfg(not(feature = "gdal"))]
