@@ -464,6 +464,16 @@ const TAGS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "core/allocate@1",
+        &[
+            "allocation",
+            "water allowance",
+            "quota",
+            "deficit irrigation",
+            "monthly budget",
+        ],
+    ),
+    (
         "core/regrid@1",
         &["resample", "resolution", "pixel size", "align", "grid"],
     ),
@@ -887,6 +897,7 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
      "A number for each month of the year, at each step of a layer: the Kc curve of a crop, or the share of water a deficit irrigation strategy gives each month."),
     ("core/water_balance@1", "time", "Soil water balance",
      "The water the crop has taken from the soil, day by day, and when and how much to irrigate: the FAO-56 root-zone balance of crop ET and rain."),
+    ("core/allocate@1", "time", "Water allocation",
     ("core/regrid@1", "raster_projections", "Change pixel size",
      "The same map with larger or smaller squares, or matched to another map so that both line up."),
     ("core/on@1", "interpolation", "Points to map",
@@ -1431,6 +1442,26 @@ fn build() -> Vec<Op> {
                 )
                 .default(json!("depletion"))
                 .reads(&[(json!("Irrigation"), json!("irrigation"))]),
+            ],
+        ),
+        op(
+            "core/allocate@1",
+            &[Temporal],
+            inputs(1, Some(1), &["dose"]),
+            vec![
+                param(
+                    "total",
+                    "The water left of the year's allocation from the first step, in the layer's units (3000 m3/ha is 300 mm).",
+                    json!({"type": "number", "minimum": 0, "examples": [150, 300, 450]}),
+                )
+                .required()
+                .reads(&[(json!("300"), json!(300.0))]),
+                param(
+                    "shares",
+                    "A weight for each month, January first: how the allocation is spread (a deficit strategy's monthly coefficients).",
+                    json!({"type": "array", "items": {"type": "number", "minimum": 0}, "minItems": 12, "maxItems": 12, "examples": [[0, 0, 0, 1, 0.8, 1, 0.25, 0.5, 1, 0.5, 0.1, 0]]}),
+                )
+                .default(json!([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1])),
             ],
         ),
         op(

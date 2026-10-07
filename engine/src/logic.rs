@@ -28,6 +28,13 @@
 //!   irrigated back to field capacity at the step the depletion reaches `raw`. `as: depletion`
 //!   (the default) writes `Dr` after that step's irrigation; `as: irrigation` the depth irrigated
 //!   (0 when none). Unlike the others it writes in the input's units, not 1 or 0.
+//!   deficit strategies. Its input is the dose wanted at each step (a depth), `total` what is
+//!   left of the allocation for the rest of the year from the first step, `shares` a weight for
+//!   each month. At the start of each month that month gets the water left times its share over
+//!   the shares of the months left in the year (so what a month does not use passes on to the
+//!   next ones), each step at most what is left of its month over the steps left in it, and the
+//!   output is the dose kept within that. A new year starts again from `total`. In the input's
+//!   units.
 //! - `core/by_month@1`: a value for each month of the year (`values`, January first, in `units`),
 //!   at each step of its input, by the step's month (UTC): a crop coefficient curve or a monthly
 //!   share of water. Nodata where the input is; the input gives only the steps.
@@ -50,6 +57,7 @@ pub const OPS: &[&str] = &[
     "core/changed@1",
     "core/water_balance@1",
     "core/by_month@1",
+    "core/allocate@1",
 ];
 
 pub fn is_logic(op: &str) -> bool {
@@ -89,6 +97,7 @@ const BY_FIX: &str =
     "write `by` as the least change that counts, a number in the layer's units, e.g. `by: 0.05`";
 const TAW_FIX: &str = "write `taw`, `raw` and `initial` as depths in the layer's units, e.g. `taw: 120, raw: 60` (mm) for an olive grove on a loam";
 const MONTHS_FIX: &str = "write `values` as twelve numbers, January first, e.g. a crop coefficient `[0.65, 0.65, 0.65, 0.6, 0.55, 0.55, 0.5, 0.5, 0.55, 0.6, 0.65, 0.65]`";
+const TOTAL_FIX: &str = "write `total` as the water left of the year's allocation, a depth in the layer's units, e.g. `total: 300` (mm; 3000 m3/ha is 300 mm)";
 const AS_FIX: &str = "write `as: depletion` (the water below field capacity) or `as: irrigation` (the depth to irrigate, with `raw`)";
 
 /// Writes the params of a logic op in their one spelling: `for` as an ISO 8601 duration (`2h` is
@@ -125,10 +134,14 @@ pub fn normalize(out: &mut Node, changed: &mut BTreeMap<String, Rewrite>) -> Res
         "core/latch@1" => &[("set", SET_FIX), ("reset", SET_FIX)],
         "core/changed@1" => &[("by", BY_FIX)],
         "core/water_balance@1" => &[("taw", TAW_FIX), ("raw", TAW_FIX), ("initial", TAW_FIX)],
+        "core/allocate@1" => &[("total", TOTAL_FIX)],
         _ => &[],
     };
     if out.op == "core/by_month@1" {
-        normalize_months(out, changed)?;
+        normalize_months(out, changed, "values", MONTHS_FIX)?;
+    }
+    if out.op == "core/allocate@1" {
+        normalize_months(out, changed, "shares", SHARES_FIX)?;
     }
     if out.op == "core/water_balance@1" {
         if let Some(Value::String(from)) = out.params.get("as").cloned() {
@@ -171,15 +184,20 @@ pub fn normalize(out: &mut Node, changed: &mut BTreeMap<String, Rewrite>) -> Res
     Ok(())
 }
 
-/// `values` of `core/by_month@1` as twelve numbers (`"0.6"` is `0.6`), `units` as written
-/// trimmed.
-fn normalize_months(out: &mut Node, changed: &mut BTreeMap<String, Rewrite>) -> Result<(), Error> {
-    if let Some(given) = out.params.get("values").cloned() {
+/// Twelve numbers, one a month (`values` of `core/by_month@1`, `shares` of `core/allocate@1`;
+/// `"0.6"` is `0.6`), and `units` as written trimmed.
+fn normalize_months(
+    out: &mut Node,
+    changed: &mut BTreeMap<String, Rewrite>,
+    key: &str,
+    fix: &str,
+) -> Result<(), Error> {
+    if let Some(given) = out.params.get(key).cloned() {
         let Value::Array(items) = &given else {
             return Err(invalid(
-                "/params/values",
-                format!("`values` must be a list of twelve numbers, not {given}"),
-                MONTHS_FIX,
+                &format!("/params/{key}"),
+                format!("`{key}` must be a list of twelve numbers, not {given}"),
+                fix,
             ));
         };
         let read: Vec<f64> = items
@@ -193,21 +211,21 @@ fn normalize_months(out: &mut Node, changed: &mut BTreeMap<String, Rewrite>) -> 
                 }
                 .ok_or_else(|| {
                     invalid(
-                        &format!("/params/values/{k}"),
+                        &format!("/params/{key}/{k}"),
                         format!("the value of month {} must be a number, not {v}", k + 1),
-                        MONTHS_FIX,
+                        fix,
                     )
                 })
             })
             .collect::<Result<_, _>>()?;
         if read.len() != 12 {
             return Err(invalid(
-                "/params/values",
+                &format!("/params/{key}"),
                 format!(
-                    "`values` has {} numbers, and a year has 12 months",
+                    "`{key}` has {} numbers, and a year has 12 months",
                     read.len()
                 ),
-                MONTHS_FIX,
+                fix,
             ));
         }
         let to = Value::Array(
@@ -217,14 +235,14 @@ fn normalize_months(out: &mut Node, changed: &mut BTreeMap<String, Rewrite>) -> 
         );
         if items.iter().any(Value::is_string) {
             changed.insert(
-                "values".into(),
+                key.into(),
                 Rewrite {
                     from: given.to_string(),
                     to: to.to_string(),
                 },
             );
         }
-        out.params.insert("values".into(), to);
+        out.params.insert(key.into(), to);
     }
     if let Some(Value::String(from)) = out.params.get("units").cloned() {
         let to = from.trim().to_string();
@@ -287,6 +305,7 @@ pub fn infer(node: &Node, input: &Spec) -> Result<Spec, Error> {
             }
         }
         "core/water_balance@1" => return infer_balance(node, input),
+        "core/allocate@1" => return infer_allocate(node, input),
         "core/by_month@1" => {
             if !node.params.contains_key("values") {
                 return Err(invalid(
@@ -407,6 +426,95 @@ fn infer_balance(node: &Node, input: &Spec) -> Result<Spec, Error> {
     })
 }
 
+/// The spec of `core/allocate@1`: the dose kept within the allocation, in the input's units.
+fn infer_allocate(node: &Node, input: &Spec) -> Result<Spec, Error> {
+    let depth = crate::units::Unit::parse("mm").expect("mm is a unit");
+    if !crate::units::Unit::parse(&input.units).is_ok_and(|u| u.compatible(&depth)) {
+        return Err(invalid(
+            "/inputs/0",
+            format!(
+                "`core/allocate@1` spreads a dose, a depth at each step, and its input is in `{}`",
+                input.units
+            ),
+            "give it the dose wanted at each step, in mm (the output of core/water_balance@1 with `as: irrigation`, or a net dose formula)",
+        ));
+    }
+    let total = number(node, "total", TOTAL_FIX)?.ok_or_else(|| {
+        invalid(
+            "/params/total",
+            "`core/allocate@1` needs `total`, the water left of the year's allocation",
+            TOTAL_FIX,
+        )
+    })?;
+    if total < 0.0 {
+        return Err(invalid(
+            "/params/total",
+            "`total` cannot be negative",
+            TOTAL_FIX,
+        ));
+    }
+    if let Some(shares) = node.params.get("shares").and_then(Value::as_array) {
+        if shares.iter().any(|s| s.as_f64().is_some_and(|s| s < 0.0)) {
+            return Err(invalid(
+                "/params/shares",
+                "a month's share cannot be negative",
+                SHARES_FIX,
+            ));
+        }
+    }
+    Ok(Spec {
+        variable: Some("irrigation".to_string()),
+        units: input.units.clone(),
+        ..infer_steps(input)
+    })
+}
+
+/// The dose of each step kept within a yearly allocation, as `core/allocate@1` spreads it:
+/// `doses` one value a step at `times` (steps of `freq`, a day when none), `total` what is left
+/// of the allocation from the first step, `shares` one weight a month.
+pub fn allocate(
+    doses: &[f64],
+    times: &[i64],
+    freq: Option<&str>,
+    total: f64,
+    shares: &[f64; 12],
+) -> Vec<f64> {
+    let step = freq.and_then(|f| Freq::parse(f).ok());
+    let mut out = Vec::with_capacity(doses.len());
+    let mut left = total;
+    let (mut year, mut month) = (i64::MIN, 0usize);
+    let (mut budget, mut used) = (0.0, 0.0);
+    for (&dose, &t) in doses.iter().zip(times) {
+        let (y, m, end) = crate::time::month_span(t);
+        let new_year = y != year;
+        if new_year {
+            (year, left) = (y, total);
+        }
+        if new_year || m != month {
+            month = m;
+            let ahead: f64 = shares[m - 1..].iter().sum();
+            budget = if ahead > 0.0 {
+                left * shares[m - 1] / ahead
+            } else {
+                0.0
+            };
+            used = 0.0;
+        }
+        if dose.is_nan() {
+            out.push(f64::NAN);
+            continue;
+        }
+        let length = step.map_or(86_400, |f| (f.next(t) - t).max(1));
+        let steps_left = ((end - t) as f64 / length as f64).ceil().max(1.0);
+        let cap = ((budget - used) / steps_left).max(0.0);
+        let given = dose.max(0.0).min(cap);
+        used += given;
+        left -= given;
+        out.push(given);
+    }
+    out
+}
+
 fn bad(detail: String, fix: &str) -> exec::Error {
     exec::Error {
         code: exec::Code::BadInput,
@@ -509,6 +617,30 @@ pub fn run(
                     .iter()
                     .map(|&x| if x.is_nan() { f64::NAN } else { v })
                     .collect();
+                out.push(Raster::new(raster.width, raster.height, data)?);
+            }
+        }
+        "core/allocate@1" => {
+            let total = param("total").unwrap_or(0.0);
+            let mut shares = [1.0; 12];
+            if let Some(given) = node.params.get("shares").and_then(Value::as_array) {
+                for (s, v) in shares.iter_mut().zip(given) {
+                    *s = v.as_f64().unwrap_or(0.0);
+                }
+            }
+            // Pixel by pixel along the steps.
+            let mut columns = vec![vec![0.0; steps.len()]; cells];
+            for (k, raster) in steps.iter().enumerate() {
+                for (c, v) in raster.data.iter().enumerate() {
+                    columns[c][k] = *v;
+                }
+            }
+            let given: Vec<Vec<f64>> = columns
+                .iter()
+                .map(|doses| allocate(doses, times, freq, total, &shares))
+                .collect();
+            for (k, raster) in steps.iter().enumerate() {
+                let data = given.iter().map(|g| g[k]).collect();
                 out.push(Raster::new(raster.width, raster.height, data)?);
             }
         }
@@ -719,6 +851,32 @@ mod tests {
             &over(&by, &[1.0, 1.2, 1.5, 0.9, 0.9], &t, None),
             &[0.0, 0.0, 1.0, 1.0, 0.0],
         );
+    }
+
+    #[test]
+    fn an_allocation_is_spread_over_the_months_left() {
+        let day = 86_400;
+        // 1 to 30 November, 1 to 31 December (2025): two months of 10 mm wanted a day.
+        let start = crate::time::parse_time("2025-11-01").unwrap();
+        let times: Vec<i64> = (0..61).map(|k| start + k * day).collect();
+        let doses = vec![10.0; 61];
+        let mut shares = [0.0; 12];
+        shares[10] = 1.0;
+        shares[11] = 3.0;
+        let given = allocate(&doses, &times, Some("P1D"), 120.0, &shares);
+        // November gets a quarter of 120 mm, a day at a time: 1 mm a day.
+        assert!(given[..30].iter().all(|g| (g - 1.0).abs() < 1e-9));
+        // December the rest, 90 mm over 31 days.
+        assert!((given[30..].iter().sum::<f64>() - 90.0).abs() < 1e-9);
+        // What a month does not use passes on: November wanting only 0.5 mm a day.
+        let mut light = doses.clone();
+        light[..30].fill(0.5);
+        let given = allocate(&light, &times, Some("P1D"), 120.0, &shares);
+        assert!((given[30..].iter().sum::<f64>() - 105.0).abs() < 1e-9);
+        // A new year starts again from the total.
+        let next = crate::time::parse_time("2026-01-01").unwrap();
+        let g = allocate(&[10.0], &[next], Some("P1D"), 31.0, &[1.0; 12]);
+        assert!((g[0] - 31.0 / 12.0 / 31.0).abs() < 1e-9);
     }
 
     #[test]

@@ -35,6 +35,17 @@ pub fn month_of(t: i64) -> usize {
     civil_from_days(t.div_euclid(DAY)).1 as usize
 }
 
+/// The year and the month (1 to 12, UTC) of an instant, and the start of the next month.
+pub fn month_span(t: i64) -> (i64, usize, i64) {
+    let (y, m, _) = civil_from_days(t.div_euclid(DAY));
+    let next = if m == 12 {
+        days_from_civil(y + 1, 1, 1)
+    } else {
+        days_from_civil(y, m + 1, 1)
+    };
+    (y, m as usize, next * DAY)
+}
+
 /// Reads an instant: an ISO 8601 date (`2026-03-01`) or date-time (`2026-03-01T06:00`,
 /// `2026-03-01 06:00:00`, `2026-03-01T08:00:00+02:00`, `20260301T060000Z`). A time with no offset
 /// is UTC. Returns seconds since the epoch.
