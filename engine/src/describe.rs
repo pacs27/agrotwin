@@ -275,7 +275,7 @@ pub const GROUPS: &[(&str, &str, &str, &str)] = &[
         "irrigation",
         "raster",
         "Irrigation",
-        "How the water reaches the crop: a drip sector solved with EPANET, dripper by dripper, over the ground's elevation.",
+        "How the water reaches the crop: drip sectors, centre pivots and lateral moves solved with EPANET over the ground's elevation.",
     ),
     (
         "raster_projections",
@@ -2334,12 +2334,14 @@ pub fn connector_ops() -> &'static [Op] {
     OPS.get_or_init(build_connectors)
 }
 
-/// The `terrain/*` ops ([`crate::hydro`]) and `hydraulics/drip@1` ([`crate::drip`]).
+/// The `terrain/*` ops ([`crate::hydro`]) and the `hydraulics/*` ops ([`crate::drip`],
+/// [`crate::machine`]).
 pub fn terrain_ops() -> &'static [Op] {
     static OPS: OnceLock<Vec<Op>> = OnceLock::new();
     OPS.get_or_init(|| {
         let mut ops = crate::hydro::docs();
         ops.extend(crate::drip::docs());
+        ops.extend(crate::machine::docs());
         ops
     })
 }

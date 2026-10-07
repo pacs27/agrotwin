@@ -245,6 +245,7 @@ impl Registry {
         crate::connectors::register(&mut registry);
         crate::hydro::register(&mut registry);
         crate::drip::register(&mut registry);
+        crate::machine::register(&mut registry);
         for flow in crate::flow::builtin() {
             registry
                 .register_flow(flow.clone())

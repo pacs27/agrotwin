@@ -31,6 +31,7 @@ pub mod kriging;
 pub mod landsat;
 pub mod live;
 pub mod logic;
+pub mod machine;
 pub mod map_page;
 pub mod modbus;
 pub mod model;

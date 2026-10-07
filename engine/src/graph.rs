@@ -1299,6 +1299,7 @@ pub fn normalize_node(
     }
     crate::hydro::normalize(&mut out, &mut changed);
     crate::drip::normalize(&mut out, &mut changed)?;
+    crate::machine::normalize(&mut out, &mut changed)?;
     Ok((out, changed))
 }
 
