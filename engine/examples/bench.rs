@@ -123,6 +123,12 @@ const CASES: &[(&str, &str)] = &[
   - { id: out, op: core/regions@1, inputs: [c], params: { value: 1, min_area: 20 } }",
     ),
     (
+        "regions of a filter",
+        "  - { id: f, op: core/focal@1, inputs: [b], params: { radius: 5, stat: std } }
+  - { id: c, op: core/expr@1, inputs: [f], params: { expr: \"f > 3\" } }
+  - { id: out, op: core/regions@1, inputs: [c], params: { value: 1, min_area: 20 } }",
+    ),
+    (
         "aggregate zones",
         "  - { id: z, op: core/reclassify@1, inputs: [b], params: { table: [{ max: 40, value: 1 }, { min: 40, max: 60, value: 2 }, { min: 60, value: 3 }] } }
   - { id: mean, op: core/aggregate@1, inputs: [a, z], params: { dim: space, to: zones, stat: mean } }

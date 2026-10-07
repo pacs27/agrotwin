@@ -661,57 +661,89 @@ pub fn landforms(dem: &Dem, search: usize, flat: f64) -> Vec<f64> {
         [3, 3, 0, 0, 0, 0, 0, 0, 0],
         [2, 0, 0, 0, 0, 0, 0, 0, 0],
     ];
-    let (w, h) = (dem.width as isize, dem.height as isize);
+    let (w, h) = (dem.width, dem.height);
     let steps: [f64; 8] = std::array::from_fn(|k| dem.step(k));
-    crate::exec::by_chunks(dem.len(), |pixels| {
-        pixels
-            .map(|i| {
-                let z = dem.z[i];
-                if z.is_nan() {
-                    return f64::NAN;
+    // Row by row on every core. Within a row, each line goes out one step at a time for every
+    // pixel of the row at once: the pixels read at one step lie side by side in the data,
+    // instead of a whole line per pixel that jumps a row at each step. Each pixel does the same
+    // sums as one line at a time would.
+    let rows = crate::exec::parallel(h, |r0| -> Result<Vec<f64>, ()> {
+        let here = &dem.z[r0 * w..(r0 + 1) * w];
+        let mut up = vec![0u8; w];
+        let mut down = vec![0u8; w];
+        let mut zenith = vec![0.0f64; w];
+        let mut nadir = vec![0.0f64; w];
+        let mut seen_up = vec![false; w];
+        let mut seen_down = vec![false; w];
+        for k in 0..8 {
+            zenith.fill(0.0);
+            nadir.fill(0.0);
+            seen_up.fill(false);
+            seen_down.fill(false);
+            for d in 1..=search as isize {
+                let r = r0 as isize + d * DY[k];
+                if r < 0 || r >= h as isize {
+                    break;
                 }
-                let (r0, c0) = ((i / dem.width) as isize, (i % dem.width) as isize);
-                let (mut up, mut down) = (0usize, 0usize);
-                for k in 0..8 {
-                    let (mut zenith, mut nadir) = (0.0f64, 0.0f64);
-                    let (mut seen_up, mut seen_down) = (false, false);
-                    // How far the line stays inside the raster, and its step in the data.
-                    let room = |step: isize, at: isize, n: isize| match step {
-                        1 => n - 1 - at,
-                        -1 => at,
-                        _ => isize::MAX,
-                    };
-                    let reach = (search as isize)
-                        .min(room(DX[k], c0, w))
-                        .min(room(DY[k], r0, h));
-                    let stride = DY[k] * w + DX[k];
-                    for d in 1..=reach {
-                        let z2 = dem.z[(i as isize + d * stride) as usize];
-                        if z2.is_nan() {
-                            continue;
-                        }
-                        let slope = (z2 - z) / (d as f64 * steps[k]);
-                        if slope > zenith {
-                            zenith = slope;
-                            seen_up = true;
-                        }
-                        if slope < nadir {
-                            nadir = slope;
-                            seen_down = true;
-                        }
+                let line = &dem.z[r as usize * w..(r as usize + 1) * w];
+                let shift = d * DX[k];
+                // The columns whose line is still inside the raster at this step.
+                let (from, to) = match DX[k] {
+                    1 => (0, (w as isize - shift).max(0) as usize),
+                    -1 => ((-shift).min(w as isize) as usize, w),
+                    _ => (0, w),
+                };
+                let run = d as f64 * steps[k];
+                for c in from..to {
+                    let z = here[c];
+                    let z2 = line[(c as isize + shift) as usize];
+                    if z.is_nan() || z2.is_nan() {
+                        continue;
                     }
-                    let a_up = if seen_up { zenith.atan() } else { 0.0 };
-                    let a_down = if seen_down { (-nadir).atan() } else { 0.0 };
-                    if a_up - a_down > flat {
-                        up += 1;
-                    } else if a_up - a_down < -flat {
-                        down += 1;
+                    // A rise well inside what the line has already seen (by far more than a
+                    // division rounds) changes neither end: no need to divide.
+                    let rise = z2 - z;
+                    if rise < zenith[c] * run * (1.0 - 1e-9) && rise > nadir[c] * run * (1.0 - 1e-9)
+                    {
+                        continue;
+                    }
+                    let slope = rise / run;
+                    if slope > zenith[c] {
+                        zenith[c] = slope;
+                        seen_up[c] = true;
+                    }
+                    if slope < nadir[c] {
+                        nadir[c] = slope;
+                        seen_down[c] = true;
                     }
                 }
-                f64::from(CLASS[down][up])
+            }
+            for c in 0..w {
+                let a_up = if seen_up[c] { zenith[c].atan() } else { 0.0 };
+                let a_down = if seen_down[c] {
+                    (-nadir[c]).atan()
+                } else {
+                    0.0
+                };
+                if a_up - a_down > flat {
+                    up[c] += 1;
+                } else if a_up - a_down < -flat {
+                    down[c] += 1;
+                }
+            }
+        }
+        Ok((0..w)
+            .map(|c| {
+                if here[c].is_nan() {
+                    f64::NAN
+                } else {
+                    f64::from(CLASS[down[c] as usize][up[c] as usize])
+                }
             })
-            .collect()
+            .collect())
     })
+    .expect("never fails");
+    rows.concat()
 }
 
 /// The topographic position index: each pixel's elevation minus the mean of the pixels within
@@ -1509,6 +1541,110 @@ mod tests {
             width: 5,
             height: 5,
             res: 10.0,
+        }
+    }
+
+    /// [`landforms`] as first written: one line of one pixel at a time.
+    fn landforms_one_by_one(dem: &Dem, search: usize, flat: f64) -> Vec<f64> {
+        const CLASS: [[u8; 9]; 9] = [
+            [1, 1, 1, 8, 8, 9, 9, 9, 10],
+            [1, 1, 8, 8, 8, 9, 9, 9, 0],
+            [1, 4, 6, 6, 7, 7, 9, 0, 0],
+            [4, 4, 6, 6, 6, 7, 0, 0, 0],
+            [4, 4, 5, 6, 6, 0, 0, 0, 0],
+            [3, 3, 5, 5, 0, 0, 0, 0, 0],
+            [3, 3, 3, 0, 0, 0, 0, 0, 0],
+            [3, 3, 0, 0, 0, 0, 0, 0, 0],
+            [2, 0, 0, 0, 0, 0, 0, 0, 0],
+        ];
+        let (w, h) = (dem.width as isize, dem.height as isize);
+        let steps: [f64; 8] = std::array::from_fn(|k| dem.step(k));
+        crate::exec::by_chunks(dem.len(), |pixels| {
+            pixels
+                .map(|i| {
+                    let z = dem.z[i];
+                    if z.is_nan() {
+                        return f64::NAN;
+                    }
+                    let (r0, c0) = ((i / dem.width) as isize, (i % dem.width) as isize);
+                    let (mut up, mut down) = (0usize, 0usize);
+                    for k in 0..8 {
+                        let (mut zenith, mut nadir) = (0.0f64, 0.0f64);
+                        let (mut seen_up, mut seen_down) = (false, false);
+                        // How far the line stays inside the raster, and its step in the data.
+                        let room = |step: isize, at: isize, n: isize| match step {
+                            1 => n - 1 - at,
+                            -1 => at,
+                            _ => isize::MAX,
+                        };
+                        let reach = (search as isize)
+                            .min(room(DX[k], c0, w))
+                            .min(room(DY[k], r0, h));
+                        let stride = DY[k] * w + DX[k];
+                        for d in 1..=reach {
+                            let z2 = dem.z[(i as isize + d * stride) as usize];
+                            if z2.is_nan() {
+                                continue;
+                            }
+                            let slope = (z2 - z) / (d as f64 * steps[k]);
+                            if slope > zenith {
+                                zenith = slope;
+                                seen_up = true;
+                            }
+                            if slope < nadir {
+                                nadir = slope;
+                                seen_down = true;
+                            }
+                        }
+                        let a_up = if seen_up { zenith.atan() } else { 0.0 };
+                        let a_down = if seen_down { (-nadir).atan() } else { 0.0 };
+                        if a_up - a_down > flat {
+                            up += 1;
+                        } else if a_up - a_down < -flat {
+                            down += 1;
+                        }
+                    }
+                    f64::from(CLASS[down][up])
+                })
+                .collect()
+        })
+    }
+
+    #[test]
+    fn landforms_row_by_row_are_landforms_line_by_line() {
+        let (w, h) = (41, 29);
+        let mut state = 13u64;
+        let z: Vec<f64> = (0..w * h)
+            .map(|i| {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let u = (state >> 33) as f64 / f64::from(1u32 << 31);
+                let (x, y) = ((i % w) as f64, (i / w) as f64);
+                if u < 0.03 {
+                    f64::NAN
+                } else {
+                    20.0 * (x / 6.0).sin() * (y / 5.0).cos() + u
+                }
+            })
+            .collect();
+        let d = Dem {
+            z: &z,
+            width: w,
+            height: h,
+            res: 5.0,
+        };
+        for search in [1, 3, 12, 60] {
+            let (fast, slow) = (
+                landforms(&d, search, 1f64.to_radians()),
+                landforms_one_by_one(&d, search, 1f64.to_radians()),
+            );
+            for (k, (a, b)) in fast.iter().zip(&slow).enumerate() {
+                assert!(
+                    a == b || (a.is_nan() && b.is_nan()),
+                    "search {search} pixel {k}"
+                );
+            }
         }
     }
 

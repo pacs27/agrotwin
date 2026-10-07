@@ -313,6 +313,8 @@ struct Run<'a> {
     /// Size for a node that has none of its own and is asked for directly.
     fallback: Shape,
     force_halo: Option<usize>,
+    /// Side of the tiles a run is cut into.
+    tile: usize,
     plugins: &'a Registry,
     specs: &'a HashMap<String, Spec>,
 }
@@ -644,6 +646,7 @@ pub fn execute(
         shapes,
         fallback,
         force_halo: options.force_halo,
+        tile: options.tile.max(1),
         plugins: &options.plugins,
         specs: &specs,
     };
@@ -2400,6 +2403,50 @@ impl Run<'_> {
         }
     }
 
+    /// The values of every input of `node` over the whole `(width, height)` grid, computed tile
+    /// by tile on every core (a global op reads its inputs whole).
+    fn whole_inputs(
+        &self,
+        node: &Node,
+        (w, h): Shape,
+    ) -> Result<Vec<std::sync::Arc<Vec<f64>>>, Error> {
+        let tile = self.tile;
+        let tiles: Vec<Region> = (0..h)
+            .step_by(tile)
+            .flat_map(|y| {
+                (0..w).step_by(tile).map(move |x| Region {
+                    x0: x,
+                    y0: y,
+                    x1: (x + tile).min(w),
+                    y1: (y + tile).min(h),
+                })
+            })
+            .collect();
+        if tiles.len() <= 1 {
+            let all = Region {
+                x0: 0,
+                y0: 0,
+                x1: w,
+                y1: h,
+            };
+            return self.inputs_of(node, all, &mut HashMap::new());
+        }
+        let done = parallel(tiles.len(), |t| {
+            self.inputs_of(node, tiles[t], &mut HashMap::new())
+        })?;
+        let mut whole: Vec<Vec<f64>> = vec![vec![f64::NAN; w * h]; node.inputs.len()];
+        for (region, cols) in tiles.iter().zip(done) {
+            for (target, values) in whole.iter_mut().zip(cols) {
+                for row in 0..region.height() {
+                    let at = (region.y0 + row) * w + region.x0;
+                    target[at..at + region.width()]
+                        .copy_from_slice(&values[row * region.width()..(row + 1) * region.width()]);
+                }
+            }
+        }
+        Ok(whole.into_iter().map(std::sync::Arc::new).collect())
+    }
+
     /// The whole result of global node `i`, computed the first time it is asked for.
     fn whole_of(&self, i: usize) -> Result<std::sync::Arc<Vec<f64>>, Error> {
         // Held while computing: the other tiles wait for it instead of computing it again, so
@@ -2432,18 +2479,18 @@ impl Run<'_> {
             }
             op if crate::code::is_code(op) => {
                 let (w, h) = self.shape(i);
-                let cols = self.inputs_of(node, all((w, h)), &mut memo)?;
+                let cols = self.whole_inputs(node, (w, h))?;
                 let layers: Vec<&[f64]> = cols.iter().map(|c| c.as_slice()).collect();
                 crate::code::run(node, &layers, w, h, &self.specs[&node.id])?
             }
             "core/clean@1" => {
                 let (points, how) = &self.cleans[&i];
-                let input = self.inputs_of(node, all(self.shape(i)), &mut memo)?;
+                let input = self.whole_inputs(node, self.shape(i))?;
                 crate::points::clean(points, &input[0], *how)
             }
             "core/regions@1" => {
                 let (w, h) = self.shape(i);
-                let input = self.inputs_of(node, all((w, h)), &mut memo)?;
+                let input = self.whole_inputs(node, (w, h))?;
                 let value = node
                     .params
                     .get("value")
@@ -2460,7 +2507,7 @@ impl Run<'_> {
                 crate::rasterops::regions(&input[0], w, h, value, min_pixels)
             }
             "core/management_zones@1" => {
-                let cols = self.inputs_of(node, all(self.shape(i)), &mut memo)?;
+                let cols = self.whole_inputs(node, self.shape(i))?;
                 let layers: Vec<&[f64]> = cols.iter().map(|c| c.as_slice()).collect();
                 let n = graph::zone_count(node)?;
                 crate::zones::management_zones(&layers, n).map_err(|why| {
@@ -2490,7 +2537,7 @@ impl Run<'_> {
                 // A per-zone result back on its zones' grid.
                 let j = self.index[node.inputs[0].as_str()];
                 let agg = &self.graph.nodes[j];
-                let cols = self.inputs_of(agg, all(self.shape(j)), &mut memo)?;
+                let cols = self.whole_inputs(agg, self.shape(j))?;
                 let mut zonal = Zonal::default();
                 zonal.add(&cols[0], &cols[1]);
                 let (labels, per_zone) = zonal.finish(&self.stats[&j]);
