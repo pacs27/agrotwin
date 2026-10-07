@@ -1052,12 +1052,27 @@ function open(graph: Graph, what: string, file?: string): void {
 
 /** A twin from this computer: the server cannot write it back, so Save downloads it. */
 export async function openFile(file: File): Promise<void> {
+  await openText(await file.text(), file.name);
+}
+
+/** A twin someone sent as text (a chat message, the clipboard), opened like a file from this computer. */
+export async function openText(text: string, name: string): Promise<void> {
   try {
-    const graph = await api.load(await file.text());
+    const graph = await api.load(text);
     state.twinFile = false;
-    open(graph, `${file.name} (Save downloads it)`, file.name);
+    open(graph, `${name} (Save downloads it)`, name);
   } catch (err) {
     status(err instanceof ApiError ? `${err.error.code}: ${err.error.detail}` : String(err), "bad");
+  }
+}
+
+/** The twin open as the engine writes it, to send to someone; undefined (said in the status bar) if it cannot. */
+export async function twinText(): Promise<string | undefined> {
+  try {
+    return (await api.dump(toIr(state.graph))).text;
+  } catch (e) {
+    status(e instanceof ApiError ? `${e.error.code}: ${e.error.detail}` : String(e), "bad");
+    return undefined;
   }
 }
 

@@ -1,5 +1,5 @@
-// The top bar: the brand, the twin's file (new, the twin open by name, save), the scenario on show and the colour
-// scheme.
+// The top bar: the brand, the twin's file (new, the twin open by name, save, share), the scenario on show and the
+// colour scheme.
 
 import {
   ActionIcon,
@@ -27,6 +27,7 @@ import {
   IconSun,
 } from "@tabler/icons-react";
 import { openEmpty, runAll, save, showScenario, type State } from "../store";
+import { ShareMenu } from "./ShareMenu";
 import { TwinPicker } from "./TwinPicker";
 
 const mod = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl";
@@ -87,6 +88,7 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
             {state.twinFile ? "Save" : "Download"}
           </Button>
         </Tooltip>
+        <ShareMenu state={state} />
         {state.dirty && state.graph.nodes.length > 0 && (
           <Badge variant="dot" color="orange" size="sm" visibleFrom="sm">
             unsaved

@@ -18,6 +18,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import {
   IconCheck,
+  IconClipboard,
   IconChevronDown,
   IconFileUpload,
   IconFolderOpen,
@@ -25,7 +26,8 @@ import {
   IconPlus,
   IconSearch,
 } from "@tabler/icons-react";
-import { listTwins, newTwin, openFile, openTwin, renameTwin, type State } from "../store";
+import { twinFromText } from "../share";
+import { listTwins, newTwin, openFile, openText, openTwin, renameTwin, status, type State } from "../store";
 
 const EXT = ".twin.yaml";
 const bare = (f: string) => (f.endsWith(EXT) ? f.slice(0, -EXT.length) : f);
@@ -116,6 +118,20 @@ export function TwinPicker({ state, careful }: Props) {
   if (renaming && current && renaming.file === current && !opened) {
     return <Box w={240}>{renameInput(current, "xs")}</Box>;
   }
+
+  // A twin someone sent as a message (Share ▸ WhatsApp, Copy as text), copied from the chat.
+  const fromClipboard = async () => {
+    setOpened(false);
+    let text = "";
+    try {
+      text = twinFromText(await navigator.clipboard.readText());
+    } catch (e) {
+      status(`Could not read the clipboard: ${(e as Error).message}`, "bad");
+      return;
+    }
+    if (!text) return status("The clipboard is empty: copy the whole message with the twin first.", "bad");
+    careful("Open the twin in the clipboard?", () => void openText(text, "the twin from the clipboard"));
+  };
 
   const renameCurrent = () => {
     if (!current) return;
@@ -222,6 +238,12 @@ export function TwinPicker({ state, careful }: Props) {
                 </UnstyledButton>
               )}
             </FileButton>
+            <UnstyledButton onClick={fromClipboard} className="twin-row-open">
+              <Group gap={8} wrap="nowrap">
+                <IconClipboard size={14} />
+                <Text size="sm">From the clipboard (a twin someone sent)</Text>
+              </Group>
+            </UnstyledButton>
           </Box>
         </Popover.Dropdown>
       </Popover>
