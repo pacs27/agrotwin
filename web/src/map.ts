@@ -15,6 +15,7 @@ import {
   boundsOfRaster,
   cellAt,
   cellCorners,
+  colourOf,
   paint,
   scaleOf,
   valueText,
@@ -128,6 +129,7 @@ export class ResultMap {
       this.map.addSource("draft", { type: "geojson", data: EMPTY });
       this.map.addSource("handles", { type: "geojson", data: EMPTY });
       this.map.addSource("marks", { type: "geojson", data: EMPTY });
+      this.map.addSource("dots", { type: "geojson", data: EMPTY });
       this.map.addLayer({
         id: "fields-fill",
         type: "fill",
@@ -154,6 +156,17 @@ export class ResultMap {
           "circle-color": "#ffd166",
           "circle-stroke-color": "#1b1b1b",
           "circle-stroke-width": 1,
+        },
+      });
+      // A points layer (each dripper of a network): a dot at each point in the colour of its value.
+      this.map.addLayer({
+        id: "dots",
+        type: "circle",
+        source: "dots",
+        paint: {
+          "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 1.5, 17, 3, 20, 6],
+          "circle-color": ["get", "colour"],
+          "circle-opacity": this.opacity,
         },
       });
       // The pixel under the pointer: a dark edge inside a light one reads on any colour.
@@ -264,6 +277,7 @@ export class ResultMap {
   /** How much the values hide of the map under them, from 0 to 1. */
   setOpacity(opacity: number): void {
     this.opacity = opacity;
+    if (this.map.getLayer("dots")) this.map.setPaintProperty("dots", "circle-opacity", opacity);
     if (this.shown?.marks) return;
     for (const id of this.sources) this.map.setPaintProperty(id, "raster-opacity", this.opacity);
   }
@@ -443,6 +457,7 @@ export class ResultMap {
       (this.map.getSource(`values-${i}`) as ImageSource | undefined)?.updateImage({ image });
     });
     this.source("marks").setData((shown.marks ? marksOf(shown, k) : EMPTY) as never);
+    this.source("dots").setData((shown.raster.step === 0 ? dotsOf(shown, k) : EMPTY) as never);
     this.probe.hidden = true;
     this.onShow({ layer: shown.layer, units: shown.units, scale: shown.scale, times: shown.raster.times, time: k });
   }
@@ -450,6 +465,7 @@ export class ResultMap {
   /** Outlines the pixel under the pointer and says its value; `undefined` when the pointer left. */
   private hover(at: [number, number] | undefined, point?: { x: number; y: number }): void {
     const shown = this.shown;
+    if (shown?.raster.step === 0) return this.hoverDot(shown, point);
     const cell = shown && at ? cellAt(shown.blocks, at) : undefined;
     if (!shown || !cell || !point) {
       this.probe.hidden = true;
@@ -472,6 +488,31 @@ export class ResultMap {
     this.probe.hidden = false;
   }
 
+  /** Says the value of the point under the pointer of a points layer. */
+  private hoverDot(shown: Shown, point?: { x: number; y: number }): void {
+    const near = point
+      ? this.map.queryRenderedFeatures(
+          [
+            [point.x - 4, point.y - 4],
+            [point.x + 4, point.y + 4],
+          ],
+          { layers: ["dots"] },
+        )[0]
+      : undefined;
+    const v = near?.properties?.value as number | undefined;
+    if (!point || v === undefined) {
+      this.probe.hidden = true;
+      return;
+    }
+    const units = shown.units ? ` <span>${esc(shown.units)}</span>` : "";
+    const t = shown.raster.times[shown.time];
+    const when = t ? ` · ${t.slice(0, 16).replace("T", " ")}` : "";
+    this.probe.innerHTML = `<b>${esc(valueText(v))}</b>${units}<small>${esc(shown.layer)}${esc(when)}</small>`;
+    this.probe.classList.remove("nodata");
+    this.probe.style.transform = `translate(${point.x + 14}px, ${point.y + 14}px)`;
+    this.probe.hidden = false;
+  }
+
   clear(): void {
     this.shown = undefined;
     for (const id of this.sources) {
@@ -480,6 +521,7 @@ export class ResultMap {
     }
     this.sources = [];
     if (this.map.getSource("marks")) this.source("marks").setData(EMPTY as never);
+    if (this.map.getSource("dots")) this.source("dots").setData(EMPTY as never);
     this.hover(undefined);
     this.onShow(undefined);
   }
@@ -546,6 +588,22 @@ function marksOf(shown: Shown, k: number): Fc {
       features.push({ type: "Feature", properties: { value: v }, geometry: { type: "Point", coordinates: at } });
     }
   }
+  return { type: "FeatureCollection", features };
+}
+
+/** A points layer's points at time `k`, each with its value and colour; nodata ones left out. */
+function dotsOf(shown: Shown, k: number): Fc {
+  const values = shown.raster.steps[k];
+  const features: unknown[] = [];
+  shown.raster.lattice.forEach((at, i) => {
+    const c = colourOf(shown.scale, values[i]);
+    if (!c) return;
+    features.push({
+      type: "Feature",
+      properties: { value: values[i], colour: `rgb(${c[0]},${c[1]},${c[2]})` },
+      geometry: { type: "Point", coordinates: at },
+    });
+  });
   return { type: "FeatureCollection", features };
 }
 

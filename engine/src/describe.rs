@@ -2457,6 +2457,7 @@ pub fn terrain_ops() -> &'static [Op] {
 }
 
 fn plugin_op(registry: &Registry, id: &str) -> Option<Op> {
+        ops.extend(crate::pipes::docs());
     if let Some(op) = connector_ops().iter().find(|o| o.op == id) {
         return Some(op.clone());
     }

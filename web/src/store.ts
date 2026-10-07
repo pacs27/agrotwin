@@ -330,6 +330,19 @@ export function steps(): Record<string, Step> {
   return out;
 }
 
+/** The values of a points layer at its last time, in words: the one value, or how many and their range. */
+function pointsText(raster: Raster, id: string): string {
+  const values = Array.from(raster.steps[raster.steps.length - 1]).filter(Number.isFinite);
+  const units = state.specs[id]?.units;
+  const tail = units && units !== "1" ? ` ${unitsWords(units) ?? units}` : "";
+  const fmt = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits: Math.abs(v) >= 100 ? 0 : 3 });
+  if (!values.length) return "No value";
+  if (values.length === 1) return `${fmt(values[0])}${tail}`;
+  const lo = values.reduce((a, b) => Math.min(a, b));
+  const hi = values.reduce((a, b) => Math.max(a, b));
+  return `${values.length.toLocaleString()} points: ${fmt(lo)} – ${fmt(hi)}${tail}`;
+}
+
 /** A thumbnail of the last time of a raster, as a data URL, and its range in words. */
 function thumbnail(raster: Raster, id: string): { thumb?: string; range: string } {
   const units = state.specs[id]?.units;
@@ -363,7 +376,8 @@ async function compute(id: string): Promise<Result> {
     }
     const answer = await api.view(toIr(state.graph), id, state.scenario);
     const raster = decode(answer);
-    const r: Result = { sig, raster, ...thumbnail(raster, id) };
+    // A points layer (each dripper of a network) says its values in words; the map draws its dots.
+    const r: Result = { sig, raster, ...(raster.step === 0 ? { value: pointsText(raster, id) } : thumbnail(raster, id)) };
     state.results = { ...state.results, [id]: r };
     state.report = { ...state.report, ...answer.report };
     return r;

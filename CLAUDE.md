@@ -19,6 +19,7 @@ Declarative agronomic digital twin. Data are **layers** (variable + units + doma
 9. **Heavy kernels start as Python plugins and move to Rust only after profiling.**
 10. **Conformance suite** (`tests/conformance/`) is shared by every binding; a binding is done when it passes all of it.
 11. **Local-first sharing.** Flows and models are shared through HuggingFace and always run locally with the user's own keys; no own server required.
+12. **One node, one function.** The app exists to build twins simply: versatile and intuitive, efficient, feeding back on themselves. Every op does one thing and is reusable in any twin: a Sentinel-2 node fetches imagery, an EPANET node solves a pipe network, a layout node lays one out, a uniformity node measures it. Never a node that lays, solves and reports at once, nor an `as:` that picks between unrelated results (a choice of statistic over one result, like `stat: mean|max`, is fine). Something bigger is a chain of single-purpose nodes, or a flow (`flow:`) that bundles them and can always be split back into them; examples show every step as a node. When an old op does several things, add the single-purpose ops beside it (never edit `@1`) and move the examples to them.
 
 ## Planned layout
 

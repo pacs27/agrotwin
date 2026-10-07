@@ -11,8 +11,9 @@ import { esc } from "./html";
 export interface ViewAnswer {
   width: number;
   height: number;
+  /** Pixels a side of each block; 0 for a points layer (`height` 1, one value per point). */
   step: number;
-  /** `[lon, lat]` corners of the blocks, row by row from the top-left. */
+  /** `[lon, lat]` corners of the blocks, row by row from the top-left; a points layer's points. */
   lattice: [number, number][];
   times?: string[];
   /** One base64 string per time: `width * height` little-endian float32, NaN is nodata. */
@@ -134,6 +135,8 @@ export interface Block {
 }
 
 export function blocks(r: Raster): Block[] {
+  // A points layer has no pixels to pin.
+  if (r.step === 0) return [];
   const cols = Math.ceil(r.width / r.step);
   const rows = Math.ceil(r.height / r.step);
   const at = (i: number, j: number) => r.lattice[j * (cols + 1) + i];

@@ -53,6 +53,7 @@ pub fn takes_shape(op: &str, j: usize) -> bool {
         _ if is_shape_op(op) => true,
         "core/mask@1" => j == 1,
         op if crate::drip::is_drip(op) => j == 1,
+        op if crate::pipes::is_pipes(op) => crate::pipes::takes_network(op, j),
         _ if crate::connectors::is_connector(op) => j == 0,
         _ => false,
     }

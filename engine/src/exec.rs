@@ -895,6 +895,21 @@ fn node_shapes(
                 own_grid(spec)
             }
             op if node.inputs.is_empty() && plugins.get(op).is_some() => own_grid(spec),
+            // An op reading each input on its own grid writes on its own (`Operator::own_grids`).
+            op if plugins.get(op).is_some_and(|o| o.own_grids()) => {
+                for id in &node.inputs {
+                    visit(
+                        index[id.as_str()],
+                        graph,
+                        index,
+                        inputs,
+                        specs,
+                        plugins,
+                        memo,
+                    )?;
+                }
+                own_grid(spec)
+            }
             _ => {
                 let mut shared: Option<(Shape, &str)> = None;
                 for id in &node.inputs {
@@ -2428,6 +2443,56 @@ impl Run<'_> {
         Ok(out)
     }
 
+    /// The values over `region` of plugin node `i`, whose op reads each input whole on that
+    /// input's own grid or points ([`crate::plugin::Operator::own_grids`]).
+    fn across(&self, i: usize, region: Region, cache: &mut Memo) -> Result<Vec<f64>, Error> {
+        let node = &self.graph.nodes[i];
+        let op = self.plugins.get(&node.op).expect("a plugin node");
+        let whole = |(w, h): Shape| Region {
+            x0: 0,
+            y0: 0,
+            x1: w,
+            y1: h,
+        };
+        let mut cols = Vec::with_capacity(node.inputs.len());
+        let mut specs = Vec::with_capacity(node.inputs.len());
+        for input in &node.inputs {
+            let j = self.index[input.as_str()];
+            cols.push(self.eval(j, whole(self.shape(j)), cache)?);
+            specs.push(&self.specs[input]);
+        }
+        let slices: Vec<&[f64]> = cols.iter().map(|c| c.as_slice()).collect();
+        let out = op
+            .compute_across(&slices, &specs, &node.params, &self.specs[&node.id])
+            .map_err(|e| {
+                error(
+                    Code::PluginFailed,
+                    format!("`{}` (node `{}`) failed: {}", node.op, node.id, e.detail),
+                    e.fix,
+                )
+            })?;
+        let (width, height) = self.shape(i);
+        if out.len() != width * height {
+            return Err(error(
+                Code::PluginFailed,
+                format!(
+                    "`{}` returned {} values for {width}x{height}",
+                    node.op,
+                    out.len()
+                ),
+                "return one value per pixel or point of the output",
+            ));
+        }
+        if region == whole((width, height)) {
+            return Ok(out);
+        }
+        let mut kept = Vec::with_capacity(region.width() * region.height());
+        for y in region.y0..region.y1 {
+            kept.extend_from_slice(&out[y * width + region.x0..y * width + region.x1]);
+        }
+        Ok(kept)
+    }
+
     /// Whether node `i` needs every value of its inputs at once (kind `global` in its spec).
     /// The values of plugin node `i` over `region`.
     fn plugin_values(&self, i: usize, region: Region, cache: &mut Memo) -> Result<Vec<f64>, Error> {
@@ -2435,6 +2500,9 @@ impl Run<'_> {
         let other = node.op.as_str();
         let op = self.plugins.get(other).expect("a plugin node");
         let (w, h) = (region.width(), region.height());
+        if op.own_grids() {
+            return self.across(i, region, cache);
+        }
         // A plugin that looks at neighbors (a detector reading a tile with context) is
         // given the region grown by its halo, and only the region itself is kept.
         let reach = match (self.force_halo, op.halo(&node.params)) {

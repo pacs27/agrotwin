@@ -164,6 +164,10 @@ load"). To keep what they drew, write it into the file: the editor then takes it
 
 Keep the nodes already there unless asked; add to them. The editor places new nodes itself.
 
+Each node does one thing (fetch an image, lay out a network, solve it, measure it) and can be
+reused elsewhere: build a twin as a chain of single-purpose nodes, one per step, never one node
+that does several. Prefer an op that does exactly the step asked over a bigger one.
+
 ## The format
 
 ```yaml

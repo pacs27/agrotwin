@@ -42,6 +42,7 @@ pub mod notify;
 pub mod onnx;
 pub mod openmeteo;
 pub mod plan;
+pub mod pipes;
 pub mod plugin;
 pub mod pnoa;
 pub mod points;

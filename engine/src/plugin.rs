@@ -99,6 +99,28 @@ pub trait Operator: Send + Sync {
         false
     }
 
+    /// Whether this [`whole`](Operator::whole) op reads each input on that input's own grid or
+    /// points rather than on its output's (a network solved over a DEM gives a value at each of
+    /// its drippers): it is computed by [`Operator::compute_across`]. False by default.
+    fn own_grids(&self) -> bool {
+        false
+    }
+
+    /// For an op with [`own_grids`](Operator::own_grids): its output, every value of `spec`'s
+    /// grid or points, from each input read whole, `values[j]` laid out as `inputs[j]` says.
+    fn compute_across(
+        &self,
+        _values: &[&[f64]],
+        _inputs: &[&Spec],
+        _params: &Params,
+        _spec: &Spec,
+    ) -> Result<Vec<f64>, PluginError> {
+        Err(PluginError::new(
+            "this op reads its inputs on its output's grid",
+            "report it: `own_grids` is set without `compute_across`",
+        ))
+    }
+
     /// For a user's function ([`About`]): what it is and where its code lives, which `describe`
     /// shows and which keeps it out of the namespaces of built-in ops and other plugins.
     fn about(&self) -> Option<&About> {
@@ -247,6 +269,7 @@ impl Registry {
         crate::hydro::register(&mut registry);
         crate::drip::register(&mut registry);
         crate::machine::register(&mut registry);
+        crate::pipes::register(&mut registry);
         for flow in crate::flow::builtin() {
             registry
                 .register_flow(flow.clone())
@@ -396,7 +419,14 @@ impl Registry {
                     "return `shape` as a GeoJSON Polygon or MultiPolygon in WGS 84".to_string(),
                 )
             })?;
-            return Ok(crate::shape::spec_of(&boundary));
+            let mut out = crate::shape::spec_of(&boundary);
+            // A network keeps how it was laid, for the steps that read it (`crate::pipes`).
+            if let (Some(Value::Object(o)), Some(n)) =
+                (out.shape.as_mut(), value.get(crate::pipes::NETWORK))
+            {
+                o.insert(crate::pipes::NETWORK.to_string(), n.clone());
+            }
+            return Ok(out);
         }
         if !matches!(spec.kind, Kind::Source | Kind::Pointwise | Kind::Temporal) {
             return Err(bad(

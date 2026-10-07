@@ -28,7 +28,8 @@ pub const MAX_VALUES: usize = 64 << 20;
 /// pixel (`NaN` is nodata), at `times[k]` (no times: one step, the layer has no time).
 /// `lattice` holds `(columns + 1) * (rows + 1)` points `[lon, lat]`, row by row from the top-left
 /// corner, where `columns = ceil(width / step)` and `rows = ceil(height / step)`; point `(i, j)`
-/// is the corner at pixel column `min(i * step, width)` and row `min(j * step, height)`.
+/// is the corner at pixel column `min(i * step, width)` and row `min(j * step, height)`. A points
+/// layer has `step` 0, `height` 1 and in `lattice` the `[lon, lat]` of each of its `width` points.
 #[derive(Debug, Clone, PartialEq)]
 pub struct View {
     pub width: usize,
@@ -76,6 +77,9 @@ pub fn view(
             "draw the grid the zones were taken from, or write the zones as GeoJSON",
         ));
     }
+    if let (Some(crs), Some(points)) = (&spec.crs, &spec.points) {
+        return points_view(graph, layer, inputs, options, crs, points);
+    }
     let (Some(crs), Some(bbox), Some(res), None) =
         (&spec.crs, &spec.bbox, &spec.resolution, &spec.points)
     else {
@@ -116,6 +120,55 @@ pub fn view(
         width,
         height,
         step: BLOCK,
+        lattice,
+        times: series.times,
+        steps,
+    })
+}
+
+/// A points layer as a map draws it: `step` 0, `lattice` the place of each point in WGS 84 and
+/// each step one value per point, in the same order.
+fn points_view(
+    graph: &Graph,
+    layer: &str,
+    inputs: &HashMap<String, Series>,
+    options: Options,
+    crs: &str,
+    points: &[[f64; 2]],
+) -> Result<View, Error> {
+    let series = execute_series(graph, inputs, &[layer], options)?
+        .remove(layer)
+        .expect("the wanted layer is computed");
+    let n = points.len();
+    if n * series.steps.len() > MAX_VALUES {
+        return Err(bad(
+            format!(
+                "`{layer}` is {n} points at {} times, more than a map draws at once",
+                series.steps.len()
+            ),
+            "draw fewer points or a shorter period",
+        ));
+    }
+    let mut lattice = points.to_vec();
+    if epsg(crs).as_deref() != Some("EPSG:4326") {
+        to_wgs84(crs, &mut lattice)?;
+    }
+    let steps = series
+        .steps
+        .iter()
+        .map(|r| match r.data.len() {
+            1 => Ok(vec![r.data[0] as f32; n]),
+            len if len == n => Ok(r.data.iter().map(|&v| v as f32).collect()),
+            len => Err(bad(
+                format!("`{layer}` computed {len} values for {n} points"),
+                "report it: a layer's values match its points",
+            )),
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(View {
+        width: n,
+        height: 1,
+        step: 0,
         lattice,
         times: series.times,
         steps,
