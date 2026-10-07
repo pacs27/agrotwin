@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: et0, op: core/input@1, params: { units: mm/d, variable: et0, freq: P1D } }
+  # eleven months: the fix says to write twelve, January first
+  - { id: kc, op: core/by_month@1, inputs: [et0], params: { values: [0.65, 0.65, 0.65, 0.6, 0.55, 0.55, 0.5, 0.5, 0.55, 0.6, 0.65] } }

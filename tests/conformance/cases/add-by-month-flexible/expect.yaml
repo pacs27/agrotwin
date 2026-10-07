@@ -1,0 +1,6 @@
+add: true
+specs:
+  kc: {kind: temporal, units: "1", freq: P1D}
+  cap: {kind: temporal, units: mm, freq: P1D}
+normalized:
+  cap: {units: mm}

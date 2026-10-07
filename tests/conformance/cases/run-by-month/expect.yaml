@@ -1,0 +1,15 @@
+run: true
+inputs:
+  # the last day of June and the first of July; a gap in the east on the first
+  et0:
+    width: 2
+    height: 1
+    times: ["2026-06-30", "2026-07-01"]
+    data: [10, 5, 10, null]
+tiles: [1, 256]
+tolerance: 1.0e-9
+outputs:
+  # Kc 0.6 in June, 0.7 in July
+  etc:
+    times: ["2026-06-30T00:00:00Z", "2026-07-01T00:00:00Z"]
+    data: [6, 3, 7, null]

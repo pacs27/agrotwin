@@ -1,0 +1,6 @@
+ir: agrotwin/1
+nodes:
+  - { id: et0, op: core/input@1, params: { units: mm/d, variable: et0, freq: P1D } }
+  # numbers written as text are the numbers they are; the steps are the input's, the units its own
+  - { id: kc, op: core/by_month@1, inputs: [et0], params: { values: [0.65, 0.65, 0.65, 0.6, 0.55, 0.55, 0.5, 0.5, 0.55, "0.6", 0.65, 0.65] } }
+  - { id: cap, op: core/by_month@1, inputs: [et0], params: { values: [0, 0, 0, 20, 40, 60, 60, 60, 40, 20, 0, 0], units: " mm " } }

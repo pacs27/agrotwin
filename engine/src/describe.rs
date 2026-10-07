@@ -372,6 +372,10 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
      "Switches on at one value and off only at another, so a reading that wavers around a threshold does not switch it on and off again: on at 0.15 m3/m3 of soil moisture, off at 0.20."),
     ("core/changed@1", "time", "Changed",
      "1 where the value is not the one before, or moved by at least a given amount, for example a valve opened or a sensor that jumped."),
+    ("core/by_month@1", "time", "Value by month",
+     "A number for each month of the year, at each step of a layer: the Kc curve of a crop, or the share of water a deficit irrigation strategy gives each month."),
+    ("core/water_balance@1", "time", "Soil water balance",
+     "The water the crop has taken from the soil, day by day, and when and how much to irrigate: the FAO-56 root-zone balance of crop ET and rain."),
     ("core/regrid@1", "raster_projections", "Change pixel size",
      "The same map with larger or smaller squares, or matched to another map so that both line up."),
     ("core/on@1", "interpolation", "Points to map",
@@ -864,6 +868,55 @@ fn build() -> Vec<Op> {
                 json!({"type": "number", "minimum": 0}),
             )
             .reads(&[(json!("0.05"), json!(0.05))])],
+        ),
+        op(
+            "core/by_month@1",
+            "A value for each month of the year (`values`, January first, in `units`) at each step of the input, by the step's month (UTC); nodata where the input is. The input gives only the steps.",
+            &[Temporal],
+            inputs(1, Some(1), &["steps"]),
+            vec![
+                param(
+                    "values",
+                    "Twelve numbers, January first.",
+                    json!({"type": "array", "items": {"type": "number"}, "minItems": 12, "maxItems": 12, "examples": [[0.65, 0.65, 0.65, 0.6, 0.55, 0.55, 0.5, 0.5, 0.55, 0.6, 0.65, 0.65]]}),
+                )
+                .required(),
+                units(),
+            ],
+        ),
+        op(
+            "core/water_balance@1",
+            "The FAO-56 root-zone balance over the steps of the input, the water lost at each step as a depth (crop ET minus rain, negative when rain refills the soil): the depletion below field capacity, kept between 0 (more rain drains) and `taw` (wilting point), and with `raw` irrigated back to field capacity at the step it reaches `raw`. `as: depletion` writes the depletion after that step's irrigation, `as: irrigation` the depth irrigated (0 when none); in the input's units, nodata where the input is, keeping the state.",
+            &[Temporal],
+            inputs(1, Some(1), &["loss"]),
+            vec![
+                param(
+                    "taw",
+                    "Total available water: what the root zone holds between field capacity and wilting point, in the layer's units (water per metre of soil times the root depth).",
+                    json!({"type": "number", "exclusiveMinimum": 0, "examples": [60, 120, 180]}),
+                )
+                .required()
+                .reads(&[(json!("120"), json!(120.0))]),
+                param(
+                    "raw",
+                    "Readily available water: the depletion at which the soil is irrigated, at most `taw` (about half of it for most crops, FAO-56's p).",
+                    json!({"type": "number", "exclusiveMinimum": 0, "examples": [30, 60, 90]}),
+                )
+                .reads(&[(json!("60"), json!(60.0))]),
+                param(
+                    "initial",
+                    "The depletion before the first step, from 0 (field capacity, after a rainy winter) to `taw`.",
+                    json!({"type": "number", "minimum": 0}),
+                )
+                .default(json!(0)),
+                param(
+                    "as",
+                    "What it writes: `depletion`, the water below field capacity, or `irrigation`, the depth to irrigate at each step (needs `raw`).",
+                    words(&["depletion", "irrigation"]),
+                )
+                .default(json!("depletion"))
+                .reads(&[(json!("Irrigation"), json!("irrigation"))]),
+            ],
         ),
         op(
             "core/regrid@1",

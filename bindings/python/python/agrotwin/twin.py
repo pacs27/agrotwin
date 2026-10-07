@@ -893,6 +893,25 @@ class Layer:
         """1 where the value moved by at least `by` (any change by default) since it last did."""
         return self.twin._new("core/changed@1", [self], **({"by": by} if by is not None else {}))
 
+    def by_month(self, values, units: str = "1") -> Layer:
+        """A value for each month of the year (twelve, January first) at each step of this layer:
+        a crop's Kc curve, or the share of water a deficit strategy gives each month."""
+        return self.twin._new("core/by_month@1", [self], values=list(values), units=units)
+
+    def water_balance(
+        self,
+        taw: float,
+        raw: float | None = None,
+        initial: float | None = None,
+        as_: str = "depletion",
+    ) -> Layer:
+        """The FAO-56 root-zone balance of this layer, the water lost at each step as a depth
+        (crop ET minus rain): the depletion below field capacity, between 0 and `taw`, irrigated
+        back to field capacity when it reaches `raw`; `as_="irrigation"` gives the dose instead."""
+        params = {"taw": taw, "as": as_}
+        params |= {k: v for k, v in (("raw", raw), ("initial", initial)) if v is not None}
+        return self.twin._new("core/water_balance@1", [self], **params)
+
     def reclassify(self, table) -> Layer:
         """Classes by a table of rows `[min, max, value]` (min included, max not, None open)."""
         return self.twin._new("core/reclassify@1", [self], table=table)

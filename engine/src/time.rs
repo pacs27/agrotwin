@@ -30,6 +30,11 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
+/// The month (1 to 12, UTC) of an instant in seconds since the epoch.
+pub fn month_of(t: i64) -> usize {
+    civil_from_days(t.div_euclid(DAY)).1 as usize
+}
+
 /// Reads an instant: an ISO 8601 date (`2026-03-01`) or date-time (`2026-03-01T06:00`,
 /// `2026-03-01 06:00:00`, `2026-03-01T08:00:00+02:00`, `20260301T060000Z`). A time with no offset
 /// is UTC. Returns seconds since the epoch.

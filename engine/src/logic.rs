@@ -7,6 +7,8 @@
 //! - {id: dry_2h, op: core/persist@1, inputs: [dry], params: {for: 2h}}       # dry for 2 hours
 //! - {id: alarm, op: core/latch@1, inputs: [moisture], params: {set: 0.15, reset: 0.20}}
 //! - {id: moved, op: core/changed@1, inputs: [valve], params: {by: 1}}
+//! - {id: kc, op: core/by_month@1, inputs: [et0], params: {values: [0.65, 0.65, 0.65, 0.6, 0.55, 0.55, 0.5, 0.5, 0.55, 0.6, 0.65, 0.65]}}
+//! - {id: dose, op: core/water_balance@1, inputs: [loss], params: {taw: 120, raw: 60, as: irrigation}}
 //! ```
 //!
 //! - `core/persist@1`: 1 where the input has held (neither 0 nor nodata) at every step for at least
@@ -19,6 +21,16 @@
 //! - `core/changed@1`: 1 where the value differs by at least `by` (default: any change) from the
 //!   value it last counted (the first one, or the last that counted as a change), so a slow drift
 //!   counts once it adds up to `by` (a dead band); 0 at the first step.
+//! - `core/water_balance@1`: the FAO-56 root-zone bucket. Its input is the water the root zone
+//!   loses at each step, a depth (crop ET minus rain: negative when rain refills it), and it
+//!   carries the depletion `Dr` below field capacity, kept between 0 (rain beyond field capacity
+//!   drains) and `taw` (the crop cannot dry the soil past wilting point). With `raw`, the soil is
+//!   irrigated back to field capacity at the step the depletion reaches `raw`. `as: depletion`
+//!   (the default) writes `Dr` after that step's irrigation; `as: irrigation` the depth irrigated
+//!   (0 when none). Unlike the others it writes in the input's units, not 1 or 0.
+//! - `core/by_month@1`: a value for each month of the year (`values`, January first, in `units`),
+//!   at each step of its input, by the step's month (UTC): a crop coefficient curve or a monthly
+//!   share of water. Nodata where the input is; the input gives only the steps.
 //!
 //! `set` and `reset` are not `on` and `off`: YAML 1.1 readers (PyYAML) read those words as booleans.
 
@@ -32,7 +44,13 @@ use crate::ir::Node;
 use crate::time::{Freq, FREQ_HELP};
 
 /// The ops of this module.
-pub const OPS: &[&str] = &["core/persist@1", "core/latch@1", "core/changed@1"];
+pub const OPS: &[&str] = &[
+    "core/persist@1",
+    "core/latch@1",
+    "core/changed@1",
+    "core/water_balance@1",
+    "core/by_month@1",
+];
 
 pub fn is_logic(op: &str) -> bool {
     OPS.contains(&op)
@@ -69,6 +87,9 @@ fn number(node: &Node, key: &str, fix: &str) -> Result<Option<f64>, Error> {
 const SET_FIX: &str = "write `set` and `reset` as numbers in the layer's units, e.g. `set: 0.15, reset: 0.20` for an alarm on dry soil";
 const BY_FIX: &str =
     "write `by` as the least change that counts, a number in the layer's units, e.g. `by: 0.05`";
+const TAW_FIX: &str = "write `taw`, `raw` and `initial` as depths in the layer's units, e.g. `taw: 120, raw: 60` (mm) for an olive grove on a loam";
+const MONTHS_FIX: &str = "write `values` as twelve numbers, January first, e.g. a crop coefficient `[0.65, 0.65, 0.65, 0.6, 0.55, 0.55, 0.5, 0.5, 0.55, 0.6, 0.65, 0.65]`";
+const AS_FIX: &str = "write `as: depletion` (the water below field capacity) or `as: irrigation` (the depth to irrigate, with `raw`)";
 
 /// Writes the params of a logic op in their one spelling: `for` as an ISO 8601 duration (`2h` is
 /// `PT2H`), `set`, `reset` and `by` as numbers (`"0.15"` is `0.15`).
@@ -103,8 +124,34 @@ pub fn normalize(out: &mut Node, changed: &mut BTreeMap<String, Rewrite>) -> Res
     let keys: &[(&str, &str)] = match out.op.as_str() {
         "core/latch@1" => &[("set", SET_FIX), ("reset", SET_FIX)],
         "core/changed@1" => &[("by", BY_FIX)],
+        "core/water_balance@1" => &[("taw", TAW_FIX), ("raw", TAW_FIX), ("initial", TAW_FIX)],
         _ => &[],
     };
+    if out.op == "core/by_month@1" {
+        normalize_months(out, changed)?;
+    }
+    if out.op == "core/water_balance@1" {
+        if let Some(Value::String(from)) = out.params.get("as").cloned() {
+            let to = from.trim().to_ascii_lowercase();
+            if !matches!(to.as_str(), "depletion" | "irrigation") {
+                return Err(invalid(
+                    "/params/as",
+                    format!("`as` is `depletion` or `irrigation`, not `{from}`"),
+                    AS_FIX,
+                ));
+            }
+            if to != from {
+                changed.insert(
+                    "as".into(),
+                    Rewrite {
+                        from,
+                        to: to.clone(),
+                    },
+                );
+            }
+            out.params.insert("as".into(), Value::String(to));
+        }
+    }
     for (key, fix) in keys {
         let Some(v) = number(out, key, fix)? else {
             continue;
@@ -120,6 +167,84 @@ pub fn normalize(out: &mut Node, changed: &mut BTreeMap<String, Rewrite>) -> Res
             );
         }
         out.params.insert(key.to_string(), to);
+    }
+    Ok(())
+}
+
+/// `values` of `core/by_month@1` as twelve numbers (`"0.6"` is `0.6`), `units` as written
+/// trimmed.
+fn normalize_months(out: &mut Node, changed: &mut BTreeMap<String, Rewrite>) -> Result<(), Error> {
+    if let Some(given) = out.params.get("values").cloned() {
+        let Value::Array(items) = &given else {
+            return Err(invalid(
+                "/params/values",
+                format!("`values` must be a list of twelve numbers, not {given}"),
+                MONTHS_FIX,
+            ));
+        };
+        let read: Vec<f64> = items
+            .iter()
+            .enumerate()
+            .map(|(k, v)| {
+                match v {
+                    Value::Number(n) => n.as_f64(),
+                    Value::String(t) => t.trim().parse::<f64>().ok().filter(|v| v.is_finite()),
+                    _ => None,
+                }
+                .ok_or_else(|| {
+                    invalid(
+                        &format!("/params/values/{k}"),
+                        format!("the value of month {} must be a number, not {v}", k + 1),
+                        MONTHS_FIX,
+                    )
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        if read.len() != 12 {
+            return Err(invalid(
+                "/params/values",
+                format!(
+                    "`values` has {} numbers, and a year has 12 months",
+                    read.len()
+                ),
+                MONTHS_FIX,
+            ));
+        }
+        let to = Value::Array(
+            read.iter()
+                .map(|&v| serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number))
+                .collect(),
+        );
+        if items.iter().any(Value::is_string) {
+            changed.insert(
+                "values".into(),
+                Rewrite {
+                    from: given.to_string(),
+                    to: to.to_string(),
+                },
+            );
+        }
+        out.params.insert("values".into(), to);
+    }
+    if let Some(Value::String(from)) = out.params.get("units").cloned() {
+        let to = from.trim().to_string();
+        crate::units::Unit::parse(&to).map_err(|e| {
+            invalid(
+                "/params/units",
+                format!("`units` `{from}` is not a UCUM unit: {e}"),
+                "write `units` in UCUM, e.g. `1` for a coefficient or `mm` for a depth",
+            )
+        })?;
+        if to != from {
+            changed.insert(
+                "units".into(),
+                Rewrite {
+                    from,
+                    to: to.clone(),
+                },
+            );
+        }
+        out.params.insert("units".into(), Value::String(to));
     }
     Ok(())
 }
@@ -161,6 +286,26 @@ pub fn infer(node: &Node, input: &Spec) -> Result<Spec, Error> {
                 _ => {}
             }
         }
+        "core/water_balance@1" => return infer_balance(node, input),
+        "core/by_month@1" => {
+            if !node.params.contains_key("values") {
+                return Err(invalid(
+                    "/params/values",
+                    "`core/by_month@1` needs `values`, one for each month",
+                    MONTHS_FIX,
+                ));
+            }
+            return Ok(Spec {
+                variable: None,
+                units: node
+                    .params
+                    .get("units")
+                    .and_then(Value::as_str)
+                    .unwrap_or("1")
+                    .to_string(),
+                ..infer_steps(input)
+            });
+        }
         _ => {
             if number(node, "by", BY_FIX)?.is_some_and(|b| b < 0.0) {
                 return Err(invalid("/params/by", "`by` cannot be negative", BY_FIX));
@@ -170,6 +315,88 @@ pub fn infer(node: &Node, input: &Spec) -> Result<Spec, Error> {
     Ok(Spec {
         variable: None,
         units: "1".to_string(),
+        kind: Kind::Temporal,
+        freq: input.freq.clone(),
+        crs: input.crs.clone(),
+        resolution: input.resolution.clone(),
+        bbox: input.bbox,
+        points: input.points.clone(),
+        shape: None,
+    })
+}
+
+/// A spec on the places and times of `input`, with no variable and no units yet.
+fn infer_steps(input: &Spec) -> Spec {
+    Spec {
+        variable: None,
+        units: "1".to_string(),
+        kind: Kind::Temporal,
+        freq: input.freq.clone(),
+        crs: input.crs.clone(),
+        resolution: input.resolution.clone(),
+        bbox: input.bbox,
+        points: input.points.clone(),
+        shape: None,
+    }
+}
+
+/// The spec of `core/water_balance@1`: a depth in the input's units, the root-zone depletion or
+/// the irrigation, on the input's places and times.
+fn infer_balance(node: &Node, input: &Spec) -> Result<Spec, Error> {
+    let depth = crate::units::Unit::parse("mm").expect("mm is a unit");
+    if !crate::units::Unit::parse(&input.units).is_ok_and(|u| u.compatible(&depth)) {
+        return Err(invalid(
+            "/inputs/0",
+            format!(
+                "`core/water_balance@1` reads the water lost at each step as a depth, and its input is in `{}`",
+                input.units
+            ),
+            "give it a depth per step, e.g. a formula `kc * et0 * day - rain` with `day` a number in `d` (et0 in mm/d times a day is mm)",
+        ));
+    }
+    let taw = number(node, "taw", TAW_FIX)?.ok_or_else(|| {
+        invalid(
+            "/params/taw",
+            "`core/water_balance@1` needs `taw`, the water the root zone holds between field capacity and wilting point",
+            TAW_FIX,
+        )
+    })?;
+    if taw <= 0.0 {
+        return Err(invalid("/params/taw", "`taw` must be above 0", TAW_FIX));
+    }
+    let raw = number(node, "raw", TAW_FIX)?;
+    if raw.is_some_and(|r| r <= 0.0 || r > taw) {
+        return Err(invalid(
+            "/params/raw",
+            "`raw` must be above 0 and at most `taw`: it is the part of `taw` the crop takes without stress",
+            TAW_FIX,
+        ));
+    }
+    if number(node, "initial", TAW_FIX)?.is_some_and(|d| d < 0.0 || d > taw) {
+        return Err(invalid(
+            "/params/initial",
+            "`initial` is the depletion at the first step, from 0 (field capacity) to `taw`",
+            TAW_FIX,
+        ));
+    }
+    let irrigation = node.params.get("as").and_then(Value::as_str) == Some("irrigation");
+    if irrigation && raw.is_none() {
+        return Err(invalid(
+            "/params/raw",
+            "`as: irrigation` needs `raw`, the depletion at which the soil is irrigated",
+            TAW_FIX,
+        ));
+    }
+    Ok(Spec {
+        variable: Some(
+            if irrigation {
+                "irrigation"
+            } else {
+                "depletion"
+            }
+            .to_string(),
+        ),
+        units: input.units.clone(),
         kind: Kind::Temporal,
         freq: input.freq.clone(),
         crs: input.crs.clone(),
@@ -257,6 +484,58 @@ pub fn run(
                             *on = false;
                         }
                         f64::from(u8::from(*on))
+                    })
+                    .collect();
+                out.push(Raster::new(raster.width, raster.height, data)?);
+            }
+        }
+        "core/by_month@1" => {
+            let values: Vec<f64> = node
+                .params
+                .get("values")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_f64).collect())
+                .unwrap_or_default();
+            if values.len() != 12 {
+                return Err(bad(
+                    format!("`{}` has no twelve `values`", node.id),
+                    MONTHS_FIX,
+                ));
+            }
+            for (&t, raster) in times.iter().zip(steps) {
+                let v = values[crate::time::month_of(t) - 1];
+                let data = raster
+                    .data
+                    .iter()
+                    .map(|&x| if x.is_nan() { f64::NAN } else { v })
+                    .collect();
+                out.push(Raster::new(raster.width, raster.height, data)?);
+            }
+        }
+        "core/water_balance@1" => {
+            let taw = param("taw").unwrap_or(0.0);
+            let raw = param("raw");
+            let irrigation = node.params.get("as").and_then(Value::as_str) == Some("irrigation");
+            let mut depletion = vec![param("initial").unwrap_or(0.0); cells];
+            for raster in steps {
+                let data = raster
+                    .data
+                    .iter()
+                    .zip(depletion.iter_mut())
+                    .map(|(&loss, d)| {
+                        if loss.is_nan() {
+                            return f64::NAN;
+                        }
+                        *d = (*d + loss).clamp(0.0, taw);
+                        let given = match raw {
+                            Some(r) if *d >= r => std::mem::replace(d, 0.0),
+                            _ => 0.0,
+                        };
+                        if irrigation {
+                            given
+                        } else {
+                            *d
+                        }
                     })
                     .collect();
                 out.push(Raster::new(raster.width, raster.height, data)?);
@@ -365,6 +644,16 @@ mod tests {
             refused("core/latch@1", json!({"set": "dry"})),
             "/params/set"
         );
+        let n = node(
+            "core/water_balance@1",
+            json!({"taw": "120", "raw": 60, "as": " Irrigation "}),
+        );
+        assert_eq!(n.params["taw"], json!(120.0));
+        assert_eq!(n.params["as"], "irrigation");
+        assert_eq!(
+            refused("core/water_balance@1", json!({"taw": 100, "as": "dose"})),
+            "/params/as"
+        );
     }
 
     #[test]
@@ -430,5 +719,58 @@ mod tests {
             &over(&by, &[1.0, 1.2, 1.5, 0.9, 0.9], &t, None),
             &[0.0, 0.0, 1.0, 1.0, 0.0],
         );
+    }
+
+    #[test]
+    fn water_balance_drains_dries_and_refills() {
+        let t: Vec<i64> = (0..6).map(|k| k * 86_400).collect();
+        // Losses in mm: dries 20 a day, a 50 mm storm, dries again.
+        let loss = [20.0, 20.0, -50.0, 20.0, f64::NAN, 30.0];
+        let rainfed = node("core/water_balance@1", json!({"taw": 50}));
+        // 20, 40, rain beyond field capacity drains (0), 20, nodata keeps it, 50 (wilting point).
+        same(
+            &over(&rainfed, &loss, &t, Some("P1D")),
+            &[20.0, 40.0, 0.0, 20.0, f64::NAN, 50.0],
+        );
+        let dose = node(
+            "core/water_balance@1",
+            json!({"taw": 50, "raw": 30, "as": "irrigation"}),
+        );
+        // Irrigated back to field capacity when the depletion reaches 30: 40 on day 2, 50 on day 6.
+        same(
+            &over(&dose, &loss, &t, Some("P1D")),
+            &[0.0, 40.0, 0.0, 0.0, f64::NAN, 50.0],
+        );
+        let left = node(
+            "core/water_balance@1",
+            json!({"taw": 50, "raw": 30, "initial": 10}),
+        );
+        same(
+            &over(&left, &[10.0, 15.0], &t[..2], Some("P1D")),
+            &[20.0, 0.0],
+        );
+    }
+
+    #[test]
+    fn by_month_reads_the_month_of_each_step() {
+        let kc = node(
+            "core/by_month@1",
+            json!({"values": ["0.1", 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2]}),
+        );
+        assert_eq!(kc.params["values"][0], json!(0.1));
+        // 2026-01-31, 2026-02-01 and 2026-12-31 (UTC); nodata stays nodata.
+        let t = [1_769_817_600, 1_769_904_000, 1_798_675_200];
+        same(
+            &over(&kc, &[5.0, f64::NAN, 0.0], &t, Some("P1D")),
+            &[0.1, f64::NAN, 1.2],
+        );
+        let refused = crate::graph::normalize_node(&Node {
+            id: "x".into(),
+            op: "core/by_month@1".into(),
+            inputs: vec!["a".into()],
+            params: json!({"values": [1, 2, 3]}).as_object().unwrap().clone(),
+        })
+        .unwrap_err();
+        assert_eq!(refused.r#where, "/params/values");
     }
 }
