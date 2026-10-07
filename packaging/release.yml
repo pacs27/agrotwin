@@ -54,7 +54,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: GDAL, GEOS and the tools
-        run: brew install gdal geos pkgconf
+        run: brew install cmake gdal geos pkgconf
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc

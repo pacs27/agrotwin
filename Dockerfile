@@ -13,7 +13,7 @@
 FROM ubuntu:24.04 AS build
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
- && apt-get install -y --no-install-recommends build-essential ca-certificates curl git \
+ && apt-get install -y --no-install-recommends build-essential ca-certificates cmake curl git \
       pkg-config libclang-dev libgdal-dev libgeos-dev patchelf \
  && rm -rf /var/lib/apt/lists/*
 # Node for the web editor, with the pnpm web/package.json pins; uv for Python.

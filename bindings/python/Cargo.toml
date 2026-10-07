@@ -15,12 +15,14 @@ crate-type = ["cdylib"]
 [features]
 # GeoTIFF and COG files, and reprojection, through GDAL. A wheel without GDAL builds with
 # `--no-default-features`: those calls then fail with a `fix`.
-default = ["gdal", "geos", "onnx"]
+default = ["gdal", "geos", "onnx", "epanet"]
 gdal = ["agrotwin-engine/gdal"]
 # Joining, overlapping, cutting out and growing shapes (`core/union@1` and the like), through GEOS.
 geos = ["agrotwin-engine/geos"]
 # ONNX models as ops (`Plugins.register_model`), through ONNX Runtime.
 onnx = ["agrotwin-engine/onnx"]
+# Drip sectors solved as pressurized networks (`hydraulics/drip@1`), through EPANET.
+epanet = ["agrotwin-engine/epanet"]
 
 [dependencies]
 agrotwin-engine = { path = "../../engine", version = "0.0.0" }

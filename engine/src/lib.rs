@@ -10,6 +10,7 @@ pub mod debug;
 #[cfg(feature = "gdal")]
 pub mod dem;
 pub mod describe;
+pub mod drip;
 pub mod endpoint;
 pub mod exec;
 pub mod expr;

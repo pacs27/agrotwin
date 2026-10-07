@@ -953,6 +953,15 @@ class Layer:
         `curvature`, `landforms`...): the op `terrain/<name>@1`."""
         return self.twin._new(f"terrain/{name}@1", [self], **params)
 
+    def drip(self, field: Layer, rows, spacing, flow, as_: str = "rate", **params) -> Layer:
+        """Drip sectors over `field` on this DEM (one per polygon), solved with EPANET: laterals
+        every `rows` metres, a dripper of `flow` L/h every `spacing` metres. Their `rate` in
+        mm/h (or `flow` in L/h, `pressure` in m) pixel by pixel; `pressure` (each valve's
+        setting), `inlets`, `hydrant` and `supply`, `main`, `heading`, `nominal`, `exponent`,
+        `lateral`, `submain` as the op `hydraulics/drip@2` takes them."""
+        given = {"rows": rows, "spacing": spacing, "flow": flow, "as": as_, **params}
+        return self.twin._new("hydraulics/drip@2", [self, field], **given)
+
     def per_zone(self, zones: Layer, stat: str | None = None) -> Layer:
         """One value per zone of `zones`: `stat` is mean, sum, min, max, count or a percentile
         (`p75`; `median` is `p50`), from the catalog by default. `.on(zones)` puts the result back

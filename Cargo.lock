@@ -7,6 +7,7 @@ name = "agrotwin-engine"
 version = "0.0.0"
 dependencies = [
  "agrotwin-gdal",
+ "epanet",
  "geos",
  "hmac-sha256",
  "ort",
@@ -133,6 +134,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "core-foundation"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -163,6 +173,27 @@ name = "either"
 version = "1.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "252afb9ae5eaa683babdc6a068b3f5726eb19e05070c731f9b2a23a7c3e8ed34"
+
+[[package]]
+name = "epanet"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d0ad83872c89145dcf81c2d9883b20523c8d00037f634e0b394e93f00d0afb3c"
+dependencies = [
+ "epanet-sys",
+ "num-derive",
+ "num-traits",
+]
+
+[[package]]
+name = "epanet-sys"
+version = "2.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ab61a63cf9b119844db2a308079e10ca9e6417c7ba666b66b8ea3ef792d917c"
+dependencies = [
+ "bindgen",
+ "cmake",
+]
 
 [[package]]
 name = "equivalent"
@@ -420,6 +451,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "73f88a1307638156682bada9d7604135552957b7818057dcef22705b4d509495"
 dependencies = [
  "num-traits",
+]
+
+[[package]]
+name = "num-derive"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed3955f1a9c7c0c15e092f9c887db08b1fc683305fdf6eb6684f22555355e202"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

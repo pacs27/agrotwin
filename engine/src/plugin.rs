@@ -191,7 +191,14 @@ pub struct About {
 
 /// Namespaces a function may never take: the engine's and those of the models it registers.
 const RESERVED: &[&str] = &[
-    "core", "agrotwin", "model", "flow", "function", "code", "terrain",
+    "core",
+    "agrotwin",
+    "model",
+    "flow",
+    "function",
+    "code",
+    "terrain",
+    "hydraulics",
 ];
 
 /// The plugin ops a session knows besides the built-in ones. A new registry already holds the
@@ -237,6 +244,7 @@ impl Registry {
         let mut registry = Self::empty();
         crate::connectors::register(&mut registry);
         crate::hydro::register(&mut registry);
+        crate::drip::register(&mut registry);
         for flow in crate::flow::builtin() {
             registry
                 .register_flow(flow.clone())

@@ -99,6 +99,7 @@ const BY_GROUP: Record<string, Icon> = {
   weather: IconCloud,
   mine: IconUpload,
   raster_terrain: IconMountain,
+  irrigation: IconDroplet,
   time: IconClockHour4,
 };
 
