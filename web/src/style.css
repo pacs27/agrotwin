@@ -294,6 +294,20 @@ code {
   filter: drop-shadow(0 1px 2px var(--node-shadow)) drop-shadow(0 4px 10px var(--node-shadow));
   transition: stroke 100ms;
 }
+/* The cards behind a layer with many times. */
+.node .stack {
+  fill: var(--node-bg);
+  stroke: var(--node-line);
+  stroke-width: 1;
+  filter: drop-shadow(0 1px 2px var(--node-shadow));
+}
+.node .stack.back {
+  opacity: 0.6;
+}
+.node.selected .stack {
+  stroke: var(--accent);
+  stroke-opacity: 0.5;
+}
 .node:hover .box {
   stroke: var(--mantine-color-dimmed);
 }

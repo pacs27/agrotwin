@@ -513,7 +513,14 @@ export class Editor {
             ${dot(0, portY(i, names.length, h), shape ? 5 : 5.5, color, shape)}</g>`;
         })
         .join("");
+      // A layer with many times looks like a pile of cards: one per time, the newest on top.
+      const stack =
+        spec?.freq || (step && "spark" in step && step.spark)
+          ? `<rect class="stack back" x="8" y="-8" width="${W}" height="${h}" rx="10" />
+             <rect class="stack" x="4" y="-4" width="${W}" height="${h}" rx="10" />`
+          : "";
       boxes.push(`<g class="${cls}" data-node="${esc(n.id)}" transform="translate(${p.x},${p.y})">
+        ${stack}
         <rect class="box" width="${W}" height="${h}" rx="10" />
         <rect class="stripe" x="10" y="${small ? 10 + dy : 8}" width="4" height="${H - 14}" rx="2" fill="${sectorColor(op?.sector)}" />
         <text class="id" x="22" y="${small ? 21 + dy : 19}">${esc(clip(n.id, small ? 18 : 22))}</text>
