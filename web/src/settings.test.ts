@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OpDoc } from "./api";
-import { layers, ordered, removeNode, rename, type Graph } from "./graph";
+import { layers, ordered, removeNode, rename, signature, sinks, upstream, type Graph } from "./graph";
 import { choicesOf, paramsFor, settingKindOf, settingText, unwire, wire, wiredFrom, wires } from "./settings";
 
 const weather: OpDoc = {
@@ -91,5 +91,12 @@ describe("settings", () => {
     expect(choicesOf(twin(), ops, "refill")).toEqual([]);
     expect(settingText("2026-04-01T00:00:00Z")).toBe("1 Apr 2026");
     expect(settingText(60)).toBe("60");
+  });
+
+  it("never computes a setting, and a result changes with the settings it reads", () => {
+    expect(sinks(twin())).toEqual(["water"]);
+    expect(upstream(twin(), "water")).toEqual(["sowing", "et0", "method", "water"]);
+    const later = { ...twin(), nodes: twin().nodes.map((n) => (n.id === "sowing" ? { ...n, params: { value: "2026-04-15T00:00:00Z" } } : n)) };
+    expect(signature(later, "water")).not.toBe(signature(twin(), "water"));
   });
 });

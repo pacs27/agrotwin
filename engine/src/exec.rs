@@ -767,6 +767,18 @@ pub fn execute(
 /// `graph` canonical and with its shapes lowered ([`crate::shape::lower`]); a shape cannot be
 /// asked for, since it has no values.
 fn lowered(graph: &Graph, want: &[&str], options: &Options) -> Result<Graph, Error> {
+    if let Some(id) = want.iter().find(|id| {
+        graph
+            .nodes
+            .iter()
+            .any(|n| n.id == **id && crate::setting::is_setting(&n.op))
+    }) {
+        return Err(error(
+            Code::UnknownOutput,
+            format!("`{id}` is a setting: it has nothing to compute, its value goes into the params wired from it"),
+            "ask for a node that reads it",
+        ));
+    }
     let graph = graph::normalize_graph(graph)?;
     let specs = Session::builtin()
         .with_plugins(options.plugins.clone())

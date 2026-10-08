@@ -441,7 +441,7 @@ async function zoneValues(id: string): Promise<string> {
 /** The steps before `ids` that are not computed yet, each from the engine's cache, quietly. */
 async function computeSteps(ids: string[]): Promise<void> {
   for (const id of ids) {
-    if (fresh(id) || state.specs[id]?.kind === "shape" || !state.specs[id]) continue;
+    if (fresh(id) || state.specs[id]?.kind === "shape" || state.specs[id]?.kind === "param" || !state.specs[id]) continue;
     try {
       await compute(id);
     } catch (e) {
@@ -530,6 +530,9 @@ function refused(e: unknown, id?: string): void {
 }
 
 export async function run(id: string): Promise<void> {
+  if (isSetting(node(state.graph, id)?.op)) {
+    return status(`${id} is a setting: it has nothing to compute. Its value goes into the params wired from it.`, "ok");
+  }
   if (state.specs[id]?.kind === "shape") {
     map?.focus(id);
     return status(`${id} is a shape: it says where, and has no values. Connect it to a square dot to use it.`, "ok");

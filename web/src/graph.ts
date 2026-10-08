@@ -1,7 +1,7 @@
 // The graph the editor holds: Twin IR as the engine reads it, edited without side effects.
 // Nothing here knows what an op does; `describe` and `graph.add` answer that.
 
-import { renameWires, unwireAll, wiredFrom } from "./settings";
+import { isSetting, renameWires, unwireAll, wiredFrom } from "./settings";
 import { dropNodeSides, renameSides } from "./sides";
 
 export interface IrNode {
@@ -488,8 +488,9 @@ export function upstream(graph: Graph, id: string): string[] {
   const visit = (at: string) => {
     if (seen.has(at)) return;
     seen.add(at);
-    for (const i of node(graph, at)?.inputs ?? []) visit(i);
-    if (node(graph, at)) out.push(at);
+    const n = node(graph, at);
+    for (const i of n ? reads(n) : []) visit(i);
+    if (n) out.push(at);
   };
   visit(id);
   return out;
@@ -498,7 +499,16 @@ export function upstream(graph: Graph, id: string): string[] {
 /** The nodes no other node reads: what a twin is for, and what Run computes. */
 export function sinks(graph: Graph): string[] {
   const read = new Set(graph.nodes.flatMap((n) => n.inputs ?? []));
-  return graph.nodes.filter((n) => !read.has(n.id)).map((n) => n.id);
+  // A setting has nothing to compute, wired or not.
+  return graph.nodes.filter((n) => !read.has(n.id) && !isSetting(n.op)).map((n) => n.id);
+}
+
+/** What a node reads: its inputs, and the settings its params are wired from. */
+export function reads(n: IrNode): string[] {
+  const wired = Object.values(n.params ?? {})
+    .map(wiredFrom)
+    .filter((w): w is string => !!w);
+  return [...(n.inputs ?? []), ...wired];
 }
 
 /**
@@ -564,7 +574,8 @@ export function upstreamOf(graph: Graph, id: string): Set<string> {
     const at = todo.pop()!;
     if (seen.has(at)) continue;
     seen.add(at);
-    todo.push(...(node(graph, at)?.inputs ?? []));
+    const n = node(graph, at);
+    todo.push(...(n ? reads(n) : []));
   }
   return seen;
 }
