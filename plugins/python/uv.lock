@@ -12,6 +12,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "aquacrop", marker = "extra == 'aquacrop'", specifier = ">=3.1" },
     { name = "huggingface-hub", marker = "extra == 'hub'", specifier = ">=0.24" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "numpy", marker = "extra == 'train'", specifier = ">=1.26" },
@@ -20,10 +21,11 @@ requires-dist = [
     { name = "scikit-learn", marker = "extra == 'train'", specifier = ">=1.5" },
     { name = "skl2onnx", marker = "extra == 'train'", specifier = ">=1.17" },
 ]
-provides-extras = ["hub", "train"]
+provides-extras = ["aquacrop", "hub", "train"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "aquacrop", specifier = ">=3.1" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "onnx", specifier = ">=1.16" },
     { name = "pytest", specifier = ">=8" },

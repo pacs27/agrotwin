@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from . import _native
+from . import plugins as plugins_
 from .clock import Clock
 
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -56,7 +57,7 @@ class Twin:
             period = "/".join(str(p) for p in period)
         context = (("area", area), ("period", period), ("crop", crop))
         self.context = {k: v for k, v in context if v and isinstance(v, str)}
-        self.plugins = plugins if plugins is not None else _native.Plugins()
+        self.plugins = plugins if plugins is not None else plugins_.new()
         # Where `hf://` models come from (`agrotwin.hub`); huggingface.co when `None`.
         self.store = store
         # Where results are kept by what they compute (`agrotwin.Cache`); a folder path works too.

@@ -1,0 +1,83 @@
+# How should this wheat have grown, and did it? FAO's AquaCrop crop model (AquaCrop-OSPy) grows
+# the season's durum wheat day by day from Open-Meteo's weather, sown on 1 December 2025, rainfed,
+# on a clay loam: its green canopy cover (`model_cover`), the grain it makes (`grain`, its last
+# day the season's yield the weather allowed) and what drought took from it (`water_cost`).
+# Sentinel-2 sees the canopy that did grow: cover = 1.26 NDVI - 0.18 (Trout et al. 2008), field
+# mean per clear pass in `field_seen`. `lag` maps, pixel by pixel, how far the canopy fell short
+# of the model's at its peak (% of ground): where it is large the crop lost something AquaCrop
+# does not know of (a poor stand, weeds, nitrogen, waterlogging). Needs `aquacrop` where the
+# twin runs (`uv pip install aquacrop`). Rainfed durum wheat south of Córdoba, from SIGPAC's
+# declared crops.
+ir: agrotwin/1
+nodes:
+  - id: field
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-4.79114, 37.68755], [-4.79273, 37.68806], [-4.79458, 37.68856], [-4.797, 37.68945], [-4.79951, 37.69026], [-4.79626, 37.69553], [-4.79604, 37.69523], [-4.79556, 37.69487], [-4.79536, 37.69479], [-4.79507, 37.69483], [-4.79469, 37.69479], [-4.79427, 37.69456], [-4.79417, 37.69457], [-4.79384, 37.69435], [-4.79369, 37.6942], [-4.79311, 37.69406], [-4.79291, 37.69393], [-4.79255, 37.69391], [-4.79223, 37.6938], [-4.79303, 37.69035], [-4.79071, 37.68973], [-4.79089, 37.68928], [-4.79114, 37.68755]]] }
+  # The season's weather, from the sowing day on.
+  - id: tmin
+    op: openmeteo/tmin@1
+    inputs: [field]
+    params: { start: "2025-12-01", end: "2026-06-30" }
+  - id: tmax
+    op: openmeteo/tmax@1
+    inputs: [field]
+    params: { start: "2025-12-01", end: "2026-06-30" }
+  - id: rain
+    op: openmeteo/rain@1
+    inputs: [field]
+    params: { start: "2025-12-01", end: "2026-06-30" }
+  - id: et0
+    op: openmeteo/et0@1
+    inputs: [field]
+    params: { start: "2025-12-01", end: "2026-06-30" }
+  # The crop as AquaCrop grows it.
+  - id: model_cover
+    op: aquacrop/season@1
+    inputs: [tmin, tmax, rain, et0]
+    params: { crop: wheat_gdd, soil: clay_loam, output: canopy_cover }
+  - id: grain
+    op: aquacrop/season@1
+    inputs: [tmin, tmax, rain, et0]
+    params: { crop: wheat_gdd, soil: clay_loam, output: yield }
+  - id: grain_unstressed
+    op: aquacrop/season@1
+    inputs: [tmin, tmax, rain, et0]
+    params: { crop: wheat_gdd, soil: clay_loam, output: potential_yield }
+  - id: water_cost
+    op: core/expr@1
+    inputs: [grain_unstressed, grain]
+    params: { expr: "grain_unstressed - grain" }
+  # The crop as Sentinel-2 sees it, at each clear pass over the season.
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [field]
+    params: { start: "2025-12-01", end: "2026-06-30", cloud_max: 30 }
+  - { id: slope, op: core/const@1, params: { value: 126, units: "%" } }
+  - { id: offset, op: core/const@1, params: { value: 18, units: "%" } }
+  - id: cover_from_ndvi
+    op: core/expr@1
+    inputs: [ndvi, slope, offset]
+    params: { expr: "slope * ndvi - offset" }
+  - id: seen_cover
+    op: core/clip@1
+    inputs: [cover_from_ndvi]
+    params: { min: 0, max: 100 }
+  # The field over the season, one value per clear pass, to set beside `model_cover`.
+  - id: field_seen
+    op: core/aggregate@1
+    inputs: [seen_cover, field]
+    params: { dim: space, to: zones, stat: mean }
+  # At its peak: the canopy the weather allowed against the one each pixel reached.
+  - id: model_peak
+    op: core/composite@1
+    inputs: [model_cover]
+    params: { stat: max }
+  - id: seen_peak
+    op: core/composite@1
+    inputs: [seen_cover]
+    params: { stat: p90 }
+  - id: lag
+    op: core/expr@1
+    inputs: [model_peak, seen_peak]
+    params: { expr: "model_peak - seen_peak" }

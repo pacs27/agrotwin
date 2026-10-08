@@ -380,3 +380,22 @@ variables:
     units: "{count}"
     cell_methods: { area: sum }
     upsample: { space: proportional, time: constant }
+  canopy_cover:
+    id: cf:vegetation_area_fraction
+    match: close # green canopy cover (AquaCrop CC); CF counts all vegetation
+    units: "%"
+    values: [0, 100]
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  biomass:
+    id: agrotwin:aboveground_biomass # dry above-ground crop biomass; not in CF v95
+    units: t/ha
+    values: [0, 60]
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  crop_yield:
+    id: agrotwin:crop_yield # dry harvested yield; not in CF v95
+    units: t/ha
+    values: [0, 30]
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }

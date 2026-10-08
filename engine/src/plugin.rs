@@ -222,6 +222,7 @@ const RESERVED: &[&str] = &[
     "terrain",
     "hydraulics",
     "soil",
+    "aquacrop",
 ];
 
 /// The plugin ops a session knows besides the built-in ones. A new registry already holds the
@@ -268,8 +269,8 @@ impl Registry {
         crate::connectors::register(&mut registry);
         crate::hydro::register(&mut registry);
         crate::drip::register(&mut registry);
-        crate::machine::register(&mut registry);
         crate::pipes::register(&mut registry);
+        crate::machine::register(&mut registry);
         for flow in crate::flow::builtin() {
             registry
                 .register_flow(flow.clone())

@@ -555,6 +555,7 @@ mod tests {
             ("m2/m2", "1"),
             ("m3/m3", "1"),
             ("W/m2", "M T-3"),
+            ("t/ha", "L-2 M"),
             ("K", "Θ"),
             ("deg", "A"),
             ("%", "1"),
@@ -570,8 +571,8 @@ mod tests {
     fn the_catalog_covers_every_unit_in_the_table() {
         // Guards the test above: a new catalog unit must be added to it on purpose.
         let known = [
-            "m", "mm", "mm/d", "cm/d", "m/s", "mm/m", "m2/m2", "m3/m3", "W/m2", "K", "deg", "%",
-            "1", "{count}",
+            "m", "mm", "mm/d", "cm/d", "m/s", "mm/m", "m2/m2", "m3/m3", "W/m2", "t/ha", "K", "deg",
+            "%", "1", "{count}",
         ];
         for var in Catalog::builtin().iter() {
             assert!(

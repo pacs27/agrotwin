@@ -50,6 +50,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from . import _native, home, hub, notify
+from . import plugins as plugins_
 from .clock import Clock
 from .mqtt import Subscriber, matches
 from .serve import LOOPBACK, kept_inputs, load_flows
@@ -129,7 +130,7 @@ class Runner(ThreadingHTTPServer):
         ]
         self.devices = [*(devices or []), *devices_from_env()]
         self.check = check
-        self.plugins = plugins if plugins is not None else _native.Plugins()
+        self.plugins = plugins if plugins is not None else plugins_.new()
         # Where the shared models of `uses:` come from (`agrotwin.hub`); HuggingFace when `None`.
         self.store = store
         self.flow_errors = load_flows(self.plugins, flows or [], store)

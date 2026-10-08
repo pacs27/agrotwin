@@ -60,6 +60,9 @@
     "soil_moisture": "cf:volume_fraction_of_condensed_water_in_soil",
     "soil_temperature": "cf:soil_temperature",
     "om": "agrotwin:om",
-    "plants": "agrotwin:plants"
+    "plants": "agrotwin:plants",
+    "canopy_cover": "cf:vegetation_area_fraction",
+    "biomass": "agrotwin:aboveground_biomass",
+    "crop_yield": "agrotwin:crop_yield"
   }
 }

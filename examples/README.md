@@ -62,6 +62,7 @@ LiDAR and weather data.
 | `probe_placement_check` | Do the soil-moisture probes sit where the grove is typical? (Baena) |
 | **Water and weather** | |
 | `crop_water_use_kc` | Daily crop water use from a Kc made of NDVI times ET0 (Imperial Valley, CA). |
+| `aquacrop_wheat_ndvi` | Durum wheat grown by FAO's AquaCrop from the weather, set against the canopy Sentinel-2 saw (Córdoba). |
 | `olive_irrigation_by_month` | Irrigation by the soil water balance, pixel by pixel: Kc cut by each pixel's canopy cover, a deficit strategy by month. |
 | `radar_wetting_events` | When did rain really wet the soil? Sentinel-1 changes of 3 dB against the rain. |
 | `wheat_lodging_risk` | Where may the wheat lodge? A rank April canopy and the storm days of May and June (Normandy). |

@@ -284,6 +284,12 @@ pub const GROUPS: &[(&str, &str, &str, &str)] = &[
         "How the water reaches the crop: drip sectors, centre pivots and lateral moves solved with EPANET over the ground's elevation.",
     ),
     (
+        "crop_growth",
+        "raster",
+        "Crop growth",
+        "Crop models that grow the crop day by day from the weather, the soil and the water it gets: its canopy, biomass and yield.",
+    ),
+    (
         "raster_projections",
         "raster",
         "Raster projections and extraction",
@@ -2451,13 +2457,14 @@ pub fn terrain_ops() -> &'static [Op] {
     OPS.get_or_init(|| {
         let mut ops = crate::hydro::docs();
         ops.extend(crate::drip::docs());
+        ops.extend(crate::pipes::docs());
         ops.extend(crate::machine::docs());
+        ops.extend(crate::aquacrop::docs());
         ops
     })
 }
 
 fn plugin_op(registry: &Registry, id: &str) -> Option<Op> {
-        ops.extend(crate::pipes::docs());
     if let Some(op) = connector_ops().iter().find(|o| o.op == id) {
         return Some(op.clone());
     }

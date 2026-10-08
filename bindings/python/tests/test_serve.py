@@ -56,7 +56,7 @@ def call(server, path, body=None, method=None, headers=None):
 
 def test_the_server_describes_the_engine_and_adds_nodes(server):
     status, doc = call(server, "/api/describe")
-    assert status == 200 and doc == agrotwin.describe()
+    assert status == 200 and doc == agrotwin.describe(agrotwin.plugins.new())
     assert "sentinel2/ndvi@1" in {o["op"] for o in doc["ops"]}
 
     status, answer = call(server, "/api/add", {"graph": graph()})

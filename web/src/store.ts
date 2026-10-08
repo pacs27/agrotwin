@@ -1489,13 +1489,15 @@ export async function start(): Promise<void> {
     // A link to another twin of the folder (`?twin=ndvi`) opens that one.
     const asked = new URL(location.href).searchParams.get("twin")?.trim();
     const same = (f: string) => !!asked && f.replace(TWIN_EXT, "") === asked.replace(TWIN_EXT, "");
-    const file = state.twins?.files.find(same);
+    // The server lists its current twin even before the first Save writes it.
+    const written = (f: string) => f !== state.twins?.current || twinStamp !== null;
+    const file = state.twins?.files.find((f) => same(f) && written(f));
     // An example opened and not saved yet is in no folder: the link opens the example again.
     const example = !file ? state.twins?.examples?.find((e) => same(e.name))?.name : undefined;
     if (file && file !== state.twins?.current) await openTwin(file);
     else if (example) await openExample(example);
     else open(graph, state.twins?.current ?? "the twin file of the server", state.twins?.current);
-    if (asked && !file && !example) status(`No twin ${asked} in ${state.twins?.folder ?? "the server's folder"}: opened ${state.twins?.current}.`, "bad");
+    if (asked && !file && !example && !same(state.twins?.current ?? "")) status(`No twin ${asked} in ${state.twins?.folder ?? "the server's folder"}: opened ${state.twins?.current}.`, "bad");
     setInterval(() => void followTwin(), 1500);
     subscribe(followDraft);
     sendDraft();

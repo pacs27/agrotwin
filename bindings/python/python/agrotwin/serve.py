@@ -104,6 +104,7 @@ import yaml
 
 from . import _native, hub
 from . import models as models_
+from . import plugins as plugins_
 from .console import Console, workspace
 
 # The web editor a wheel from `just wheel` carries (a checkout serves `web/dist` with `--web`).
@@ -224,7 +225,7 @@ class Server(ThreadingHTTPServer):
         self.outputs = Path(outputs).resolve()
         self.outputs.mkdir(parents=True, exist_ok=True)
         self.web = Path(web).resolve() if web is not None else None
-        self.plugins = plugins if plugins is not None else _native.Plugins()
+        self.plugins = plugins if plugins is not None else plugins_.new()
         # Where the shared models of `uses:` come from (`agrotwin.hub`); HuggingFace when `None`.
         self.store = store
         self.flow_errors = load_flows(self.plugins, flows or [], store)

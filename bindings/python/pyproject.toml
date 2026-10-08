@@ -32,9 +32,11 @@ agrotwin = "agrotwin.__main__:main"
 [project.optional-dependencies]
 hub = ["huggingface_hub>=0.24"]
 train = ["numpy>=1.26", "scikit-learn>=1.5", "skl2onnx>=1.17", "onnx>=1.16"]
+# FAO's AquaCrop crop model (`aquacrop/season@1`), as AquaCrop-OSPy (Apache-2.0).
+aquacrop = ["aquacrop>=3.1"]
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.8", "pyyaml>=6", "numpy>=1.26", "scikit-learn>=1.5", "skl2onnx>=1.17", "onnx>=1.16"]
+dev = ["pytest>=8", "ruff>=0.8", "pyyaml>=6", "numpy>=1.26", "scikit-learn>=1.5", "skl2onnx>=1.17", "onnx>=1.16", "aquacrop>=3.1"]
 
 [tool.maturin]
 features = ["pyo3/extension-module"]

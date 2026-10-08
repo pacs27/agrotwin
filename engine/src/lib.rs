@@ -1,6 +1,7 @@
 //! agrotwin engine. All semantics live here (invariant 2); bindings only forward.
 
 pub mod adapter;
+pub mod aquacrop;
 pub mod cache;
 pub mod catalog;
 pub mod code;
@@ -41,8 +42,8 @@ pub mod notify;
 #[cfg(feature = "onnx")]
 pub mod onnx;
 pub mod openmeteo;
-pub mod plan;
 pub mod pipes;
+pub mod plan;
 pub mod plugin;
 pub mod pnoa;
 pub mod points;

@@ -14,6 +14,7 @@ from pathlib import Path
 import yaml
 
 from . import _native, functions, home, hub, models
+from . import plugins as plugins_
 from .console import workspace
 from .runner import CHECK, Runner, token_from_env
 from .serve import EDITOR, EXAMPLES, Server, load_flows
@@ -249,7 +250,7 @@ def _plugin_args(parser) -> None:
 
 def _plugins(args) -> _native.Plugins:
     """The user's functions and flows, as `serve` registers them, quietly."""
-    plugins = _native.Plugins()
+    plugins = plugins_.new()
     functions.load(plugins, [functions.FOLDER, *args.functions])
     load_flows(plugins, [FLOWS, *args.flows])
     return plugins
@@ -379,7 +380,7 @@ def _check(args) -> int:
 
 def _functions(args) -> _native.Plugins:
     """A registry with the user's functions; the files that are not ones are printed with why."""
-    plugins = _native.Plugins()
+    plugins = plugins_.new()
     for path, why in functions.load(plugins, [functions.FOLDER, *args.functions]):
         print(f"skipped function {path}: {why}", file=sys.stderr)
     return plugins
