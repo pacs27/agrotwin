@@ -63,11 +63,13 @@ pub mod sentinel2;
 pub mod shape;
 pub mod sink;
 pub mod soil;
+pub mod soilgrids;
 pub mod spectral;
 #[cfg(feature = "gdal")]
 pub mod stac;
 pub mod stats;
 pub mod terrain;
+pub mod texture;
 pub mod time;
 pub mod trigger;
 pub mod twin;

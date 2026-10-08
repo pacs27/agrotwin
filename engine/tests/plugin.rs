@@ -462,3 +462,143 @@ fn a_temporal_plugin_sees_the_whole_series_and_feeds_other_ops() {
     )]);
     assert!(execute(&graph, &still, &[], opts(256)).is_err());
 }
+
+/// `acme/season_total@1`: a temporal op that gives no time: each pixel's total over the season,
+/// times its factor, a second input with no time (a soil map), counted as it is computed.
+struct SeasonTotal(Manifest);
+
+impl Operator for SeasonTotal {
+    fn manifest(&self) -> &Manifest {
+        &self.0
+    }
+    fn infer(&self, inputs: &[&Spec], _: &Params) -> Result<Spec, Error> {
+        Ok(Spec {
+            kind: Kind::Temporal,
+            variable: None,
+            freq: None,
+            ..inputs[0].clone()
+        })
+    }
+    fn reduces_time(&self) -> bool {
+        true
+    }
+    fn compute(&self, _: &[&[f64]], _: &Params, _: Window) -> Result<Vec<f64>, PluginError> {
+        Err(PluginError::new("temporal only", "use compute_series"))
+    }
+    fn compute_series(
+        &self,
+        inputs: &[&[f64]],
+        _: &Params,
+        w: Window,
+        times: &[i64],
+    ) -> Result<Vec<f64>, PluginError> {
+        let cells = w.width * w.height;
+        // The factor is the same at every time: one raster repeated.
+        assert_eq!(inputs[1].len(), cells * times.len());
+        Ok((0..cells)
+            .map(|p| {
+                (0..times.len())
+                    .map(|k| inputs[0][k * cells + p])
+                    .sum::<f64>()
+                    * inputs[1][p]
+            })
+            .collect())
+    }
+}
+
+/// `acme/counted@1`: its input as it is, counting how many times it is computed.
+struct Counted(Manifest, Arc<std::sync::atomic::AtomicUsize>);
+
+impl Operator for Counted {
+    fn manifest(&self) -> &Manifest {
+        &self.0
+    }
+    fn infer(&self, inputs: &[&Spec], _: &Params) -> Result<Spec, Error> {
+        Ok(inputs[0].clone())
+    }
+    fn compute(&self, inputs: &[&[f64]], _: &Params, _: Window) -> Result<Vec<f64>, PluginError> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(inputs[0].to_vec())
+    }
+}
+
+#[test]
+fn a_temporal_plugin_may_give_no_time_and_reads_a_fixed_input_once() {
+    use agrotwin_engine::exec::{execute_series, Series};
+    let manifest = |op: &str, n| Manifest {
+        op: op.to_string(),
+        inputs: (n, n),
+        params: vec![],
+        requires: vec![],
+    };
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut r = Registry::new();
+    r.register(Arc::new(SeasonTotal(manifest("acme/season_total@1", 2))))
+        .unwrap();
+    r.register(Arc::new(Counted(
+        manifest("acme/counted@1", 1),
+        count.clone(),
+    )))
+    .unwrap();
+    let mut graph = ir_graph(vec![
+        node(
+            "rain",
+            "core/input@1",
+            &[],
+            json!({"units": "mm", "freq": "1D"}),
+        ),
+        node("soil", "core/input@1", &[], json!({"units": "1"})),
+        node("factor", "acme/counted@1", &["soil"], json!({})),
+        node(
+            "total",
+            "acme/season_total@1",
+            &["rain", "factor"],
+            json!({}),
+        ),
+    ]);
+    graph.nodes.push(node(
+        "half",
+        "core/expr@1",
+        &["total"],
+        json!({"expr": "total / 2"}),
+    ));
+    let day = 86_400;
+    let rain = Series::new(
+        vec![0, day, 2 * day],
+        vec![
+            Raster::new(2, 1, vec![1.0, 10.0]).unwrap(),
+            Raster::new(2, 1, vec![2.0, 20.0]).unwrap(),
+            Raster::new(2, 1, vec![3.0, 30.0]).unwrap(),
+        ],
+    )
+    .unwrap();
+    let soil = Series::new(vec![], vec![Raster::new(2, 1, vec![1.0, 2.0]).unwrap()]).unwrap();
+    let inputs = HashMap::from([("rain".to_string(), rain), ("soil".to_string(), soil)]);
+    let opts = Options {
+        plugins: Arc::new(r),
+        ..Options::default()
+    };
+    let out = execute_series(&graph, &inputs, &["half"], opts).unwrap();
+    assert!(out["half"].times.is_empty());
+    assert_eq!(out["half"].steps[0].data, vec![3.0, 60.0]);
+    assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+fn ir_graph(nodes: Vec<Node>) -> Graph {
+    Graph {
+        ir: "agrotwin/1".to_string(),
+        catalog: None,
+        area: None,
+        period: None,
+        crop: None,
+        requires: Default::default(),
+        uses: Default::default(),
+        flow: None,
+        triggers: vec![],
+        endpoints: vec![],
+        debug: vec![],
+        inject: vec![],
+        scenarios: Default::default(),
+        nodes,
+    }
+}

@@ -19,7 +19,9 @@ def test_an_example_adds(path):
     assert text.startswith("# "), "an example starts with a comment that says what it is about"
     graph = agrotwin.loads(text)
     # The binding's own ops (AquaCrop) are registered as the editor and `agrotwin run` do.
-    specs = agrotwin.add(graph, agrotwin.plugins.new())
+    plugins = agrotwin.plugins.new()
+    specs = agrotwin.add(graph, plugins)
     # A flow adds its own steps too (`trees__tree_tops`).
     assert set(specs) >= {n["id"] for n in graph["nodes"]}
-    agrotwin.canonical(graph)
+    # Its endpoints are checked against its layers, the binding's ops among them.
+    agrotwin.canonical(graph, plugins)

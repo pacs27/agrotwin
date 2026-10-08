@@ -1302,6 +1302,7 @@ pub fn normalize_node(
     crate::pipes::normalize(&mut out, &mut changed)?;
     crate::machine::normalize(&mut out, &mut changed)?;
     crate::soil::normalize(&mut out, &mut changed)?;
+    crate::soilgrids::normalize(&mut out, &mut changed)?;
     crate::aquacrop::normalize(&mut out, &mut changed)?;
     Ok((out, changed))
 }

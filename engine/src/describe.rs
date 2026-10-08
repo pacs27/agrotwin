@@ -215,7 +215,7 @@ pub const GROUPS: &[(&str, &str, &str, &str)] = &[
         "soil",
         "sources",
         "Soil",
-        "How the soil holds water, from its texture: field capacity, wilting point, the water it keeps for the roots.",
+        "The soil's sand, silt and clay mapped for the whole world (SoilGrids), and how it holds water from its texture: field capacity, wilting point, the water it keeps for the roots.",
     ),
     (
         "mine",
@@ -687,6 +687,19 @@ const TAGS: &[(&str, &[&str])] = &[
         "mqtt/subscribe@1",
         &[
             "live", "sensor", "IoT", "MQTT", "readings", "probe", "LoRaWAN", "TTN",
+        ],
+    ),
+    (
+        "soilgrids/texture@1",
+        &[
+            "soil",
+            "texture",
+            "sand",
+            "silt",
+            "clay",
+            "SoilGrids",
+            "ISRIC",
+            "soil map",
         ],
     ),
     (
@@ -2302,6 +2315,42 @@ fn build_connectors() -> Vec<Op> {
     );
     soil.params.retain(|p| p.name != "start" && p.name != "end");
     ops.push(soil);
+    let mut soilgrids = connector(
+        crate::soilgrids::OP,
+        (
+            "The sand, silt or clay of the soil, in % of the fine earth, as ISRIC's SoilGrids 2.0 maps it at 250 m over the whole world (CC BY 4.0), averaged over a span of depths. One layer with no time, that applies at every time.",
+            "Soil texture (SoilGrids)",
+            "How much sand, silt and clay the soil has, mapped for the whole world at 250 m by ISRIC's SoilGrids: three of these nodes (sand, silt, clay) feed Texture class, the soil of a crop model part by part of the field. A model's estimate, not a sample: where you have soil samples or a conductivity map, those are better. Free, no key.",
+        ),
+        ("soil", "SoilGrids"),
+        vec![
+            param(
+                "product",
+                &format!(
+                    "What to give: {}.",
+                    crate::soilgrids::PRODUCTS
+                        .iter()
+                        .map(|p| format!("`{}` {}", p.0, p.2))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+                words(&crate::soilgrids::PRODUCTS.iter().map(|p| p.0).collect::<Vec<_>>()),
+            )
+            .required()
+            .reads(&[(json!(" Clay "), json!("clay"))]),
+            param(
+                "depth",
+                "The span of depths averaged, in cm, its ends among SoilGrids' depths 0, 5, 15, 30, 60, 100 and 200: `0-30cm` the ploughed layer, `0-100cm` most roots.",
+                json!({"type": "string", "enum": ["0-5cm", "0-15cm", "0-30cm", "0-60cm", "0-100cm", "0-200cm", "30-60cm", "30-100cm", "60-100cm", "100-200cm"]}),
+            )
+            .default(json!(crate::soilgrids::DEPTH))
+            .reads(&[(json!("0 - 30 cm"), json!("0-30cm")), (json!("0 to 100"), json!("0-100cm"))]),
+        ],
+    );
+    soilgrids
+        .params
+        .retain(|p| p.name != "start" && p.name != "end");
+    ops.push(soilgrids);
     use crate::pnoa::{Lidar, ALL as LIDAR};
     let mut pnoa = connector(
         "pnoa/lidar@1",
@@ -2460,6 +2509,7 @@ pub fn terrain_ops() -> &'static [Op] {
         ops.extend(crate::pipes::docs());
         ops.extend(crate::machine::docs());
         ops.extend(crate::aquacrop::docs());
+        ops.extend(crate::texture::docs());
         ops
     })
 }

@@ -1,0 +1,3 @@
+add: true
+specs:
+  soil: {kind: pointwise, units: "1", variable: soil_texture}

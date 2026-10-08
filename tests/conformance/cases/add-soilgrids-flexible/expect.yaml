@@ -1,0 +1,6 @@
+add: true
+specs:
+  clay: {kind: source, units: "%", variable: clay}
+  sand: {kind: source, units: "%", variable: sand}
+normalized:
+  clay: {product: clay, depth: 0-30cm}

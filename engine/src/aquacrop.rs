@@ -17,6 +17,17 @@
 //! The season is the weather's: the first day of the inputs is the sowing day, and the crop grows
 //! until it matures or the weather ends. Each pixel of the weather's grid is its own simulation
 //! (pixels with the same weather are simulated once).
+//!
+//! `aquacrop/season@2` is `@1` that may also read, pixel by pixel, the soil's texture class
+//! (`soil/texture_class@1`, the catalog's `soil_texture`) and the crop's maximum canopy cover
+//! (CCx, `canopy_cover_max`, what `aquacrop/fit_canopy@1` gives): each part of the field then
+//! grows on its own soil, with its own vigour. Pixels with the same weather, soil and CCx (read
+//! to the whole %) are simulated once.
+//!
+//! `aquacrop/fit_canopy@1` calibrates the crop to the field: for each pixel, the CCx with which
+//! AquaCrop's canopy, grown on that pixel's soil and weather with its water stress, peaks at the
+//! cover seen from space (a composite of the season's canopy cover from NDVI). What the soil's
+//! water explains stays in the soil; what is left (a poor stand, weeds, nitrogen) goes into CCx.
 
 use std::collections::BTreeMap;
 
@@ -27,6 +38,12 @@ use crate::graph::{Code, Error, Kind, Rewrite};
 use crate::ir::Node;
 
 pub const OP: &str = "aquacrop/season@1";
+pub const OP2: &str = "aquacrop/season@2";
+pub const FIT: &str = "aquacrop/fit_canopy@1";
+
+/// The variables the extra inputs of `season@2` and `fit_canopy@1` are told apart by.
+pub const SOIL_VARIABLE: &str = crate::texture::VARIABLE;
+pub const CCX_VARIABLE: &str = "canopy_cover_max";
 
 /// The crops AquaCrop-OSPy ships parameters for: the word, its name in AquaCrop-OSPy, what it is.
 /// A `_gdd` crop counts its stages in growing degree days, so it adapts to a warmer or colder
@@ -168,8 +185,11 @@ pub const IRRIGATION: &[(&str, &str)] = &[
 /// The params it reads, in the order the editor shows them.
 pub const PARAMS: &[&str] = &["crop", "soil", "output", "irrigation", "threshold"];
 
+/// The params `fit_canopy@1` reads: the season's, but what it gives is CCx.
+pub const FIT_PARAMS: &[&str] = &["crop", "soil", "irrigation", "threshold"];
+
 pub fn is_aquacrop(op: &str) -> bool {
-    op == OP
+    op == OP || op == OP2 || op == FIT
 }
 
 fn invalid(at: &str, detail: impl Into<String>, fix: impl Into<String>) -> Error {
@@ -287,8 +307,8 @@ fn listed(items: impl Iterator<Item = (&'static str, &'static str)>) -> String {
         .join("; ")
 }
 
-/// What `describe` says of the op.
-pub fn docs() -> Vec<OpDoc> {
+/// The params the editor offers: those of `season@*`, or of `fit_canopy@1` without `output`.
+fn params_doc(fit: bool) -> Vec<ParamDoc> {
     let enum_of = |words: Vec<&str>| json!({"type": "string", "enum": words});
     let mut crop = param(
         "crop",
@@ -305,7 +325,7 @@ pub fn docs() -> Vec<OpDoc> {
     }];
     let mut soil = param(
         "soil",
-        "The soil's texture class (USDA), with AquaCrop's water retention for it; one class down to 2 m.".to_string(),
+        "The soil's texture class (USDA), with AquaCrop's water retention for it; one class down to 2 m. A soil input (Texture class) gives it pixel by pixel instead.".to_string(),
         Some(json!("loam")),
         enum_of(SOILS.iter().map(|s| s.0).collect()),
     );
@@ -323,10 +343,54 @@ pub fn docs() -> Vec<OpDoc> {
         from: json!("60%"),
         to: json!(60.0),
     }];
-    vec![OpDoc {
-        op: OP.to_string(),
+    let output = param(
+        "output",
+        format!(
+            "What it gives, day by day: {}.",
+            listed(OUTPUTS.iter().map(|o| (o.0, o.3)))
+        ),
+        Some(json!("canopy_cover")),
+        enum_of(OUTPUTS.iter().map(|o| o.0).collect()),
+    );
+    let irrigation = param(
+        "irrigation",
+        format!(
+            "How the season is watered: {}.",
+            listed(IRRIGATION.iter().copied())
+        ),
+        Some(json!("rainfed")),
+        enum_of(IRRIGATION.iter().map(|i| i.0).collect()),
+    );
+    if fit {
+        vec![crop, soil, irrigation, threshold]
+    } else {
+        vec![crop, soil, output, irrigation, threshold]
+    }
+}
+
+const TAGS: &[&str] = &[
+    "AquaCrop",
+    "FAO",
+    "crop model",
+    "yield",
+    "biomass",
+    "canopy cover",
+    "water productivity",
+    "simulation",
+    "season",
+    "growth",
+];
+
+fn names(list: &[&str]) -> Vec<String> {
+    list.iter().map(|n| n.to_string()).collect()
+}
+
+/// What `describe` says of the ops.
+pub fn docs() -> Vec<OpDoc> {
+    let doc = |op: &str, title: &str, summary: &str, help: &str, inputs: Inputs, fit: bool| OpDoc {
+        op: op.to_string(),
         origin: "plugin",
-        title: "Crop model (AquaCrop)".to_string(),
+        title: title.to_string(),
         sector: "raster",
         group: Some("crop_growth"),
         family: None,
@@ -334,60 +398,69 @@ pub fn docs() -> Vec<OpDoc> {
         qgis: None,
         replaced_by: None,
         search_only: false,
-        tags: &[
-            "AquaCrop",
-            "FAO",
-            "crop model",
-            "yield",
-            "biomass",
-            "canopy cover",
-            "water productivity",
-            "simulation",
-            "season",
-            "growth",
-        ],
-        help: HELP.to_string(),
-        summary: "The crop's canopy, biomass and yield day by day over the season, grown by FAO's AquaCrop from the weather, the soil and the water it gets.".to_string(),
+        tags: TAGS,
+        help: help.to_string(),
+        summary: summary.to_string(),
         kinds: vec![Kind::Temporal],
-        inputs: Inputs {
+        inputs,
+        params: params_doc(fit),
+        function: None,
+        steps: Vec::new(),
+    };
+    let weather = ["tmin", "tmax", "rain", "et0"];
+    let mut one = doc(
+        OP,
+        "Crop model (AquaCrop)",
+        "The crop's canopy, biomass and yield day by day over the season, grown by FAO's AquaCrop from the weather, the soil and the water it gets.",
+        HELP,
+        Inputs {
             min: 4,
             max: Some(4),
-            names: ["tmin", "tmax", "rain", "et0"]
-                .iter()
-                .map(|n| n.to_string())
-                .collect(),
+            names: names(&weather),
             shapes: Vec::new(),
             either: Vec::new(),
         },
-        params: vec![
-            crop,
-            soil,
-            param(
-                "output",
-                format!(
-                    "What it gives, day by day: {}.",
-                    listed(OUTPUTS.iter().map(|o| (o.0, o.3)))
-                ),
-                Some(json!("canopy_cover")),
-                enum_of(OUTPUTS.iter().map(|o| o.0).collect()),
-            ),
-            param(
-                "irrigation",
-                format!(
-                    "How the season is watered: {}.",
-                    listed(IRRIGATION.iter().copied())
-                ),
-                Some(json!("rainfed")),
-                enum_of(IRRIGATION.iter().map(|i| i.0).collect()),
-            ),
-            threshold,
-        ],
-        function: None,
-        steps: Vec::new(),
-    }]
+        false,
+    );
+    one.replaced_by = Some(OP2);
+    vec![
+        one,
+        doc(
+            OP2,
+            "Crop model (AquaCrop)",
+            "The crop's canopy, biomass, yield or irrigation day by day over the season, grown by FAO's AquaCrop from the weather, and pixel by pixel from the soil and the vigour of each part of the field.",
+            HELP2,
+            Inputs {
+                min: 4,
+                max: Some(6),
+                names: names(&["tmin", "tmax", "rain", "et0", "soil", "max canopy"]),
+                shapes: Vec::new(),
+                either: Vec::new(),
+            },
+            false,
+        ),
+        doc(
+            FIT,
+            "Calibrate canopy (AquaCrop)",
+            "The crop's maximum canopy cover (CCx, %) with which AquaCrop's canopy peaks, pixel by pixel, at the cover seen from space.",
+            HELP_FIT,
+            Inputs {
+                min: 5,
+                max: Some(6),
+                names: names(&["tmin", "tmax", "rain", "et0", "seen peak", "soil"]),
+                shapes: Vec::new(),
+                either: Vec::new(),
+            },
+            true,
+        ),
+    ]
 }
 
 const HELP: &str = "Runs FAO's AquaCrop crop model (AquaCrop-OSPy) over the season, pixel by pixel: the green canopy grows by the crop's curves, transpires with ET0 and slows when the root zone dries; biomass is the water transpired times the crop's water productivity, and the yield is biomass times a harvest index that stress adjusts. Connect four daily layers in this order: the lowest and highest temperature (°C), the rain (mm) and the reference evapotranspiration ET0 (mm/d), e.g. Open-Meteo's `tmin`, `tmax`, `rain` and `et0` from the sowing day on. The first day is the sowing day; the crop grows until it matures or the weather ends, the soil starting at field capacity. Compare `canopy_cover` with the canopy seen from space (about 1.26 NDVI − 0.18, Trout et al. 2008) to see where the field lags the model, and `yield` with `potential_yield` for what water cost. Needs `aquacrop` where the twin runs (`uv pip install aquacrop`).";
+
+const HELP2: &str = "Runs FAO's AquaCrop crop model (AquaCrop-OSPy) over the season, pixel by pixel: the green canopy grows by the crop's curves, transpires with ET0 and slows when the root zone dries; biomass is the water transpired times the crop's water productivity, and the yield is biomass times a harvest index that stress adjusts. Connect four daily layers in this order: the lowest and highest temperature (°C), the rain (mm) and the reference evapotranspiration ET0 (mm/d), e.g. Open-Meteo's `tmin`, `tmax`, `rain` and `et0` from the sowing day on; an end after today reaches the forecast's 15 days, so `irrigation` says what to irrigate next. Then, in any order, the soil's texture class (Texture class, from SoilGrids or your samples), so each part of the field grows on its own soil, and the crop's maximum canopy (Calibrate canopy), so each part grows with the vigour the satellite saw; without them the `soil` param and AquaCrop's own canopy hold over the whole field. The result is a map for each day: move through the days on the map. The first day is the sowing day; the crop grows until it matures or the weather ends, the soil starting at field capacity. Needs `aquacrop` where the twin runs (`uv pip install aquacrop`).";
+
+const HELP_FIT: &str = "Calibrates AquaCrop's crop to the field, pixel by pixel: the maximum canopy cover (CCx, %) with which the canopy AquaCrop grows on that pixel's soil and weather, with the water stress they give, peaks at the canopy cover seen from space. Connect the four daily weather layers as for the crop model (tmin, tmax, rain, ET0), then the peak cover seen (a Composite, `p90`, of the season's canopy cover from NDVI, about 1.26 NDVI − 0.18), and the soil's texture class if you have it. What the soil's water explains stays in the soil; what is left (a poor stand, weeds, nitrogen) goes into CCx. Connect the result to the crop model as its max canopy. Its params are the crop model's, set the same. Needs `aquacrop` where the twin runs (`uv pip install aquacrop`).";
 
 #[cfg(test)]
 mod tests {
@@ -439,7 +512,12 @@ mod tests {
 
     #[test]
     fn the_docs_offer_every_word() {
-        let doc = &docs()[0];
+        let all = docs();
+        assert_eq!(all[0].replaced_by, Some(OP2));
+        assert_eq!(all[1].inputs.max, Some(6));
+        let fit: Vec<&str> = all[2].params.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(fit, FIT_PARAMS);
+        let doc = &all[0];
         let crop = doc.params.iter().find(|p| p.name == "crop").unwrap();
         assert_eq!(crop.schema["enum"].as_array().unwrap().len(), CROPS.len());
         assert_eq!(doc.inputs.names, ["tmin", "tmax", "rain", "et0"]);

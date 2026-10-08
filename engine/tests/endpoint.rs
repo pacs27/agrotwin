@@ -25,7 +25,9 @@ const GRAPH: &str = "ir: agrotwin/1\nnodes:\n\
     - {path: irrigation, layer: water, format: json}\n\
     - {path: parcels, layer: ndvi_parcel, format: json}\n\
     - {path: parcels.geojson, layer: ndvi_parcel, format: geojson}\n\
-    - {path: ndvi/map, layer: ndvi, format: Map, options: {palette: vegetation, min: 0, max: 1}}\n";
+    - {path: ndvi/map, layer: ndvi, format: Map, options: {palette: vegetation, min: 0, max: 1}}\n\
+    - {path: parcels/all, layer: ndvi_parcel, format: json, options: {steps: ' All '}}\n\
+    - {path: irrigation/all, layer: water, format: json, options: {steps: all}}\n";
 
 /// Two days of NDVI, two pixels each; two parcels, one per pixel.
 fn bound() -> HashMap<String, Series> {
@@ -190,6 +192,40 @@ fn json_answers_a_point_the_statistics_of_a_grid_or_the_zones() {
     let a = ask("parcels.geojson", &[("at", "2026-09-01")], now).unwrap();
     assert_eq!(a.content_type, "application/geo+json");
     assert_eq!(body(&a)["features"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn json_with_every_step_answers_the_whole_series() {
+    let now = "2026-10-05T10:00:00Z";
+    let graph = ir::load(GRAPH).unwrap();
+    let out = twin::canonical(&graph, Arc::new(Registry::new())).unwrap();
+    assert_eq!(out.endpoints[6]["options"], json!({"steps": "all"}));
+    // Per zone: each zone's value at each time.
+    let v = body(&ask("parcels/all", &[], now).unwrap());
+    assert_eq!(
+        v["times"],
+        json!(["2026-09-01T00:00:00Z", "2026-09-02T00:00:00Z"])
+    );
+    assert!(v.get("time").is_none(), "{v}");
+    let zones = v["zones"].as_array().unwrap();
+    assert_eq!(zones[0]["zone"], 1);
+    assert_eq!(zones[0]["values"], json!([0.2, 0.5]));
+    assert_eq!(zones[1]["values"], json!([0.4, null]));
+    let v = body(&ask("parcels/all", &[("zone", "2")], now).unwrap());
+    assert_eq!(v["zones"].as_array().unwrap().len(), 1);
+    // At a point, its values; on a grid, its statistics at each time.
+    let v = body(&ask("irrigation/all", &[("point", "0.25,0.25")], now).unwrap());
+    assert_eq!(v["values"], json!([8.0, 5.0]));
+    let v = body(&ask("irrigation/all", &[], now).unwrap());
+    assert_eq!(v["stats"][1]["count"], 1);
+    let e = endpoints(
+        &graph,
+        &json!([{"path": "a", "layer": "water", "format": "json", "options": {"steps": "some"}}]),
+        Arc::new(Registry::new()),
+    )
+    .unwrap_err();
+    assert_eq!(e.r#where, "/endpoints/0/options/steps");
+    assert!(e.fix[0].contains("`all`"), "{:?}", e.fix);
 }
 
 #[test]

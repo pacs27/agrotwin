@@ -1255,6 +1255,7 @@ fn every_registry_knows_the_connectors_and_describes_them_whole() {
             "pnoa/lidar@1",
             "pnoa/ortho@1",
             "soil/rosetta@1",
+            "soilgrids/texture@1",
         ];
         assert_eq!(op.timed(), !timeless.contains(id), "{id}");
     }

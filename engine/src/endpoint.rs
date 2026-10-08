@@ -18,7 +18,7 @@
 //! | `png` | a grid as an image, nodata transparent | `palette` (default `viridis`), `min`, `max` (default: the image's own) |
 //! | `cog` | a grid as a Cloud Optimized GeoTIFF | |
 //! | `geojson` | a grid as one point per cell, a per-zone layer as one feature per zone, a points layer as one feature per point | `property` (default: the layer id) |
-//! | `json` | the value at a point, of each zone, or a grid's statistics | |
+//! | `json` | the value at a point, of each zone, or a grid's statistics | `steps` (`latest`, the default: the step at `at`; `all`: every step, as `times` and the values at each) |
 //! | `map` | a page with the layer on a map: a grid with its value under the pointer, or points; one with a `shape` lets the page draw another plot ([`crate::map_page`]) | `palette`, `min`, `max` |
 //!
 //! `tif`, `tiff` and `geotiff` are read as `cog`.
@@ -81,7 +81,10 @@ const OPTIONS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("cog", &[]),
     ("geojson", &[("property", "text")]),
-    ("json", &[]),
+    (
+        "json",
+        &[("steps", "`latest` (the step at `at`) or `all` (every step)")],
+    ),
     (
         "map",
         &[
@@ -475,6 +478,10 @@ fn options(map: &Map<String, Value>, format: &str, at: &str) -> Result<Map<Strin
                     .then(|| json!(p))
             }
             ("property", Value::String(_)) => Some(v.clone()),
+            ("steps", Value::String(s)) => {
+                let w = s.trim().to_ascii_lowercase();
+                ["latest", "all"].contains(&w.as_str()).then(|| json!(w))
+            }
             ("min" | "max", _) if v.as_f64().is_some_and(f64::is_finite) => Some(v.clone()),
             _ => None,
         };
@@ -743,6 +750,11 @@ pub fn answer(
     };
     let results = execute_series(graph, inputs, &[e.layer.as_str()], options)?;
     let series = &results[&e.layer];
+    if e.format == "json" && e.options.get("steps").and_then(Value::as_str) == Some("all") {
+        let labels = zones.then(|| &results[&format!("{}:zones", e.layer)].steps);
+        let body = every_step(e, spec, series, labels.map(Vec::as_slice), &q)?;
+        return Ok(json_answer(&Value::Object(body), "application/json", None));
+    }
     let step = match series.times.iter().rposition(|&t| t <= at) {
         _ if series.times.is_empty() => 0,
         Some(k) => k,
@@ -955,6 +967,109 @@ fn with_shape(
             e.fix.join("; "),
         )),
     }
+}
+
+/// A `json` answer with `steps: all`: the layer's `times` (none for a layer with no time) and its
+/// values at each, as the one-step answer gives them: per zone `zones: [{zone, values}]`, at a
+/// `point` `values`, on a grid `stats` (one per step), a layer with no place `values`.
+fn every_step(
+    e: &Endpoint,
+    spec: &Spec,
+    series: &Series,
+    labels: Option<&[Raster]>,
+    q: &Query,
+) -> Result<Map<String, Value>, exec::Error> {
+    let mut body = header(e, spec, None);
+    let times: Vec<Value> = series
+        .times
+        .iter()
+        .map(|&t| json!(format_time(t)))
+        .collect();
+    body.insert("times".into(), Value::Array(times));
+    if let Some(labels) = labels {
+        let mut order: Vec<f64> = Vec::new();
+        let mut by_zone: Vec<Vec<Value>> = Vec::new();
+        for (k, raster) in series.steps.iter().enumerate() {
+            let here = &labels[k.min(labels.len().saturating_sub(1))].data;
+            for (&l, &v) in here.iter().zip(&raster.data) {
+                if q.zone.is_some_and(|z| z != l) {
+                    continue;
+                }
+                let j = order.iter().position(|o| *o == l).unwrap_or_else(|| {
+                    order.push(l);
+                    by_zone.push(vec![Value::Null; k]);
+                    order.len() - 1
+                });
+                by_zone[j].push(number(v));
+            }
+            // A zone with no value at this step (all its pixels nodata) is null.
+            for values in &mut by_zone {
+                values.resize(k + 1, Value::Null);
+            }
+        }
+        if let (Some(z), true) = (q.zone, order.is_empty()) {
+            return Err(bad(
+                format!("`{}` has no zone {}", e.layer, zone(z)),
+                "ask for one of the zones the layer has",
+            ));
+        }
+        let list: Vec<Value> = order
+            .iter()
+            .zip(by_zone)
+            .map(|(l, values)| json!({"zone": zone(*l), "values": values}))
+            .collect();
+        body.insert("zones".into(), Value::Array(list));
+        return Ok(body);
+    }
+    let grid = match (&spec.crs, &spec.bbox, &spec.resolution) {
+        (Some(crs), Some(bbox), Some(res)) => Some((
+            crs.clone(),
+            Grid::new(bbox, res).map_err(|e| bad(e, "give the layer a whole-pixel bbox"))?,
+        )),
+        _ => None,
+    };
+    match (q.point, grid) {
+        (Some([lon, lat]), Some((crs, g))) => {
+            let mut xy = [[lon, lat]];
+            if epsg(&crs).as_deref() != Some("EPSG:4326") {
+                from_wgs84(&crs, &mut xy)?;
+            }
+            let [x, y] = xy[0];
+            let (col, row) = (
+                ((x - g.xmin) / g.res).floor(),
+                ((g.ymax - y) / g.res).floor(),
+            );
+            if col < 0.0 || row < 0.0 || col as usize >= g.width || row as usize >= g.height {
+                return Err(bad(
+                    format!("{lon},{lat} is outside `{}`", e.layer),
+                    "ask for a point inside the layer's bbox",
+                ));
+            }
+            let at = row as usize * g.width + col as usize;
+            let values: Vec<Value> = series
+                .steps
+                .iter()
+                .map(|r| {
+                    number(if r.data.len() == 1 {
+                        r.data[0]
+                    } else {
+                        r.data[at]
+                    })
+                })
+                .collect();
+            body.insert("point".into(), json!([lon, lat]));
+            body.insert("values".into(), Value::Array(values));
+        }
+        _ if series.steps.iter().all(|r| r.data.len() == 1) => {
+            let values: Vec<Value> = series.steps.iter().map(|r| number(r.data[0])).collect();
+            body.insert("values".into(), Value::Array(values));
+        }
+        _ => {
+            let all: Vec<Value> = series.steps.iter().map(|r| stats(&r.data)).collect();
+            body.insert("stats".into(), Value::Array(all));
+        }
+    }
+    Ok(body)
 }
 
 /// What every JSON answer starts with: the layer, what it measures, in what, and when.

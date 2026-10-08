@@ -1,0 +1,10 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.951], [-3.001, 37.949]]]}
+  # the fraction in capitals with its word, the depth with spaces and no unit
+  - { id: clay, op: soilgrids/texture@1, inputs: [plot], params: { product: " Clay fraction ", depth: "0 - 30" } }
+  # by default, the ploughed layer
+  - { id: sand, op: soilgrids/texture@1, inputs: [plot], params: { product: sand } }

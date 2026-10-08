@@ -611,9 +611,10 @@ impl RasterHttp {
         let mut set = Vec::new();
         for (key, value) in [
             (c"CPL_VSIL_CURL_USE_HEAD", c"NO"),
+            // A VRT (SoilGrids') is read with the GeoTIFFs it points to.
             (
                 c"CPL_VSIL_CURL_ALLOWED_EXTENSIONS",
-                c".tif,.tiff,.TIF,.TIFF",
+                c".tif,.tiff,.TIF,.TIFF,.vrt,.VRT",
             ),
         ] {
             // SAFETY: both strings are static literals; the returned value is only tested for

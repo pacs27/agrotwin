@@ -1257,12 +1257,47 @@ fn temporal_plugin(
         ));
     }
     let wanted: Vec<&str> = node.inputs.iter().map(String::as_str).collect();
+    // An input that depends on no series with times (a soil map, a composite) is the same at
+    // every step: it is computed once and repeated.
+    let timed: Vec<&str> = needed
+        .iter()
+        .map(String::as_str)
+        .filter(|id| series.get(*id).is_some_and(|s| !s.is_static()))
+        .collect();
+    let fixed: Vec<bool> = wanted
+        .iter()
+        .map(|id| {
+            !needed_nodes(&above, id)
+                .iter()
+                .any(|n| timed.contains(&n.as_str()))
+        })
+        .collect();
+    let once: Vec<&str> = wanted
+        .iter()
+        .zip(&fixed)
+        .filter(|(_, f)| **f)
+        .map(|(id, _)| *id)
+        .collect();
+    let each: Vec<&str> = wanted
+        .iter()
+        .zip(&fixed)
+        .filter(|(_, f)| !**f)
+        .map(|(id, _)| *id)
+        .collect();
     let mut flat: Vec<Vec<f64>> = vec![Vec::new(); wanted.len()];
     let (mut width, mut height) = (0, 0);
+    let first = match steps.first() {
+        Some(bound) if !once.is_empty() => execute(&above, bound, &once, options.clone())?,
+        _ => HashMap::new(),
+    };
     for bound in &steps {
-        let out = execute(&above, bound, &wanted, options.clone())?;
-        for (column, id) in flat.iter_mut().zip(&wanted) {
-            let raster = &out[*id];
+        let out = if each.is_empty() {
+            HashMap::new()
+        } else {
+            execute(&above, bound, &each, options.clone())?
+        };
+        for (column, (id, f)) in flat.iter_mut().zip(wanted.iter().zip(&fixed)) {
+            let raster = if *f { &first[*id] } else { &out[*id] };
             (width, height) = (raster.width, raster.height);
             column.extend_from_slice(&raster.data);
         }
@@ -1296,7 +1331,8 @@ fn temporal_plugin(
             )
         })?;
     let cells = width * height;
-    if values.len() != cells * times.len() {
+    let times = if op.reduces_time() { Vec::new() } else { times };
+    if values.len() != cells * times.len().max(1) {
         return Err(error(
             Code::PluginFailed,
             format!(
@@ -1305,7 +1341,11 @@ fn temporal_plugin(
                 values.len(),
                 times.len()
             ),
-            "return one width*height raster per time, one after the other",
+            if times.is_empty() {
+                "return one width*height raster: the op gives no time"
+            } else {
+                "return one width*height raster per time, one after the other"
+            },
         ));
     }
     let rasters = values

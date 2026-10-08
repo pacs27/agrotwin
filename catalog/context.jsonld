@@ -59,9 +59,14 @@
     "ksat": "cf:soil_hydraulic_conductivity_at_saturation",
     "soil_moisture": "cf:volume_fraction_of_condensed_water_in_soil",
     "soil_temperature": "cf:soil_temperature",
+    "sand": "agrotwin:sand",
+    "silt": "agrotwin:silt",
+    "clay": "agrotwin:clay",
+    "soil_texture": "agrotwin:soil_texture_class",
     "om": "agrotwin:om",
     "plants": "agrotwin:plants",
     "canopy_cover": "cf:vegetation_area_fraction",
+    "canopy_cover_max": "agrotwin:canopy_cover_max",
     "biomass": "agrotwin:aboveground_biomass",
     "crop_yield": "agrotwin:crop_yield"
   }

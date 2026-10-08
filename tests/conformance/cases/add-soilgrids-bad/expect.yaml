@@ -1,0 +1,2 @@
+add: true
+error: {code: InvalidParam, where: /nodes/1/params/depth}

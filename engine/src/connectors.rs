@@ -27,6 +27,8 @@
 //! - `soil/rosetta@1`: how the soil holds water (field capacity, wilting point, the water held per
 //!   metre of roots, saturated conductivity) from its sand, silt and clay, through the Rosetta 3
 //!   API, with no time (see [`crate::soil`]).
+//! - `soilgrids/texture@1`: the sand, silt or clay of the soil (%), mapped at 250 m by ISRIC's
+//!   SoilGrids 2.0 over a span of depths, with no time (see [`crate::soilgrids`]).
 //! - `pnoa/ortho@1`: a colour band (red, green, blue; 0 to 255) of the PNOA orthophoto, Spain's
 //!   latest aerial photograph at 25 cm, from the IGN's WMS, with no time (see [`crate::pnoa`]).
 //!
@@ -62,6 +64,7 @@ pub const OPS: &[&str] = &[
     "pnoa/lidar@1",
     "pnoa/ortho@1",
     "soil/rosetta@1",
+    "soilgrids/texture@1",
 ];
 
 pub fn is_connector(op: &str) -> bool {
@@ -234,6 +237,9 @@ pub fn register(registry: &mut Registry) {
             .expect("built-in connector");
         registry
             .register(Arc::new(crate::soil::rosetta(crate::soil::ROSETTA, fetch)))
+            .expect("built-in connector");
+        registry
+            .register(Arc::new(crate::soilgrids::texture(crate::soilgrids::FILES)))
             .expect("built-in connector");
     }
     #[cfg(not(feature = "gdal"))]

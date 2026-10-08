@@ -99,6 +99,13 @@ pub trait Operator: Send + Sync {
         false
     }
 
+    /// Whether this temporal op ([`compute_series`](Operator::compute_series)) reads its inputs
+    /// over time but gives one raster with no time (a model fitted over a season): it returns
+    /// `window.width * window.height` values, not one raster per time. False by default.
+    fn reduces_time(&self) -> bool {
+        false
+    }
+
     /// Whether this [`whole`](Operator::whole) op reads each input on that input's own grid or
     /// points rather than on its output's (a network solved over a DEM gives a value at each of
     /// its drippers): it is computed by [`Operator::compute_across`]. False by default.
@@ -271,6 +278,7 @@ impl Registry {
         crate::drip::register(&mut registry);
         crate::pipes::register(&mut registry);
         crate::machine::register(&mut registry);
+        crate::texture::register(&mut registry);
         for flow in crate::flow::builtin() {
             registry
                 .register_flow(flow.clone())

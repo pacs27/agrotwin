@@ -367,6 +367,30 @@ variables:
     cell_methods: { area: mean, time: mean }
     upsample: { space: bilinear, time: ffill }
     dims: [depth]
+  sand:
+    id: agrotwin:sand # sand (0.05-2 mm) in the fine earth, USDA; not in CF v95
+    units: "%"
+    values: [0, 100]
+    cell_methods: { area: mean }
+    upsample: { space: bilinear, time: constant }
+  silt:
+    id: agrotwin:silt # silt (0.002-0.05 mm) in the fine earth, USDA; not in CF v95
+    units: "%"
+    values: [0, 100]
+    cell_methods: { area: mean }
+    upsample: { space: bilinear, time: constant }
+  clay:
+    id: agrotwin:clay # clay (below 0.002 mm) in the fine earth, USDA; not in CF v95
+    units: "%"
+    values: [0, 100]
+    cell_methods: { area: mean }
+    upsample: { space: bilinear, time: constant }
+  soil_texture:
+    id: agrotwin:soil_texture_class # USDA texture class, 1 sand to 12 clay (soil/texture_class@1); not in CF v95
+    units: "1"
+    values: [1, 12]
+    cell_methods: { area: mode }
+    upsample: { space: nearest, time: constant }
   om:
     id: agrotwin:om # soil organic matter; not in CF v95
     units: "%"
@@ -387,6 +411,12 @@ variables:
     values: [0, 100]
     cell_methods: { area: mean, time: point }
     upsample: { space: bilinear, time: linear }
+  canopy_cover_max:
+    id: agrotwin:canopy_cover_max # AquaCrop's maximum green canopy cover (CCx), fitted to the field; not in CF v95
+    units: "%"
+    values: [0, 100]
+    cell_methods: { area: mean }
+    upsample: { space: bilinear, time: constant }
   biomass:
     id: agrotwin:aboveground_biomass # dry above-ground crop biomass; not in CF v95
     units: t/ha

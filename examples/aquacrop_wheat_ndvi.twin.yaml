@@ -33,15 +33,15 @@ nodes:
     params: { start: "2025-12-01", end: "2026-06-30" }
   # The crop as AquaCrop grows it.
   - id: model_cover
-    op: aquacrop/season@1
+    op: aquacrop/season@2
     inputs: [tmin, tmax, rain, et0]
     params: { crop: wheat_gdd, soil: clay_loam, output: canopy_cover }
   - id: grain
-    op: aquacrop/season@1
+    op: aquacrop/season@2
     inputs: [tmin, tmax, rain, et0]
     params: { crop: wheat_gdd, soil: clay_loam, output: yield }
   - id: grain_unstressed
-    op: aquacrop/season@1
+    op: aquacrop/season@2
     inputs: [tmin, tmax, rain, et0]
     params: { crop: wheat_gdd, soil: clay_loam, output: potential_yield }
   - id: water_cost

@@ -130,6 +130,8 @@ struct PyOperator {
     halo: usize,
     /// Whether `compute` runs once over the whole grid.
     whole: bool,
+    /// Whether `compute_series` gives one raster with no time.
+    reduces_time: bool,
     /// For a user's function: its title, help, file and hash.
     about: Option<About>,
 }
@@ -311,6 +313,10 @@ impl Operator for PyOperator {
         self.whole
     }
 
+    fn reduces_time(&self) -> bool {
+        self.reduces_time
+    }
+
     fn about(&self) -> Option<&About> {
         self.about.as_ref()
     }
@@ -476,7 +482,9 @@ impl Plugins {
     /// A temporal op (its spec has kind `temporal`) passes `compute=None` and
     /// `compute_series(inputs, params, window, times)`: every input is the whole series, one
     /// raster per time one after the other, `window` has `width` and `height`, and `times` are
-    /// ISO 8601 strings. It returns the output series in the same layout.
+    /// ISO 8601 strings. It returns the output series in the same layout; with
+    /// `reduces_time=True` it returns one raster, the output having no time (a model fitted over
+    /// the season).
     ///
     /// `version` says what identifies the code (`"1"`, a git commit): results of an op with a
     /// version are cached, and changing it recomputes them. Without one they never are.
@@ -494,6 +502,7 @@ impl Plugins {
     #[pyo3(signature = (
         op, infer, compute=None, inputs=(1, 1), params=Vec::new(), requires=Vec::new(),
         compute_series=None, version=None, times=None, halo=0, whole=false, about=None,
+        reduces_time=false,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn register(
@@ -510,6 +519,7 @@ impl Plugins {
         halo: usize,
         whole: bool,
         about: Option<HashMap<String, String>>,
+        reduces_time: bool,
     ) -> PyResult<()> {
         let manifest = Manifest {
             op,
@@ -533,6 +543,7 @@ impl Plugins {
             times,
             halo,
             whole,
+            reduces_time,
             about,
         };
         self.registry

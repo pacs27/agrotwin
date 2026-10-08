@@ -1,25 +1,46 @@
-"""`aquacrop/season@1`: FAO's AquaCrop crop model over a season, run with AquaCrop-OSPy.
+"""`aquacrop/season@1`, `aquacrop/season@2` and `aquacrop/fit_canopy@1`: FAO's AquaCrop crop
+model over a season, run with AquaCrop-OSPy.
 
-The engine owns the op's words (`engine/src/aquacrop.rs`: its params, their one spelling, the
+The engine owns the ops' words (`engine/src/aquacrop.rs`: their params, their one spelling, the
 lists the editor offers); this module only runs the model. AquaCrop-OSPy (`aquacrop` on PyPI,
 Apache-2.0) is a reimplementation of FAO's AquaCrop validated against it; it is not a dependency
-of agrotwin, so the op is always known (a twin that names it is checked) and running it asks for
-`uv pip install aquacrop` when it is missing.
+of agrotwin, so the ops are always known (a twin that names them is checked) and running them
+asks for `uv pip install aquacrop` when it is missing.
 
-Each pixel of the weather's grid is one simulation from the first day of the inputs (the sowing
-day) to the last; pixels with the same weather are simulated once.
+Each pixel is one simulation from the first day of the inputs (the sowing day) to the last.
+`season@1` reads the weather alone; `season@2` also reads each pixel's soil (its texture class,
+`soil/texture_class@1`) and its maximum canopy cover (CCx, read to the whole %) when they are
+connected. Pixels with the same weather, soil and CCx are simulated once, and a simulation is
+kept for the next node that asks for it (the cover, the yield and the irrigation of one season
+are one simulation).
+
+`fit_canopy@1` finds, for each pixel, the CCx with which the simulated canopy peaks at the cover
+seen: it grows the season on the pixel's weather and soil at a ladder of CCx ([`LADDER`]) and
+reads the CCx of the seen peak off the peaks they reach (linearly between rungs). The peak a
+season reaches grows with CCx, so the answer is one; a peak seen above the highest rung's is the
+highest rung, one seen below the lowest is scaled down from it.
 """
 
 from __future__ import annotations
 
 import math
 from datetime import date, datetime
+from functools import lru_cache
 from itertools import pairwise
 
 from . import _native
 
 OP = "aquacrop/season@1"
+OP2 = "aquacrop/season@2"
+FIT = "aquacrop/fit_canopy@1"
 INPUTS = ("tmin", "tmax", "rain", "et0")
+
+# The variables of the extra inputs (the catalog's): the soil's texture class and CCx.
+SOIL_VARIABLE = "soil_texture"
+CCX_VARIABLE = "canopy_cover_max"
+
+# The CCx (fractions of the ground) `fit_canopy@1` grows the season with.
+LADDER = (0.15, 0.3, 0.45, 0.6, 0.7, 0.8, 0.88, 0.95, 0.99)
 
 # The engine's words and AquaCrop-OSPy's names (`aquacrop::CROPS`, `aquacrop::SOILS`).
 CROPS = {
@@ -85,15 +106,38 @@ UNITS = {"tmin": ("Cel",), "tmax": ("Cel",), "rain": ("mm", "mm/d"), "et0": ("mm
 FIX_INSTALL = "install AquaCrop-OSPy where the twin runs: uv pip install aquacrop"
 
 
+SEASON_PARAMS = ["crop", "soil", "output", "irrigation", "threshold"]
+FIT_PARAMS = ["crop", "soil", "irrigation", "threshold"]
+
+
 def register(plugins: _native.Plugins) -> None:
-    """Registers `aquacrop/season@1` in `plugins`."""
+    """Registers `aquacrop/season@1`, `aquacrop/season@2` and `aquacrop/fit_canopy@1` in
+    `plugins`."""
+    version = f"aquacrop-ospy:{_ospy_version()}"
     plugins.register(
         OP,
         _infer,
         inputs=(4, 4),
-        params=["crop", "soil", "output", "irrigation", "threshold"],
+        params=SEASON_PARAMS,
         compute_series=_compute_series,
-        version=f"aquacrop-ospy:{_ospy_version()}",
+        version=version,
+    )
+    plugins.register(
+        OP2,
+        _infer2,
+        inputs=(4, 6),
+        params=SEASON_PARAMS,
+        compute_series=_compute_series2,
+        version=version,
+    )
+    plugins.register(
+        FIT,
+        _infer_fit,
+        inputs=(5, 6),
+        params=FIT_PARAMS,
+        compute_series=_compute_fit,
+        version=version,
+        reduces_time=True,
     )
 
 
@@ -102,11 +146,11 @@ def _ospy_version() -> str:
 
     try:
         return version("aquacrop")
-    except PackageNotFoundError:  # not installed: the op still checks twins
+    except PackageNotFoundError:  # not installed: the ops still check twins
         return "missing"
 
 
-def _infer(specs, params):
+def _check_weather(specs):
     for name, spec in zip(INPUTS, specs):
         if spec.get("units") not in UNITS[name]:
             raise _native.PluginFailure(
@@ -119,6 +163,42 @@ def _infer(specs, params):
                 f"AquaCrop's `{name}` input is not daily (it is `{spec.get('freq')}`)",
                 "connect daily weather (Open-Meteo's tmin, tmax, rain and et0 are daily)",
             )
+
+
+def _check_grid(specs):
+    """The inputs on one grid: the same CRS, pixel size and extent where they say one."""
+    for j, spec in enumerate(specs[1:], start=1):
+        for key in ("crs", "resolution", "bbox"):
+            a, b = specs[0].get(key), spec.get(key)
+            if a is not None and b is not None and a != b:
+                raise _native.PluginFailure(
+                    f"input {j + 1} is on another grid than the weather (`{key}` `{b}`, not `{a}`)",
+                    f"put input {j + 1} on the weather's grid with core/regrid@1 (inputs"
+                    " `[layer, template]`), or give every source the same field and `resolution`",
+                )
+
+
+def _check_extra(spec, j, variable, what, fix):
+    if spec.get("variable") != variable:
+        raise _native.PluginFailure(
+            f"input {j + 1} is {what}, and this one is `{spec.get('variable') or spec.get('units')}`",
+            fix,
+        )
+    if spec.get("freq") is not None:
+        raise _native.PluginFailure(
+            f"input {j + 1} ({what}) changes over time; AquaCrop reads one value per pixel",
+            "make one raster of it first with core/composite@1",
+        )
+
+
+SOIL_FIX = (
+    "connect the soil's texture class as input 5 (Texture class, from SoilGrids' sand, silt"
+    " and clay)"
+)
+CCX_FIX = "connect the maximum canopy as input 6 (Calibrate canopy, after the soil as input 5)"
+
+
+def _output_spec(specs, params):
     units, variable, *_ = OUTPUTS[params.get("output", "canopy_cover")]
     out = {**specs[0], "units": units, "kind": "temporal"}
     out.pop("variable", None)
@@ -127,12 +207,67 @@ def _infer(specs, params):
     return out
 
 
+def _infer(specs, params):
+    _check_weather(specs)
+    return _output_spec(specs, params)
+
+
+def _infer2(specs, params):
+    _check_weather(specs)
+    _check_grid(specs)
+    if len(specs) > 4:
+        _check_extra(specs[4], 4, SOIL_VARIABLE, "the soil's texture class", SOIL_FIX)
+        if "soil" in params:
+            raise _native.PluginFailure(
+                "the soil is said twice: by the `soil` param and by the soil input",
+                "remove the `soil` param: the soil input gives it pixel by pixel",
+            )
+    if len(specs) > 5:
+        _check_extra(specs[5], 5, CCX_VARIABLE, "the maximum canopy cover (CCx)", CCX_FIX)
+    return _output_spec(specs, params)
+
+
+def _infer_fit(specs, params):
+    _check_weather(specs)
+    _check_grid(specs)
+    peak = specs[4]
+    if peak.get("units") != "%" or peak.get("variable") not in (None, "canopy_cover"):
+        raise _native.PluginFailure(
+            f"input 5 is the canopy cover seen at its peak, in %, and this one is"
+            f" `{peak.get('variable') or peak.get('units')}`",
+            "connect a Composite (`stat: p90`) of the season's canopy cover from NDVI"
+            " (1.26 NDVI - 0.18, limited to 0-100 %)",
+        )
+    if peak.get("freq") is not None:
+        raise _native.PluginFailure(
+            "input 5 changes over time; the calibration reads the peak the season reached",
+            "make one raster of the season's canopy cover first with core/composite@1"
+            " (`stat: p90`)",
+        )
+    if len(specs) > 5:
+        _check_extra(
+            specs[5],
+            5,
+            SOIL_VARIABLE,
+            "the soil's texture class",
+            "connect the soil's texture class as input 6 (Texture class)",
+        )
+        if "soil" in params:
+            raise _native.PluginFailure(
+                "the soil is said twice: by the `soil` param and by the soil input",
+                "remove the `soil` param: the soil input gives it pixel by pixel",
+            )
+    out = {**specs[0], "units": "%", "kind": "temporal", "variable": CCX_VARIABLE}
+    out.pop("freq", None)
+    return out
+
+
 def _day(t: str) -> date:
     return datetime.fromisoformat(t).date()
 
 
-def _compute_series(columns, params, window, times):
-    days = [_day(t) for t in times]
+def _days(times) -> tuple[date, ...]:
+    days = tuple(_day(t) for t in times)
     for a, b in pairwise(days):
         if (b - a).days != 1:
             raise _native.PluginFailure(
@@ -144,23 +279,109 @@ def _compute_series(columns, params, window, times):
             "AquaCrop needs a season of weather, not one day",
             "set the weather's start at the sowing day and its end after harvest",
         )
+    return days
+
+
+def _soil_word(code: float) -> str | None:
+    """The soil of a texture class number (`soil/texture_class@1`: 1 sand to 12 clay)."""
+    words = list(SOILS)[:12]
+    if math.isnan(code) or code != int(code) or not 1 <= code <= 12:
+        return None
+    return words[int(code) - 1]
+
+
+def _pixels(columns, window, n, extra):
+    """Each pixel's weather (four series) and its extra values (the first time's), or None
+    where any is nodata."""
+    cells = window["width"] * window["height"]
+    for c in range(cells):
+        weather = tuple(tuple(col[k * cells + c] for k in range(n)) for col in columns[:4])
+        values = tuple(col[c] for col in columns[4 : 4 + extra])
+        if any(math.isnan(v) for series in weather for v in series) or any(
+            math.isnan(v) for v in values
+        ):
+            yield c, None, None
+        else:
+            yield c, weather, values
+
+
+def _compute_series(columns, params, window, times):
+    return _compute_series2(columns, params, window, times)
+
+
+def _compute_series2(columns, params, window, times):
+    days = _days(times)
     cells = window["width"] * window["height"]
     n = len(days)
     out = [math.nan] * (n * cells)
-    done: dict[tuple, list[float]] = {}
-    for c in range(cells):
-        weather = tuple(tuple(col[k * cells + c] for k in range(n)) for col in columns)
-        if any(math.isnan(v) for series in weather for v in series):
+    output = params.get("output", "canopy_cover")
+    soil = params.get("soil", "loam")
+    for c, weather, extra in _pixels(columns, window, n, len(columns) - 4):
+        if weather is None:
             continue
-        if weather not in done:
-            done[weather] = _season(weather, days, params)
-        for k, v in enumerate(done[weather]):
+        here = soil
+        if len(extra) > 0:
+            here = _soil_word(extra[0])
+            if here is None:
+                continue
+        ccx = round(extra[1]) / 100 if len(extra) > 1 else None
+        if ccx is not None and not 0 < ccx <= 1:
+            continue
+        values = _simulate(weather, days, _crop(params), here, ccx, _water(params))[output]
+        for k, v in enumerate(values):
             out[k * cells + c] = v
     return out
 
 
-def _season(weather, days: list[date], params) -> list[float]:
-    """One simulation: the output's value on each day."""
+def _compute_fit(columns, params, window, times):
+    days = _days(times)
+    cells = window["width"] * window["height"]
+    out = [math.nan] * cells
+    soil = params.get("soil", "loam")
+    for c, weather, extra in _pixels(columns, window, len(days), len(columns) - 4):
+        if weather is None:
+            continue
+        seen = min(max(extra[0], 0.0), 100.0)
+        here = soil
+        if len(extra) > 1:
+            here = _soil_word(extra[1])
+            if here is None:
+                continue
+        peaks = [
+            max(_simulate(weather, days, _crop(params), here, ccx, _water(params))["canopy_cover"])
+            for ccx in LADDER
+        ]
+        out[c] = round(100 * _invert(seen, peaks), 1)
+    return out
+
+
+def _invert(seen: float, peaks: list[float]) -> float:
+    """The CCx (a fraction) whose season peaks at `seen` %, read off the peaks the [`LADDER`]
+    reaches; the peaks never fall as CCx grows."""
+    rungs = list(zip(peaks, LADDER))
+    if seen >= rungs[-1][0]:
+        return rungs[-1][1]
+    low_peak, low_ccx = rungs[0]
+    if seen <= low_peak:
+        return low_ccx * seen / low_peak if low_peak > 0 else low_ccx
+    for (p0, c0), (p1, c1) in pairwise(rungs):
+        if p0 <= seen <= p1:
+            return c0 if p1 == p0 else c0 + (c1 - c0) * (seen - p0) / (p1 - p0)
+    return rungs[-1][1]
+
+
+def _crop(params) -> str:
+    return params.get("crop", "wheat")
+
+
+def _water(params) -> tuple[str, float]:
+    return params.get("irrigation", "rainfed"), float(params.get("threshold", 50))
+
+
+@lru_cache(maxsize=1024)
+def _simulate(weather, days, crop, soil, ccx, water) -> dict[str, list[float]]:
+    """One simulation: every output's value on each day. `ccx` (a fraction) replaces the crop's
+    own when given. Kept for the next node that asks for the same season."""
     try:
         import pandas as pd
         from aquacrop import (
@@ -180,26 +401,26 @@ def _season(weather, days: list[date], params) -> list[float]:
             "MaxTemp": [max(hi, lo) for hi, lo in zip(tmax, tmin)],
             "Precipitation": [max(r, 0.0) for r in rain],
             "ReferenceET": [max(e, 0.1) for e in et0],
-            "Date": pd.to_datetime(days),
+            "Date": pd.to_datetime(list(days)),
         }
     )
     sowing, last = days[0], days[-1]
-    irrigation = params.get("irrigation", "rainfed")
-    threshold = float(params.get("threshold", 50))
+    irrigation, threshold = water
     if irrigation == "refill":
-        water = IrrigationManagement(irrigation_method=1, SMT=[threshold] * 4)
+        management = IrrigationManagement(irrigation_method=1, SMT=[threshold] * 4)
     elif irrigation == "top_up":
-        water = IrrigationManagement(irrigation_method=4, NetIrrSMT=threshold)
+        management = IrrigationManagement(irrigation_method=4, NetIrrSMT=threshold)
     else:
-        water = IrrigationManagement(irrigation_method=0)
+        management = IrrigationManagement(irrigation_method=0)
+    own = {} if ccx is None else {"CCx": ccx}
     model = AquaCropModel(
         sim_start_time=sowing.strftime("%Y/%m/%d"),
         sim_end_time=last.strftime("%Y/%m/%d"),
         weather_df=frame,
-        soil=Soil(SOILS[params.get("soil", "loam")]),
-        crop=Crop(CROPS[params.get("crop", "wheat")], planting_date=sowing.strftime("%m/%d")),
+        soil=Soil(SOILS[soil]),
+        crop=Crop(CROPS[crop], planting_date=sowing.strftime("%m/%d"), **own),
         initial_water_content=InitialWaterContent(value=["FC"]),
-        irrigation_management=water,
+        irrigation_management=management,
     )
     try:
         model.run_model(till_termination=True)
@@ -213,22 +434,22 @@ def _season(weather, days: list[date], params) -> list[float]:
             f"AquaCrop failed: {type(e).__name__}: {e}",
             "check that the weather covers the season, from the sowing day to harvest",
         ) from e
-    output = params.get("output", "canopy_cover")
-    _, _, table, column, factor = OUTPUTS[output]
-    frame = model.get_crop_growth() if table == "crop" else model.get_water_flux()
-    grown = model.get_crop_growth()["dap"].to_numpy()[: len(days)]
-    values = [float(v) * factor for v in frame[column].to_numpy()[: len(days)]]
+    tables = {"crop": model.get_crop_growth(), "flux": model.get_water_flux()}
+    grown = tables["crop"]["dap"].to_numpy()[: len(days)]
     # AquaCrop-OSPy fills its tables only while the crop is in the ground, and never the last
     # day: when the weather ends first, that day repeats the one before; after a harvest the
     # field is bare, the yield is kept and the soil's water is no longer followed.
     season = next((k for k, d in enumerate(grown) if d <= 0 and k > 0), len(days))
-    if season >= len(days) - 1:
-        after = values[season - 1] if season > 0 else math.nan
-    elif output in ("yield", "potential_yield"):
-        after = values[season - 1]
-    elif output == "root_zone_water":
-        after = math.nan
-    else:
-        after = 0.0
-    values = values[:season] + [after] * (len(days) - season)
-    return values
+    results = {}
+    for output, (_, _, table, column, factor) in OUTPUTS.items():
+        values = [float(v) * factor for v in tables[table][column].to_numpy()[: len(days)]]
+        if season >= len(days) - 1:
+            after = values[season - 1] if season > 0 else math.nan
+        elif output in ("yield", "potential_yield"):
+            after = values[season - 1]
+        elif output == "root_zone_water":
+            after = math.nan
+        else:
+            after = 0.0
+        results[output] = values[:season] + [after] * (len(days) - season)
+    return results
