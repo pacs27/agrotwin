@@ -1,0 +1,10 @@
+ir: agrotwin/1
+nodes:
+  - { id: refill, op: core/number@1, params: { value: 60 } }
+  # a number wired into a date: the op refuses it, and the fix says where it comes from
+  - id: et0
+    op: openmeteo/et0@1
+    params:
+      boundary: {type: Polygon, coordinates: [[[-3.0005, 37.9495], [-2.9995, 37.9495], [-3.0, 37.9505], [-3.0005, 37.9495]]]}
+      start: { from: refill }
+      end: "2026-09-30"

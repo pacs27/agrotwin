@@ -13,6 +13,7 @@ function hash(text: string): number {
 export function portKey(spec: Spec | undefined): string | undefined {
   if (!spec) return undefined;
   if (spec.kind === "shape") return "shape";
+  if (spec.kind === "param") return "setting";
   return spec.variable ? `variable ${spec.variable}` : `units ${spec.units}`;
 }
 
@@ -21,8 +22,12 @@ export function portColor(spec: Spec | undefined): string {
   const key = portKey(spec);
   if (key === undefined) return "#8a8f98";
   if (key === "shape") return SHAPE_COLOR;
+  if (key === "setting") return SETTING_COLOR;
   return `hsl(${hash(key) % 360} 65% 52%)`;
 }
+
+/** Settings and the params wired from them (dashed), on the canvas. */
+export const SETTING_COLOR = "#b07cd8";
 
 /** Shapes, on the canvas and on the map. */
 export const SHAPE_COLOR = "#ffd166";

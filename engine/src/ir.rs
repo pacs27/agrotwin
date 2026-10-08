@@ -697,6 +697,13 @@ pub fn in_dependency_order(graph: &Graph) -> Graph {
         for input in &g.nodes[i].inputs {
             walk(g, index, index[input.as_str()], done, order);
         }
+        // A setting wired into a param comes before the node, as an input does.
+        let wired: Vec<usize> = crate::setting::sources(&g.nodes[i])
+            .filter_map(|id| index.get(id).copied())
+            .collect();
+        for j in wired {
+            walk(g, index, j, done, order);
+        }
         order.push(i);
     }
     for i in 0..graph.nodes.len() {

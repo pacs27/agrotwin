@@ -22,7 +22,7 @@ use crate::trigger;
 /// point at `/scenarios/<name>/<id>` (or `/scenarios/<name>` when the scenario as a whole does
 /// not hold together).
 pub fn canonical(graph: &Graph, plugins: Arc<Registry>) -> Result<Graph, Error> {
-    let mut out = graph::normalize_graph(graph)?;
+    let mut out = graph::normalize_written(graph)?;
     crate::live::check_graph(&out)?;
     if out.flow.is_some() {
         crate::flow::Flow::read(&out, &plugins)?;

@@ -28,6 +28,7 @@ import {
   IconPencil,
   IconPlus,
   IconPlayerPlayFilled,
+  IconPlugConnected,
   IconSitemap,
   IconTrash,
   IconX,
@@ -41,7 +42,7 @@ import { newest, sectorColor, specWords } from "../explain";
 import { givesShapeOut, nextOps } from "../next";
 import { isCard, node, paramAt, readReplacement, rename, scenarioAt, setParam, setReplacement, showReplacement, type IrNode } from "../graph";
 import { multiline, placeholder, read, show, widgetOf } from "../params";
-import { addClasses, addNext, addSideAfter, answerAt, change, drawField, fresh, loadField, paletteOf, remove, run, select, setPalette, showStep, SIDES, splitFlow, status, type State } from "../store";
+import { addClasses, addNext, addSideAfter, answerAt, change, unwireSetting, drawField, fresh, loadField, paletteOf, remove, run, select, setPalette, showStep, SIDES, splitFlow, status, type State } from "../store";
 import { CommitArea, CommitInput } from "./fields";
 import { ParamControl } from "./ParamControl";
 import { CodeEditor, PythonView } from "./CodeEditor";
@@ -51,6 +52,7 @@ import { Info, InfoLine } from "./Info";
 import { TwinPanel } from "./TwinPanel";
 import { isSide } from "../sides";
 import { SidePanel } from "./Sides";
+import { choicesOf, isSetting, SETTINGS, settingKindOf, settingText, wire, wiredFrom, wires } from "../settings";
 import { ClassesPanel } from "./Classes";
 
 function clip(text: string): string {
@@ -239,8 +241,14 @@ function geometryWords(value: unknown): string | undefined {
   }
 }
 
-function ParamField({ n, p, op, bad, state }: { n: IrNode; p: Param; op: OpDoc | undefined; bad: boolean; state: State }) {
-  const value = n.params?.[p.name];
+function ParamField({ n, p: given, op, bad, state }: { n: IrNode; p: Param; op: OpDoc | undefined; bad: boolean; state: State }) {
+  const value = n.params?.[given.name];
+  // A choice setting takes the words of the params it is wired into.
+  const words = isSetting(n.op) && SETTINGS[n.op] === "choice" && given.name === "value" ? choicesOf(state.graph, state.ops, n.id) : [];
+  const p: Param = words.length ? { ...given, schema: { type: "string", enum: words.map((w) => w.value) } } : given;
+  const from = wiredFrom(value);
+  const kind = settingKindOf(p);
+  const settings = kind && !isSetting(n.op) ? state.graph.nodes.filter((m) => SETTINGS[m.op] === kind) : [];
   const known = !op || op.params.some((q) => q.name === p.name);
   const commit = (text: string) => change(setParam(state.graph, n.id, p.name, read(text, p)));
   const shape = p.name === "boundary" || p.name === "geometry";
@@ -283,8 +291,55 @@ function ParamField({ n, p, op, bad, state }: { n: IrNode; p: Param; op: OpDoc |
           <IconInfoCircle size={13} opacity={0.5} />
         </Tooltip>
       ) : null}
+      {settings.length > 0 && !from && (
+        <Menu position="bottom-start" withinPortal>
+          <Menu.Target>
+            <Tooltip label="Take the value from a setting">
+              <ActionIcon size="xs" variant="subtle" color="grape" aria-label="Wire from a setting">
+                <IconPlugConnected size={13} />
+              </ActionIcon>
+            </Tooltip>
+          </Menu.Target>
+          <Menu.Dropdown>
+            <Menu.Label>Wire from a setting</Menu.Label>
+            {settings.map((m) => (
+              <Menu.Item key={m.id} onClick={() => change(wire(state.graph, n.id, p.name, m.id))}>
+                {m.id} · {settingText(m.params?.value)}
+              </Menu.Item>
+            ))}
+          </Menu.Dropdown>
+        </Menu>
+      )}
     </Group>
   );
+  if (from) {
+    const setting = node(state.graph, from);
+    return (
+      <Box>
+        <Text size="sm" fw={500} mb={4}>
+          {label}
+        </Text>
+        <Paper withBorder p="xs" radius="md" className={bad ? "field-bad" : "field-wired"}>
+          <Group justify="space-between" wrap="nowrap" gap={6}>
+            <Text size="sm">
+              From <b>{from}</b>
+              {setting ? `: ${settingText(setting.params?.value)}` : " (not in the twin)"}
+            </Text>
+            <Group gap={4} wrap="nowrap">
+              {setting && (
+                <Button size="compact-xs" variant="subtle" onClick={() => select(from)}>
+                  Open
+                </Button>
+              )}
+              <Button size="compact-xs" variant="light" color="gray" onClick={() => unwireSetting(n.id, p.name)}>
+                Write in box
+              </Button>
+            </Group>
+          </Group>
+        </Paper>
+      </Box>
+    );
+  }
   const common = {
     label,
     placeholder: placeholder(p),
@@ -356,6 +411,31 @@ function ParamField({ n, p, op, bad, state }: { n: IrNode; p: Param; op: OpDoc |
     );
   }
   return multiline(p, value) ? <CommitArea {...common} /> : <CommitInput {...common} />;
+}
+
+/** The params a setting is wired into, each a link to its node. */
+function SettingUses({ id, state }: { id: string; state: State }) {
+  const used = wires(state.graph).filter((w) => w.from === id);
+  return (
+    <Paper withBorder p="xs" radius="md">
+      <Text size="sm" fw={500} mb={4}>
+        Wired into
+      </Text>
+      {used.length ? (
+        <Group gap={6}>
+          {used.map((w) => (
+            <Button key={`${w.to}.${w.param}`} size="compact-xs" variant="light" color="grape" onClick={() => select(w.to)}>
+              {w.to}.{w.param}
+            </Button>
+          ))}
+        </Group>
+      ) : (
+        <Text size="sm" c="dimmed">
+          Nothing yet. Drag from its diamond onto a node, or use the plug next to a param, to wire the value in.
+        </Text>
+      )}
+    </Paper>
+  );
 }
 
 /** A palette as a strip of its colours. */
@@ -556,6 +636,10 @@ function NodePanel({ n, state }: { n: IrNode; state: State }) {
         </Paper>
       )}
 
+      {isSetting(n.op) ? (
+        <SettingUses id={n.id} state={state} />
+      ) : (
+      <>
       <Button
         fullWidth
         variant={fresh(n.id) && !isShape ? "light" : "filled"}
@@ -567,6 +651,8 @@ function NodePanel({ n, state }: { n: IrNode; state: State }) {
       </Button>
 
       <ResultCard id={n.id} state={state} />
+      </>
+      )}
 
       {op?.steps && (
         <Tooltip label="Put this flow's steps in the twin as nodes, to see and change each one" withArrow>

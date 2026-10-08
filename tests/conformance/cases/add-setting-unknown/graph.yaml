@@ -1,0 +1,9 @@
+ir: agrotwin/1
+nodes:
+  # wired from a setting the graph does not have
+  - id: et0
+    op: openmeteo/et0@1
+    params:
+      boundary: {type: Polygon, coordinates: [[[-3.0005, 37.9495], [-2.9995, 37.9495], [-3.0, 37.9505], [-3.0005, 37.9495]]]}
+      start: { from: sowing }
+      end: "2026-09-30"

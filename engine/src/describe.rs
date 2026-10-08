@@ -224,6 +224,12 @@ pub const GROUPS: &[(&str, &str, &str, &str)] = &[
         "Your own maps and readings, and fixed numbers.",
     ),
     (
+        "settings",
+        "sources",
+        "Settings",
+        "Values set once and wired into the params of many nodes: the sowing date, the season's start and end, the irrigation method, a threshold. Change one and every node wired from it follows.",
+    ),
+    (
         "live",
         "sources",
         "Live readings",
@@ -339,6 +345,42 @@ const TAGS: &[(&str, &[&str])] = &[
             "parameter",
             "threshold",
             "price",
+        ],
+    ),
+    (
+        "core/date@1",
+        &[
+            "setting",
+            "parameter",
+            "date",
+            "sowing",
+            "planting",
+            "start",
+            "end",
+            "season",
+        ],
+    ),
+    (
+        "core/number@1",
+        &[
+            "setting",
+            "parameter",
+            "number",
+            "threshold",
+            "target",
+            "value",
+        ],
+    ),
+    (
+        "core/choice@1",
+        &[
+            "setting",
+            "parameter",
+            "option",
+            "irrigation",
+            "method",
+            "crop",
+            "word",
         ],
     ),
     (
@@ -898,6 +940,12 @@ const QGIS: &[(&str, &str)] = &[
 const ABOUT: &[(&str, &str, &str, &str)] = &[
     ("core/const@1", "mine", "Number",
      "A fixed value for the whole field and every day: a price, a crop coefficient, a threshold."),
+    ("core/date@1", "settings", "Date",
+     "A date set once, the sowing date or the start or end of the season, wired into the params of every node that needs it (`start: {from: sowing}`): satellites, weather, crop models."),
+    ("core/number@1", "settings", "Value",
+     "A number set once, a threshold or a target, wired into the params of every node that needs it (`threshold: {from: refill}`)."),
+    ("core/choice@1", "settings", "Choice",
+     "A word set once, the irrigation method or the crop, wired into the params of every node that needs it (`irrigation: {from: method}`); the words it can be are those of the params it is wired into."),
     ("core/input@1", "mine", "My data",
      "Your own data, given when the twin runs: a map (a drone flight, a soil map) or readings at points (sensors, samples)."),
     ("http/webhook@1", "live", "HTTP readings",
@@ -1239,6 +1287,49 @@ fn build() -> Vec<Op> {
             &[Source],
             inputs(0, Some(0), &[]),
             source(true),
+        ),
+        op(
+            crate::setting::DATE,
+            "A date wired into other nodes' params (`{from: <id>}`).",
+            &[Param],
+            inputs(0, Some(0), &[]),
+            vec![param(
+                "value",
+                "The date: an instant, or a time before now.",
+                json!({
+                    "type": "string",
+                    "anyOf": [{"format": "date-time"}, {"pattern": "^now(-P.+)?$"}],
+                    "examples": ["2026-04-01T00:00:00Z", "now", "now-P30D"],
+                }),
+            )
+            .required()
+            .reads(&[
+                (json!("2026-04-01"), json!("2026-04-01T00:00:00Z")),
+                (json!(" NOW "), json!("now")),
+                (json!("30 days ago"), json!("now-P30D")),
+            ])],
+        ),
+        op(
+            crate::setting::NUMBER,
+            "A number wired into other nodes' params (`{from: <id>}`).",
+            &[Param],
+            inputs(0, Some(0), &[]),
+            vec![param("value", "The number.", json!({"type": "number"}))
+                .required()
+                .reads(&[(json!("60"), json!(60))])],
+        ),
+        op(
+            crate::setting::CHOICE,
+            "A word wired into other nodes' params (`{from: <id>}`): one of the words they take.",
+            &[Param],
+            inputs(0, Some(0), &[]),
+            vec![param(
+                "value",
+                "The word, one of those of the params it is wired into.",
+                json!({"type": "string"}),
+            )
+            .required()
+            .reads(&[(json!(" Drip "), json!("drip"))])],
         ),
         op(
             "core/input@1",

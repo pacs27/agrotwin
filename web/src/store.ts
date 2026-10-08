@@ -35,6 +35,7 @@ import {
   shapesOf,
   type Loose,
   newId,
+  node,
   nodeAt,
   pasteNode,
   removeNode,
@@ -54,6 +55,7 @@ import { addAfter, givesShapeOut, nextOps, starting } from "./next";
 import { decode, paintAll, rangeText, scaleOf, type Raster } from "./raster";
 import { defaultPalette, spanOf, stopsOf } from "./colors";
 import { readGeoJson } from "./shapes";
+import { isSetting, paramsFor, SETTINGS, unwire, wire as wireParam } from "./settings";
 import { isSide, isLiveOp, removeSide, respell, sideNodes, unwireSide, wireSide, putOutput, type LooseSide } from "./sides";
 
 export type StatusKind = "" | "ok" | "bad" | "busy";
@@ -116,6 +118,8 @@ export const state = {
   palettes: rememberedPalettes(),
   /** The ops starred in the palette, names without version (`~/agrotwin/favourites.yaml`). */
   favourites: [] as string[],
+  /** A setting dropped on a node with several params it fits: which one it goes into is asked. */
+  pick: undefined as { from: string; to: string; params: string[] } | undefined,
 };
 export type State = typeof state;
 
@@ -254,6 +258,7 @@ export const editor = new Editor(
     wire: (from, to) => wire(from, to),
     side: (from, to, port) => wireSideAt(from, to, port),
     inject: (id) => void sendInject(id),
+    param: (from, to) => dropSetting(from, to),
   },
   remember,
 );
@@ -284,6 +289,35 @@ const redo: Graph[] = [];
 export function status(text: string, kind: StatusKind = ""): void {
   state.status = { text, kind };
   emit();
+}
+
+/** The setting `from` dropped on node `to`: wired into the one param it fits, or asked which. */
+function dropSetting(from: string, to: string): void {
+  const params = paramsFor(state.graph, state.ops, from, to);
+  if (!params.length) {
+    const kind = SETTINGS[node(state.graph, from)?.op ?? ""];
+    return status(`${to} has no param a ${kind === "choice" ? "word" : kind} can go into.`, "bad");
+  }
+  if (params.length === 1) return wireSetting(to, params[0].name, from);
+  state.pick = { from, to, params: params.map((p) => p.name) };
+  emit();
+}
+
+/** Param `param` of `to` wired from the setting `from` (and the question of which, if asked, closed). */
+export function wireSetting(to: string, param: string, from: string): void {
+  state.pick = undefined;
+  change(wireParam(state.graph, to, param, from));
+}
+
+/** The question of which param a setting goes into, closed without wiring it. */
+export function cancelPick(): void {
+  state.pick = undefined;
+  emit();
+}
+
+/** Param `param` of `to` no longer wired from its setting: it keeps the value, in its box. */
+export function unwireSetting(to: string, param: string): void {
+  change(unwire(state.graph, to, param));
 }
 
 export function select(id: string | undefined, edge?: string): void {
@@ -319,6 +353,8 @@ export function steps(): Record<string, Step> {
     else if (state.failed === id) out[id] = { kind: "error", text: "Needs a fix: click it" };
     else if (!spec) out[id] = { kind: "error", text: "Waits for a fix before it" };
     else if (spec.kind === "shape" && spec.shape) out[id] = { kind: "shape", geometry: spec.shape };
+    // A setting shows its value in its title, and stays small: it has nothing to compute.
+    else if (isSetting(n.op)) out[id] = { kind: "none" };
     else if (n.op.startsWith("core/const@") && n.params?.value !== undefined) {
       const units = spec.units && spec.units !== "1" ? ` ${unitsWords(spec.units)}` : "";
       out[id] = { kind: "value", text: `${show(n.params.value)}${units}` };

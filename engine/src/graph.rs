@@ -49,6 +49,9 @@ pub enum Kind {
     /// A shape: polygons with no values (a field, a part of it), computed when the node is added
     /// and read by the ops that take a field ([`crate::shape`]).
     Shape,
+    /// A setting: a value wired into other nodes' params, with no grid and no data
+    /// ([`crate::setting`]).
+    Param,
 }
 
 /// Inferred description of a node's output. `variable` is a catalog alias and is only set when
@@ -200,6 +203,8 @@ pub struct Session {
     catalog: Catalog,
     plugins: std::sync::Arc<Registry>,
     specs: HashMap<String, Spec>,
+    /// The canonical value of each setting added, for the params wired from it.
+    values: HashMap<String, Value>,
 }
 
 impl Session {
@@ -208,6 +213,7 @@ impl Session {
             catalog,
             plugins: std::sync::Arc::new(Registry::new()),
             specs: HashMap::new(),
+            values: HashMap::new(),
         }
     }
 
@@ -218,6 +224,7 @@ impl Session {
             catalog: Catalog::builtin(),
             plugins,
             specs: HashMap::new(),
+            values: HashMap::new(),
         }
     }
 
@@ -240,6 +247,23 @@ impl Session {
     /// Adds a node, inferring its spec, or says what is wrong with it. A failed add leaves the
     /// session unchanged.
     pub fn add(&mut self, node: &Node) -> Result<Added, Error> {
+        let look = |id: &str| match self.values.get(id) {
+            Some(v) => Some(crate::setting::Lookup::Value(v.clone())),
+            None => self.specs.get(id).map(|_| crate::setting::Lookup::Layer),
+        };
+        let (plain, wires) = crate::setting::put_values(node, &look)?;
+        let mut added = self
+            .add_plain(&plain)
+            .map_err(|e| crate::setting::blame(e, &wires))?;
+        // A wired param is written as its wire, which nothing rewrites.
+        for (key, _) in &wires {
+            added.normalized.remove(key);
+        }
+        Ok(added)
+    }
+
+    /// [`Session::add`] for a node whose params are all values.
+    fn add_plain(&mut self, node: &Node) -> Result<Added, Error> {
         let (node, normalized) = normalize_node(node)?;
         let node = &node;
         if self.specs.contains_key(&node.id) {
@@ -249,6 +273,28 @@ impl Session {
                 format!("node id `{}` is already in the graph", node.id),
                 "give each node a unique id",
             ));
+        }
+        if crate::setting::is_setting(&node.op) {
+            if !node.inputs.is_empty() {
+                return Err(error(
+                    Code::WrongArity,
+                    "/inputs",
+                    "a setting takes no inputs",
+                    "disconnect them: a setting holds a value of its own",
+                ));
+            }
+            self.values
+                .insert(node.id.clone(), node.params["value"].clone());
+            let spec = crate::setting::spec();
+            self.specs.insert(node.id.clone(), spec.clone());
+            return Ok(Added {
+                reference: node.id.clone(),
+                spec,
+                normalized,
+            });
+        }
+        if let Some(j) = node.inputs.iter().position(|i| self.values.contains_key(i)) {
+            return Err(crate::setting::input_error(j, &node.inputs[j]));
         }
         if let Some(flow) = self.plugins.flow(&node.op).cloned() {
             return self.add_flow(node, &flow);
@@ -751,7 +797,32 @@ fn check_points(crs: Option<&str>, has_grid: bool, points: &[Point]) -> Result<(
 
 /// A copy of `graph` with every node's parameters in their canonical spelling (see
 /// [`normalize_node`]). Errors point into the whole graph (`/nodes/{i}/params/...`).
+///
+/// Params wired from a setting (`{from: <id>}`, [`crate::setting`]) get the setting's value and
+/// the settings are dropped: what plans, keys and runs read. [`normalize_written`] keeps them.
 pub fn normalize_graph(graph: &Graph) -> Result<Graph, Error> {
+    let mut out = crate::setting::unwire(graph)?;
+    for node in out.nodes.iter_mut() {
+        let i = graph
+            .nodes
+            .iter()
+            .position(|n| n.id == node.id)
+            .expect("kept");
+        let wires = crate::setting::wires(&graph.nodes[i])?;
+        let (canonical, _) = normalize_node(node).map_err(|mut e| {
+            e = crate::setting::blame(e, &wires);
+            e.r#where = format!("/nodes/{i}{}", e.r#where);
+            e
+        })?;
+        *node = canonical;
+    }
+    Ok(out)
+}
+
+/// [`normalize_graph`] keeping the settings and the wires as written (`{from: <id>}`, the id
+/// trimmed): the twin as it is saved.
+pub fn normalize_written(graph: &Graph) -> Result<Graph, Error> {
+    crate::setting::unwire(graph)?;
     let mut out = graph.clone();
     for (i, node) in out.nodes.iter_mut().enumerate() {
         let (canonical, _) = normalize_node(node).map_err(|mut e| {
@@ -779,6 +850,31 @@ pub fn normalize_node(
 ) -> Result<(Node, std::collections::BTreeMap<String, Rewrite>), Error> {
     let mut out = node.clone();
     let mut changed = std::collections::BTreeMap::new();
+    // A wired param is written `{from: <id>}`; its value is read where it is put in.
+    let mut wires = Vec::new();
+    for (key, id) in crate::setting::wires(node)? {
+        out.params.remove(&key);
+        wires.push((key, id));
+    }
+    if crate::setting::is_setting(&node.op) {
+        if let Some((from, to)) = crate::setting::normalize(&mut out)? {
+            changed.insert("value".to_string(), Rewrite { from, to });
+        }
+        return Ok((out, changed));
+    }
+    let (mut out, changed) = normalize_values(out, changed)?;
+    for (key, id) in wires {
+        out.params.insert(key, serde_json::json!({ "from": id }));
+    }
+    Ok((out, changed))
+}
+
+fn normalize_values(
+    mut out: Node,
+    mut changed: std::collections::BTreeMap<String, Rewrite>,
+) -> Result<(Node, std::collections::BTreeMap<String, Rewrite>), Error> {
+    let node = out.clone();
+    let node = &node;
     let mut set = |out: &mut Node, key: &str, to: String| {
         if let Some(Value::String(from)) = out.params.get(key) {
             if *from != to {
@@ -3067,8 +3163,14 @@ fn visit(
         return;
     }
     done[i] = true;
-    for input in &graph.nodes[i].inputs {
-        if let Some(&j) = index.get(input.as_str()) {
+    let node = &graph.nodes[i];
+    for input in node
+        .inputs
+        .iter()
+        .map(String::as_str)
+        .chain(crate::setting::sources(node))
+    {
+        if let Some(&j) = index.get(input) {
             visit(graph, index, j, done, order);
         }
     }

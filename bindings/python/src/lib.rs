@@ -669,7 +669,7 @@ fn add<'py>(
     plugins: Option<&Bound<'py, Plugins>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let graph = graph_of(py, graph)?;
-    let graph = graph::normalize_graph(&graph).map_err(|e| engine_error(py, &e))?;
+    let graph = graph::normalize_written(&graph).map_err(|e| engine_error(py, &e))?;
     let specs = Session::builtin()
         .with_plugins(registry_of(plugins))
         .add_graph(&graph)
@@ -847,7 +847,7 @@ fn uses<'py>(py: Python<'py>, graph: &Bound<'py, PyAny>) -> PyResult<Bound<'py, 
 #[pyfunction]
 fn loads<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
     let graph = ir::load(text).map_err(|e| ir_error(py, e))?;
-    let graph = graph::normalize_graph(&graph).map_err(|e| engine_error(py, &e))?;
+    let graph = graph::normalize_written(&graph).map_err(|e| engine_error(py, &e))?;
     let graph = ir::in_dependency_order(&graph);
     from_json(py, &serde_json::to_value(graph).unwrap_or(Value::Null))
 }

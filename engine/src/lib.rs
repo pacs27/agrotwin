@@ -60,6 +60,7 @@ pub mod scenario;
 pub mod sentinel1;
 #[cfg(feature = "gdal")]
 pub mod sentinel2;
+pub mod setting;
 pub mod shape;
 pub mod sink;
 pub mod soil;

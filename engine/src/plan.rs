@@ -203,6 +203,7 @@ fn describe(spec: &Spec) -> String {
         Kind::Regrid => "regrid",
         Kind::Global => "global",
         Kind::Shape => "shape",
+        Kind::Param => "setting",
     };
     let mut s = format!("[{}] {kind}", spec.units);
     for (label, value) in [

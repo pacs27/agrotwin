@@ -775,6 +775,19 @@ code {
 .edge.side path:not(.hit) {
   stroke-dasharray: none;
 }
+/* A param wired from a setting: dashed, to a diamond on the top of the node. */
+.edge.wire path:not(.hit) {
+  stroke-dasharray: 5 4;
+  stroke-width: 1.8;
+}
+.edge.wire.selected path:not(.hit) {
+  stroke-width: 3;
+}
+.node .param-name {
+  font-size: 9.5px;
+  fill: var(--mantine-color-dimmed);
+  pointer-events: none;
+}
 .debug-line {
   background: var(--node-bg);
 }
@@ -873,4 +886,14 @@ code {
 .twin-row:hover .twin-row-rename,
 .twin-row .twin-row-rename:focus-visible {
   opacity: 1;
+}
+
+/* A param that takes its value from a setting. */
+.field-wired {
+  border-color: #b07cd8;
+  border-style: dashed;
+}
+.node text.op-title.setting {
+  fill: #b07cd8;
+  font-weight: 600;
 }

@@ -1,6 +1,7 @@
 // The graph the editor holds: Twin IR as the engine reads it, edited without side effects.
 // Nothing here knows what an op does; `describe` and `graph.add` answer that.
 
+import { renameWires, unwireAll, wiredFrom } from "./settings";
 import { dropNodeSides, renameSides } from "./sides";
 
 export interface IrNode {
@@ -101,6 +102,8 @@ export function pasteNode(graph: Graph, copied: IrNode): [Graph, string] {
  * or by it. A trigger that names it stays, for the engine to say so.
  */
 export function removeNode(graph: Graph, id: string): Graph {
+  // The params wired from a setting keep its value.
+  graph = unwireAll(graph, id);
   const out = replace(
     dropNodeSides(graph, id),
     graph.nodes
@@ -193,8 +196,8 @@ export function rename(graph: Graph, from: string, to: string): Graph | string {
   const word = new RegExp(`\\b${from}\\b`, "g");
   const id = (x: string | undefined) => (x === from ? to : x);
   const out = replace(
-    renameSides(graph, from, to),
-    graph.nodes.map((n) => {
+    renameSides(renameWires(graph, from, to), from, to),
+    renameWires(graph, from, to).nodes.map((n) => {
       const inputs = n.inputs?.map((i) => (i === from ? to : i));
       let params = n.params;
       if (n.op.startsWith("core/expr@") && n.inputs?.includes(from) && typeof params?.expr === "string") {
@@ -332,12 +335,14 @@ export function showReplacement(r: Replacement | undefined): string {
  * engine to report.
  */
 export function ordered(graph: Graph): Graph {
+  // A setting wired into a param comes before the node, as an input does.
+  const needs = (n: IrNode) => [...(n.inputs ?? []), ...Object.values(n.params ?? {}).map(wiredFrom).filter((w): w is string => !!w)];
   const ids = new Set(graph.nodes.map((n) => n.id));
   const done = new Set<string>();
   const out: IrNode[] = [];
   let rest = graph.nodes;
   while (rest.length) {
-    const ready = rest.filter((n) => (n.inputs ?? []).every((i) => done.has(i) || !ids.has(i)));
+    const ready = rest.filter((n) => needs(n).every((i) => done.has(i) || !ids.has(i)));
     if (!ready.length) {
       out.push(...rest);
       break;
@@ -417,6 +422,13 @@ export function layers(graph: Graph): Map<string, [number, number]> {
   };
   const users = new Map<string, string[]>();
   for (const n of graph.nodes) for (const i of n.inputs ?? []) users.set(i, [...(users.get(i) ?? []), n.id]);
+  // A setting is read through the params wired from it, and sits before them as a source does.
+  for (const n of graph.nodes) {
+    for (const v of Object.values(n.params ?? {})) {
+      const from = wiredFrom(v);
+      if (from) users.set(from, [...(users.get(from) ?? []), n.id]);
+    }
+  }
   const col = new Map(graph.nodes.map((n) => [n.id, visit(n.id, new Set())]));
   // A source (a number, a weather series) sits just before the first step that reads it, not far
   // to the left of everything.

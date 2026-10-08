@@ -6,12 +6,13 @@
 // layers (debug, inject, outputs and their schedules, `sides.ts`) are smaller nodes.
 
 import type { Geometry, OpDoc, Spec } from "./api";
-import { portColor, SHAPE_COLOR } from "./colors";
+import { portColor, SETTING_COLOR, SHAPE_COLOR } from "./colors";
 import { nodeTip, sectorColor } from "./explain";
 import { boundsOf, givesShape, isShape, takesShape } from "./shapes";
 import { esc } from "./html";
 import { connect, disconnect, httpCards, isCard, layers, showReplacement, urlPath, type Card, type Graph, type IrNode, type Loose, type Replacement } from "./graph";
 import { entryOf, isSide, outputWord, sideNodes, type Debug, type Inject, type LooseSide, type Side } from "./sides";
+import { isSetting, settingText, unwire, wiredParams } from "./settings";
 import { Tip } from "./tip";
 
 const W = 184;
@@ -103,6 +104,11 @@ function portY(i: number, count: number, height: number): number {
   return (height * (i + 1)) / (count + 1);
 }
 
+/** Where the port of the `k`-th of `count` wired params is, along the top of a node. */
+function paramX(k: number, count: number): number {
+  return 30 + ((W - 44) * (k + 0.5)) / Math.max(count, 1);
+}
+
 export interface View {
   graph: Graph;
   specs: Record<string, Spec>;
@@ -134,6 +140,8 @@ export interface Hooks {
   side(from: string, to: string, port: number | undefined): void;
   /** The ▶ of inject `id` was clicked. */
   inject(id: string): void;
+  /** A wire dropped from the setting `from` onto node `to`: which param it goes into is asked. */
+  param(from: string, to: string): void;
 }
 
 export type Point = { x: number; y: number };
@@ -164,7 +172,11 @@ export function fitsSlot(op: OpDoc | undefined, i: number, shape: boolean): bool
 }
 
 /** A port's dot: round for a layer with values, square for a shape. */
-function dot(x: number, y: number, r: number, fill: string, square: boolean): string {
+function dot(x: number, y: number, r: number, fill: string, square: boolean | "diamond"): string {
+  if (square === "diamond") {
+    const k = r * 1.25;
+    return `<path d="M${x},${y - k} L${x + k},${y} L${x},${y + k} L${x - k},${y} Z" fill="${fill}" />`;
+  }
   return square
     ? `<rect x="${x - r}" y="${y - r}" width="${2 * r}" height="${2 * r}" rx="2" fill="${fill}" />`
     : `<circle cx="${x}" cy="${y}" r="${r}" fill="${fill}" />`;
@@ -467,7 +479,31 @@ export class Editor {
           ? `<text class="swap" x="${W - 4}" y="-8" text-anchor="end">= ${esc(showReplacement(swap))}</text>`
           : "";
       // A webhook shows its route where its op's title goes.
-      const inRoute = n.op.startsWith("http/webhook@") ? `POST /${urlPath(String(n.params?.path ?? "") || n.id)}` : undefined;
+      const inRoute = n.op.startsWith("http/webhook@")
+        ? `POST /${urlPath(String(n.params?.path ?? "") || n.id)}`
+        : isSetting(n.op)
+          ? `${op?.title ?? "Setting"} · ${settingText(n.params?.value) || "not set"}`
+          : undefined;
+      // The params wired from a setting: a diamond each along the top, and a dashed wire to it.
+      const wired = wiredParams(graph, n.id);
+      const paramPorts = wired
+        .map((w, k) => {
+          const x = paramX(k, wired.length);
+          return `<g class="port param" data-node="${esc(n.id)}" data-param="${esc(w.param)}">
+            <text class="param-name" x="${x}" y="-7" text-anchor="middle">${esc(clip(w.param, 12))}</text>
+            ${dot(x, 0, 4.5, SETTING_COLOR, "diamond")}</g>`;
+        })
+        .join("");
+      wired.forEach((w, k) => {
+        const a = this.outAt(w.from);
+        if (!a) return;
+        const b = { x: p.x + paramX(k, wired.length), y: p.y };
+        const key = `param:${n.id}:${w.param}`;
+        const dx = Math.max(40, Math.abs(b.x - a.x) / 2);
+        const d = `M${a.x},${a.y} C${a.x + dx},${a.y} ${b.x},${b.y - Math.max(40, Math.abs(b.y - a.y) / 2)} ${b.x},${b.y}`;
+        edges.push(`<g class="edge wire${key === view.edge ? " selected" : ""}" data-edge="${esc(key)}">
+          <path class="hit" d="${d}" /><path d="${d}" stroke="${SETTING_COLOR}" /></g>`);
+      });
       const ports = names
         .map((name, i) => {
           const from = n.inputs?.[i];
@@ -481,12 +517,13 @@ export class Editor {
         <rect class="box" width="${W}" height="${h}" rx="10" />
         <rect class="stripe" x="10" y="${small ? 10 + dy : 8}" width="4" height="${H - 14}" rx="2" fill="${sectorColor(op?.sector)}" />
         <text class="id" x="22" y="${small ? 21 + dy : 19}">${esc(clip(n.id, small ? 18 : 22))}</text>
-        <text class="op-title${inRoute ? " route" : ""}" x="22" y="${small ? 35 + dy : 32}">${esc(clip(inRoute ?? op?.title ?? n.op, small ? 24 : 28))}</text>
+        <text class="op-title${isSetting(n.op) ? " setting" : inRoute ? " route" : ""}" x="22" y="${small ? 35 + dy : 32}">${esc(clip(inRoute ?? op?.title ?? n.op, small ? 24 : 28))}</text>
         ${body(step, n.id === view.selected, h)}
         ${replaced}
         ${ports}
+        ${paramPorts}
         <g class="port out" data-node="${esc(n.id)}">
-          ${dot(W, h / 2, 6, portColor(spec), isShape(spec) || givesShape(op))}
+          ${dot(W, h / 2, 6, isSetting(n.op) ? SETTING_COLOR : portColor(spec), isSetting(n.op) ? "diamond" : isShape(spec) || givesShape(op))}
         </g>
       </g>`);
       n.inputs?.forEach((from, i) => {
@@ -540,6 +577,17 @@ export class Editor {
           : `<p><b>HTTP out</b>: answers the request of the HTTP in before it with the step wired into it, as an image, a GeoTIFF, GeoJSON or a value.</p>`, e);
     }
     const n = view.graph.nodes.find((m) => m.id === id)!;
+    if (port?.classList.contains("param")) {
+      const name = port.dataset.param!;
+      const w = wiredParams(view.graph, id).find((x) => x.param === name);
+      const value = w && view.graph.nodes.find((m) => m.id === w.from)?.params?.value;
+      return this.tip.show(`${id}:param:${name}`, () =>
+        `<p><b>${esc(name)}</b> comes from the setting <b>${esc(w?.from ?? "")}</b>${value !== undefined ? ` (${esc(settingText(value))})` : ""}. Drag it away to write it in the box instead, or onto another node.</p>`, e);
+    }
+    if (port?.classList.contains("out") && isSetting(n.op)) {
+      return this.tip.show(`${id}:out`, () =>
+        `<p>The setting <b>${esc(id)}</b>. Drag from here onto any node to wire it into one of its params; every node wired to it reads the same value.</p>`, e);
+    }
     if (port?.classList.contains("in")) {
       const slot = Number(port.dataset.slot);
       const from = n.inputs?.[slot];
@@ -589,6 +637,16 @@ export class Editor {
     this.svg.setPointerCapture(e.pointerId);
     if (port?.classList.contains("out")) {
       this.drag = { kind: "link", from: port.dataset.node!, to: this.toGraph(at) };
+    } else if (port?.classList.contains("param")) {
+      // A wired param is picked up from its setting, to drop on another node or nowhere (then
+      // the param keeps the setting's value, written in its box).
+      const id = port.dataset.node!;
+      const name = port.dataset.param!;
+      const w = wiredParams(this.view.graph, id).find((x) => x.param === name);
+      if (w) {
+        this.drag = { kind: "link", from: w.from, to: this.toGraph(at) };
+        this.hooks.change(unwire(this.view.graph, id, name));
+      }
     } else if (port?.classList.contains("in") && !isCard(port.dataset.node) && !isSide(port.dataset.node)) {
       // A connected input is picked up from its source, to drop elsewhere or nowhere.
       const id = port.dataset.node!;
@@ -602,6 +660,8 @@ export class Editor {
       this.hooks.select(edge.dataset.side, edge.dataset.key);
     } else if (edge?.dataset.card) {
       this.hooks.select(edge.dataset.card);
+    } else if (edge?.dataset.edge?.startsWith("param:")) {
+      this.hooks.select(edge.dataset.edge.split(":")[1], edge.dataset.edge);
     } else if (edge) {
       const [to] = edge.dataset.edge!.split(":");
       this.hooks.select(to, edge.dataset.edge);
@@ -643,6 +703,8 @@ export class Editor {
         if (onto.dataset.node !== d.from) return this.hooks.side(d.from, onto.dataset.node!, under ? Number(under.dataset.slot) : undefined);
       } else if (onto && (isCard(d.from) || isCard(onto.dataset.node))) {
         if (onto.dataset.node !== d.from) return this.hooks.wire(d.from, onto.dataset.node!);
+      } else if (onto && isSetting(this.view.graph.nodes.find((n) => n.id === d.from)?.op)) {
+        if (onto.dataset.node !== d.from) return this.hooks.param(d.from, onto.dataset.node!);
       } else if (onto) {
         const to = onto.dataset.node!;
         const slot = this.slotFor(d.from, to, under ? Number(under.dataset.slot) : undefined);
