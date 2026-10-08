@@ -7,7 +7,8 @@
 # pixel's soil and weather, peaks at the cover Sentinel-2 saw (cover = 1.26 NDVI - 0.18, Trout et
 # al. 2008, the season's 90th percentile). `cover` and `irrigation` are maps for each day: move
 # through the days on the map. `zones` splits the field into three parts by their vigour, and
-# `irrigation_by_zone` is the mean water of each part each day; `agrotwin run` answers it as JSON:
+# `irrigation_by_zone` is the mean water of each part each day (`so_far_by_zone` what each has had
+# since sowing: its last day is the season's total); `agrotwin run` answers it as JSON:
 #
 #   uv run --project bindings/python agrotwin run examples/aquacrop_maize_irrigation.twin.yaml
 #   http://127.0.0.1:8766/irrigation.json     every day, each zone's mm
@@ -71,6 +72,9 @@ nodes:
   # Three parts of the field by their vigour, and the water of each, day by day.
   - { id: zones, op: core/management_zones@1, inputs: [max_canopy], params: { n: 3 } }
   - { id: irrigation_by_zone, op: core/aggregate@1, inputs: [irrigation, zones], params: { dim: space, to: zones, stat: mean } }
+  # The water given so far, day by day: its last day is the season's total, zone by zone.
+  - { id: irrigation_so_far, op: core/running_total@1, inputs: [irrigation] }
+  - { id: so_far_by_zone, op: core/aggregate@1, inputs: [irrigation_so_far, zones], params: { dim: space, to: zones, stat: mean } }
 
 endpoints:
   - { path: irrigation.json, layer: irrigation_by_zone, format: json, options: { steps: all } }

@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: dose, op: core/input@1, params: { units: mm, variable: irrigation, freq: P1D } }
+  # a time before now would keep other days on each run: a date is asked for
+  - { id: last_month, op: core/between@1, inputs: [dose], params: { start: now-P30D } }

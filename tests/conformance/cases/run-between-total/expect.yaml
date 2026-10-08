@@ -1,0 +1,15 @@
+run: true
+inputs:
+  # four days of irrigation; a gap in the east on the 2nd
+  dose:
+    width: 2
+    height: 1
+    times: ["2026-06-30", "2026-07-01", "2026-07-02", "2026-07-03"]
+    data: [9, 9, 10, 0, 5, null, 20, 15]
+tiles: [1, 256]
+tolerance: 1.0e-9
+outputs:
+  # the 30th of June is dropped; the gap adds nothing
+  so_far:
+    times: ["2026-07-01T00:00:00Z", "2026-07-02T00:00:00Z", "2026-07-03T00:00:00Z"]
+    data: [10, 0, 15, null, 35, 15]

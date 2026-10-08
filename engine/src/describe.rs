@@ -506,6 +506,30 @@ const TAGS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "core/between@1",
+        &[
+            "dates",
+            "period",
+            "time window",
+            "season",
+            "filter",
+            "from to",
+            "month",
+        ],
+    ),
+    (
+        "core/running_total@1",
+        &[
+            "cumulative",
+            "accumulated",
+            "total",
+            "sum",
+            "season total",
+            "degree days",
+            "so far",
+        ],
+    ),
+    (
         "core/water_balance@1",
         &[
             "irrigation",
@@ -982,6 +1006,10 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
      "1 where the value is not the one before, or moved by at least a given amount, for example a valve opened or a sensor that jumped."),
     ("core/by_month@1", "time", "Value by month",
      "A number for each month of the year, at each step of a layer: the Kc curve of a crop, or the share of water a deficit irrigation strategy gives each month."),
+    ("core/between@1", "time", "Between dates",
+     "Keeps the days of a layer from one date to another, for example the irrigation of July, or the weather of the season from sowing to harvest."),
+    ("core/running_total@1", "time", "Running total",
+     "At each day, the sum of every day so far, for example the water irrigated since sowing; its last day is the season's total."),
     ("core/water_balance@1", "time", "Soil water balance",
      "The water the crop has taken from the soil, day by day, and when and how much to irrigate: the FAO-56 root-zone balance of crop ET and rain."),
     ("core/allocate@1", "time", "Water allocation",
@@ -1539,6 +1567,34 @@ fn build() -> Vec<Op> {
                 .required(),
                 units(),
             ],
+        ),
+        op(
+            "core/between@1",
+            "The steps of the input from `start` to `end`, both included (either may be left out), with the input's values and units; the other steps are dropped.",
+            &[Temporal],
+            inputs(1, Some(1), &["layer"]),
+            ["start", "end"]
+                .into_iter()
+                .map(|name| {
+                    param(
+                        name,
+                        if name == "start" {
+                            "The first day kept (UTC): a date, or a Date setting wired in."
+                        } else {
+                            "The last day kept (UTC), included."
+                        },
+                        json!({"type": "string", "format": "date-time", "examples": ["2026-07-01T00:00:00Z"]}),
+                    )
+                    .reads(&[(json!("2026-07-01"), json!("2026-07-01T00:00:00Z"))])
+                })
+                .collect(),
+        ),
+        op(
+            "core/running_total@1",
+            "At each step, the sum of the input's values at that step and at every one before it, pixel by pixel, in the input's units; a nodata step is nodata and adds nothing. The last step is the total of the whole period.",
+            &[Temporal],
+            inputs(1, Some(1), &["layer"]),
+            Vec::new(),
         ),
         op(
             "core/water_balance@1",

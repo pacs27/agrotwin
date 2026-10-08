@@ -9,6 +9,8 @@
 //! - {id: moved, op: core/changed@1, inputs: [valve], params: {by: 1}}
 //! - {id: kc, op: core/by_month@1, inputs: [et0], params: {values: [0.65, 0.65, 0.65, 0.6, 0.55, 0.55, 0.5, 0.5, 0.55, 0.6, 0.65, 0.65]}}
 //! - {id: dose, op: core/water_balance@1, inputs: [loss], params: {taw: 120, raw: 60, as: irrigation}}
+//! - {id: july, op: core/between@1, inputs: [dose], params: {start: 2026-07-01, end: 2026-07-31}}
+//! - {id: so_far, op: core/running_total@1, inputs: [dose]}                     # mm since the first step
 //! ```
 //!
 //! - `core/persist@1`: 1 where the input has held (neither 0 nor nodata) at every step for at least
@@ -38,6 +40,13 @@
 //! - `core/by_month@1`: a value for each month of the year (`values`, January first, in `units`),
 //!   at each step of its input, by the step's month (UTC): a crop coefficient curve or a monthly
 //!   share of water. Nodata where the input is; the input gives only the steps.
+//! - `core/between@1`: the steps of its input from `start` to `end` (both included, either may be
+//!   left out), the others dropped: July's irrigation, or the season of a crop out of a year of
+//!   weather. The values and units are the input's. Dates, not times before now: what a run keeps
+//!   must not move from one day to the next (a source reads `now-P30D`).
+//! - `core/running_total@1`: at each step, the sum of the input's values at that step and every
+//!   one before it, pixel by pixel: the water irrigated since sowing, or degree days. A nodata step
+//!   is nodata and adds nothing; the last step is the whole period's total. In the input's units.
 //!
 //! `set` and `reset` are not `on` and `off`: YAML 1.1 readers (PyYAML) read those words as booleans.
 
@@ -58,6 +67,8 @@ pub const OPS: &[&str] = &[
     "core/water_balance@1",
     "core/by_month@1",
     "core/allocate@1",
+    "core/between@1",
+    "core/running_total@1",
 ];
 
 pub fn is_logic(op: &str) -> bool {
@@ -98,11 +109,17 @@ const BY_FIX: &str =
 const TAW_FIX: &str = "write `taw`, `raw` and `initial` as depths in the layer's units, e.g. `taw: 120, raw: 60` (mm) for an olive grove on a loam";
 const MONTHS_FIX: &str = "write `values` as twelve numbers, January first, e.g. a crop coefficient `[0.65, 0.65, 0.65, 0.6, 0.55, 0.55, 0.5, 0.5, 0.55, 0.6, 0.65, 0.65]`";
 const TOTAL_FIX: &str = "write `total` as the water left of the year's allocation, a depth in the layer's units, e.g. `total: 300` (mm; 3000 m3/ha is 300 mm)";
+const BETWEEN_FIX: &str = "write `start` and `end` as dates, e.g. `start: 2026-07-01, end: 2026-07-31`, or wire them from a Date setting (`start: {from: sowing}`)";
 const AS_FIX: &str = "write `as: depletion` (the water below field capacity) or `as: irrigation` (the depth to irrigate, with `raw`)";
 
 /// Writes the params of a logic op in their one spelling: `for` as an ISO 8601 duration (`2h` is
 /// `PT2H`), `set`, `reset` and `by` as numbers (`"0.15"` is `0.15`).
 pub fn normalize(out: &mut Node, changed: &mut BTreeMap<String, Rewrite>) -> Result<(), Error> {
+    if out.op == "core/between@1" {
+        for key in ["start", "end"] {
+            normalize_date(out, changed, key)?;
+        }
+    }
     if out.op == "core/persist@1" {
         match out.params.get("for") {
             Some(Value::String(t)) => {
@@ -182,6 +199,56 @@ pub fn normalize(out: &mut Node, changed: &mut BTreeMap<String, Rewrite>) -> Res
         out.params.insert(key.to_string(), to);
     }
     Ok(())
+}
+
+/// A date param in its one spelling (`2026-07-01` is `2026-07-01T00:00:00Z`); a time before now
+/// (`now-P30D`) is refused, as it moves from one run to the next.
+fn normalize_date(
+    out: &mut Node,
+    changed: &mut BTreeMap<String, Rewrite>,
+    key: &str,
+) -> Result<(), Error> {
+    let Some(given) = out.params.get(key).cloned() else {
+        return Ok(());
+    };
+    let at = format!("/params/{key}");
+    let Value::String(from) = given else {
+        return Err(invalid(
+            &at,
+            format!("`{key}` must be a date, not {given}"),
+            BETWEEN_FIX,
+        ));
+    };
+    let when = crate::time::When::parse(&from).map_err(|why| invalid(&at, why, BETWEEN_FIX))?;
+    if when.is_relative() {
+        return Err(invalid(
+            &at,
+            format!(
+                "`{key}` is `{from}`, a time before now, and the steps kept would change every day"
+            ),
+            BETWEEN_FIX,
+        ));
+    }
+    let to = when.canonical();
+    if to != from {
+        changed.insert(
+            key.into(),
+            Rewrite {
+                from,
+                to: to.clone(),
+            },
+        );
+    }
+    out.params.insert(key.into(), Value::String(to));
+    Ok(())
+}
+
+/// The instant of date param `key`, written canonically by [`normalize_date`].
+fn date(node: &Node, key: &str) -> Option<i64> {
+    node.params
+        .get(key)
+        .and_then(Value::as_str)
+        .and_then(crate::time::parse_time)
 }
 
 /// Twelve numbers, one a month (`values` of `core/by_month@1`, `shares` of `core/allocate@1`;
@@ -305,6 +372,36 @@ pub fn infer(node: &Node, input: &Spec) -> Result<Spec, Error> {
             }
         }
         "core/water_balance@1" => return infer_balance(node, input),
+        "core/between@1" => {
+            let (start, end) = (date(node, "start"), date(node, "end"));
+            if start.is_none() && end.is_none() {
+                return Err(invalid(
+                    "/params/start",
+                    "`core/between@1` needs `start`, `end` or both: the first and last day kept",
+                    BETWEEN_FIX,
+                ));
+            }
+            if let (Some(s), Some(e)) = (start, end) {
+                if s > e {
+                    return Err(invalid(
+                        "/params/end",
+                        "`end` is before `start`: no step would be kept",
+                        "swap them: `start` is the first day kept, `end` the last",
+                    ));
+                }
+            }
+            return Ok(Spec {
+                kind: Kind::Temporal,
+                ..input.clone()
+            });
+        }
+        "core/running_total@1" => {
+            return Ok(Spec {
+                variable: None,
+                units: input.units.clone(),
+                ..infer_steps(input)
+            })
+        }
         "core/allocate@1" => return infer_allocate(node, input),
         "core/by_month@1" => {
             if !node.params.contains_key("values") {
@@ -644,6 +741,48 @@ pub fn run(
                 out.push(Raster::new(raster.width, raster.height, data)?);
             }
         }
+        "core/between@1" => {
+            let (start, end) = (date(node, "start"), date(node, "end"));
+            let keep = |t: i64| start.is_none_or(|s| t >= s) && end.is_none_or(|e| t <= e);
+            let (kept, rasters): (Vec<i64>, Vec<Raster>) = times
+                .iter()
+                .zip(steps)
+                .filter(|(t, _)| keep(**t))
+                .map(|(t, r)| (*t, r.clone()))
+                .unzip();
+            if kept.is_empty() {
+                let span =
+                    |t: Option<&i64>| t.map_or_else(String::new, |&t| crate::time::format_time(t));
+                return Err(bad(
+                    format!(
+                        "`{}` keeps no step: its input runs from {} to {}",
+                        node.id,
+                        span(times.first()),
+                        span(times.last())
+                    ),
+                    "choose `start` and `end` within the input's steps",
+                ));
+            }
+            return Series::new(kept, rasters);
+        }
+        "core/running_total@1" => {
+            let mut sum = vec![0.0; cells];
+            for raster in steps {
+                let data = raster
+                    .data
+                    .iter()
+                    .zip(sum.iter_mut())
+                    .map(|(&v, total)| {
+                        if v.is_nan() {
+                            return f64::NAN;
+                        }
+                        *total += v;
+                        *total
+                    })
+                    .collect();
+                out.push(Raster::new(raster.width, raster.height, data)?);
+            }
+        }
         "core/water_balance@1" => {
             let taw = param("taw").unwrap_or(0.0);
             let raw = param("raw");
@@ -930,5 +1069,97 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(refused.r#where, "/params/values");
+    }
+
+    #[test]
+    fn between_keeps_the_days_from_start_to_end() {
+        const D: i64 = 86_400;
+        let days: Vec<i64> = (0..5)
+            .map(|k| crate::time::parse_time("2026-07-01").unwrap() + k * D)
+            .collect();
+        let n = node(
+            "core/between@1",
+            json!({"start": "2026-07-02", "end": " 2026-07-04 "}),
+        );
+        assert_eq!(n.params["start"], "2026-07-02T00:00:00Z");
+        assert_eq!(n.params["end"], "2026-07-04T00:00:00Z");
+        let steps: Vec<Raster> = [1.0, 2.0, 3.0, 4.0, 5.0]
+            .iter()
+            .map(|&v| Raster::new(1, 1, vec![v]).unwrap())
+            .collect();
+        let s = run(&n, &days, &steps, Some("P1D")).unwrap();
+        assert_eq!(s.times, days[1..4].to_vec());
+        same(
+            &s.steps.iter().map(|r| r.data[0]).collect::<Vec<_>>(),
+            &[2.0, 3.0, 4.0],
+        );
+        // Only a start: from it to the last step.
+        let from = node("core/between@1", json!({"start": "2026-07-04"}));
+        assert_eq!(
+            run(&from, &days, &steps, None).unwrap().times,
+            days[3..].to_vec()
+        );
+        // None in it: an error that says where the input runs.
+        let late = node("core/between@1", json!({"start": "2027-01-01"}));
+        let e = run(&late, &days, &steps, None).unwrap_err();
+        assert!(e.detail.contains("2026-07-01"), "{}", e.detail);
+    }
+
+    #[test]
+    fn between_takes_dates_in_order() {
+        let refused = |params: Value| {
+            let n = Node {
+                params: params.as_object().unwrap().clone(),
+                ..node("core/between@1", json!({}))
+            };
+            crate::graph::normalize_node(&n)
+                .and_then(|(n, _)| infer(&n, &spec()))
+                .unwrap_err()
+                .r#where
+        };
+        assert_eq!(refused(json!({"start": "now-P30D"})), "/params/start");
+        assert_eq!(refused(json!({"end": "July"})), "/params/end");
+        assert_eq!(refused(json!({"end": 2026})), "/params/end");
+        assert_eq!(refused(json!({})), "/params/start");
+        assert_eq!(
+            refused(json!({"start": "2026-08-01", "end": "2026-07-01"})),
+            "/params/end"
+        );
+        let kept = infer(
+            &node("core/between@1", json!({"end": "2026-07-01"})),
+            &spec(),
+        )
+        .unwrap();
+        assert_eq!(
+            (kept.kind, kept.units.as_str(), kept.variable.as_deref()),
+            (Kind::Temporal, "mm", Some("irrigation"))
+        );
+    }
+
+    #[test]
+    fn running_total_adds_every_step_so_far() {
+        let n = node("core/running_total@1", json!({}));
+        let times: Vec<i64> = (0..4).map(|k| k * H).collect();
+        same(
+            &over(&n, &[5.0, f64::NAN, 0.0, 20.0], &times, None),
+            &[5.0, f64::NAN, 5.0, 25.0],
+        );
+        let total = infer(&n, &spec()).unwrap();
+        assert_eq!((total.units.as_str(), total.variable), ("mm", None));
+    }
+
+    /// Daily irrigation in mm on a grid.
+    fn spec() -> Spec {
+        Spec {
+            variable: Some("irrigation".into()),
+            units: "mm".into(),
+            kind: Kind::Pointwise,
+            freq: Some("P1D".into()),
+            crs: Some("EPSG:32630".into()),
+            resolution: Some("10 m".into()),
+            bbox: Some([0.0, 0.0, 100.0, 100.0]),
+            points: None,
+            shape: None,
+        }
     }
 }

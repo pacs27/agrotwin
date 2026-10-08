@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: dose, op: core/input@1, params: { units: mm, variable: irrigation, freq: P1D } }
+  - { id: july, op: core/between@1, inputs: [dose], params: { start: "2026-07-01", end: "2026-07-03" } }
+  - { id: so_far, op: core/running_total@1, inputs: [july] }
