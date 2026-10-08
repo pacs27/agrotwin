@@ -96,6 +96,14 @@ def test_a_run_answers_values_and_what_it_computed(server):
     assert kc["values"][0] == pytest.approx(1.44 * 0.5 - 0.1) and kc["values"][5] is None
     assert answer["report"]["kc"]["computed"] >= 1
 
+    with_b = {**graph(), "scenarios": {"b": {"kc": 0.2}}}
+    status, answer = call(
+        server,
+        "/api/run",
+        {"graph": with_b, "want": ["kc"], "inputs": {"ndvi": NDVI}, "scenario": "b"},
+    )
+    assert status == 200 and answer["layers"]["kc"]["values"][0] == pytest.approx(0.2)
+
     status, answer = call(server, "/api/run", {"graph": graph(), "inputs": {"ndvi": [3, 2, [0.5]]}})
     assert status == 422 and "6 values" in answer["error"]["detail"] and answer["error"]["fix"]
 

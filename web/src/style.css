@@ -15,6 +15,13 @@
   --muted: var(--mantine-color-dimmed);
   --panel: var(--mantine-color-body);
   --line: var(--mantine-color-default-border);
+  /* The lines of a chart, zone after zone. */
+  --spark-0: var(--mantine-color-teal-6);
+  --spark-1: var(--mantine-color-orange-6);
+  --spark-2: var(--mantine-color-blue-6);
+  --spark-3: var(--mantine-color-grape-6);
+  --spark-4: var(--mantine-color-lime-7);
+  --spark-5: var(--mantine-color-red-6);
 }
 
 [data-mantine-color-scheme="dark"] {
@@ -28,6 +35,12 @@
   --bad-bg: rgb(250 82 82 / 0.12);
   --swap: var(--mantine-color-violet-4);
   --panel: var(--mantine-color-dark-7);
+  --spark-0: var(--mantine-color-teal-4);
+  --spark-1: var(--mantine-color-orange-4);
+  --spark-2: var(--mantine-color-blue-4);
+  --spark-3: var(--mantine-color-grape-4);
+  --spark-4: var(--mantine-color-lime-4);
+  --spark-5: var(--mantine-color-red-4);
 }
 
 body {
@@ -635,6 +648,78 @@ code {
 .node .value {
   font-size: 22px;
   font-weight: 700;
+}
+.node .value.small {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.spark-line {
+  fill: none;
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+}
+.spark-at {
+  stroke: var(--muted);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+}
+
+/* The Chart tab: a step's values through time. */
+.chart-pane {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 16px 8px;
+  min-height: 0;
+}
+.chart-pane svg.chart {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  cursor: crosshair;
+  touch-action: none;
+}
+.chart .axis {
+  stroke: var(--line);
+}
+.chart .grid {
+  stroke: var(--line);
+  stroke-dasharray: 2 3;
+}
+.chart .tick {
+  fill: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.chart .band {
+  fill: var(--spark-0);
+  opacity: 0.15;
+}
+.chart .series {
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+}
+.chart .cursor {
+  stroke: var(--text);
+  stroke-width: 1;
+  opacity: 0.6;
+}
+.chart .dot {
+  stroke: var(--panel);
+  stroke-width: 1.5;
+}
+.chart-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.chart-key i {
+  width: 12px;
+  height: 3px;
+  border-radius: 2px;
+  display: inline-block;
 }
 .node .body-text {
   fill: var(--muted);

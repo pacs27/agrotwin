@@ -10,6 +10,7 @@ import {
   IconPlus,
   IconFolderOpen,
   IconPencil,
+  IconChartLine,
   IconMap,
   IconTerminal2,
 } from "@tabler/icons-react";
@@ -17,6 +18,7 @@ import { useEffect, useRef, useState } from "react";
 import { scenarioAt, triggerAt } from "../graph";
 import { add, arrange, debugLines, editor, history, openFile, steps, type State } from "../store";
 import { OP_DRAG } from "./drag";
+import { Chart } from "./Chart";
 import { Console } from "./Console";
 import { MapPane } from "./MapPane";
 import { EngineAlert } from "./Prose";
@@ -142,12 +144,13 @@ function Welcome() {
   );
 }
 
-/** Under the canvas: the map, or the console where an assistant can build the twin. Both stay mounted
- * once opened, so the map keeps its view and the shell its screen. */
+/** Under the canvas: the map, a step's values through time, or the console where an assistant can
+ * build the twin. The map and the shell stay mounted once opened, so they keep their view and screen. */
 function Below({ state }: { state: State }) {
   const [tab, setTab] = useState<string>(() => {
     try {
-      return localStorage.getItem(BELOW) === "console" ? "console" : "map";
+      const t = localStorage.getItem(BELOW);
+      return t === "console" || t === "chart" ? t : "map";
     } catch {
       return "map";
     }
@@ -169,12 +172,18 @@ function Below({ state }: { state: State }) {
         <Tabs.Tab value="map" leftSection={<IconMap size={14} />}>
           Map
         </Tabs.Tab>
+        <Tabs.Tab value="chart" leftSection={<IconChartLine size={14} />}>
+          Chart
+        </Tabs.Tab>
         <Tabs.Tab value="console" leftSection={<IconTerminal2 size={14} />}>
           Console
         </Tabs.Tab>
       </Tabs.List>
       <Tabs.Panel value="map" className="below-panel">
         <MapPane state={state} />
+      </Tabs.Panel>
+      <Tabs.Panel value="chart" className="below-panel">
+        {tab === "chart" && <Chart state={state} />}
       </Tabs.Panel>
       <Tabs.Panel value="console" className="below-panel">
         {opened && <Console shown={tab === "console"} />}

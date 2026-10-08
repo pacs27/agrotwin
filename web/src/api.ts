@@ -219,6 +219,13 @@ export const api = {
   units: (like: string) => call<UnitChoice[]>("POST", "/api/units", { like }),
   output: (graph: Graph, layer: string, format: string, series: boolean, scenario?: string, options?: Record<string, unknown>) =>
     call<{ files: string[]; report: Report }>("POST", "/api/output", { graph, layer, format, series, scenario, options }),
+  /** The values of `want` at every time (a summary's one value per zone, time after time). */
+  run: (graph: Graph, want: string[], scenario?: string) =>
+    call<{ layers: Record<string, { width: number; height: number; values: (number | null)[]; times?: string[] }>; report: Report }>(
+      "POST",
+      "/api/run",
+      { graph, want, scenario },
+    ),
   view: (graph: Graph, layer: string, scenario?: string) =>
     call<ViewAnswer & { report: Report }>("POST", "/api/view", { graph, layer, scenario }),
   /** Stops whatever the server computes at once (it starts itself again, freeing the memory). */

@@ -38,11 +38,17 @@ function heightOf(ports: number, step: Step | undefined): number {
 }
 
 /** What a node's body shows. */
+/** A node's values through time as lines in a 1000 by 100 box, and the chosen day (0..1 across). */
+export interface Spark {
+  lines: string[];
+  at?: number;
+}
+
 export type Step =
-  | { kind: "image"; href: string; range: string; stale: boolean }
+  | { kind: "image"; href: string; range: string; stale: boolean; spark?: Spark }
   | { kind: "computing" }
   | { kind: "shape"; geometry: Geometry }
-  | { kind: "value"; text: string }
+  | { kind: "value"; text: string; spark?: Spark }
   | { kind: "none" }
   | { kind: "error"; text: string }
   /** A shape still to be drawn: a dashed outline and what to do. */
@@ -65,6 +71,15 @@ export function shapePath(g: Geometry, x: number, y: number, w: number, h: numbe
     .join("");
 }
 
+/** A node's values through time, drawn small in a `w` by `h` box at (`x`, `y`). */
+function sparkSvg(spark: Spark, x: number, y: number, w: number, h: number): string {
+  const lines = spark.lines
+    .map((d, i) => `<path class="spark-line" d="${d}" style="stroke: var(--spark-${i % 6})" vector-effect="non-scaling-stroke" />`)
+    .join("");
+  const at = spark.at === undefined ? "" : `<line class="spark-at" x1="${spark.at * 1000}" x2="${spark.at * 1000}" y1="0" y2="100" vector-effect="non-scaling-stroke" />`;
+  return `<svg class="spark" x="${x}" y="${y}" width="${w}" height="${h}" viewBox="0 -4 1000 108" preserveAspectRatio="none">${lines}${at}</svg>`;
+}
+
 /** The body of a node: under its header, what it gave or how to get it. */
 function body(step: Step | undefined, selected: boolean, h: number): string {
   const top = H;
@@ -73,11 +88,16 @@ function body(step: Step | undefined, selected: boolean, h: number): string {
   const line = `<line class="sep" x1="0" x2="${W}" y1="${top}" y2="${top}" />`;
   if (!step) return "";
   switch (step.kind) {
-    case "image":
+    case "image": {
+      // A map through time keeps a strip under its picture for the line of its mean.
+      const pic = step.spark ? 44 : 58;
+      const strip = step.spark ? sparkSvg(step.spark, 12, top + pic + 11, W - 24, 14) : "";
       return `${line}<g class="thumb${step.stale ? " stale" : ""}">
         <rect class="thumb-bg" x="8" y="${top + 6}" width="${W - 16}" height="62" rx="6" />
-        <image href="${step.href}" x="10" y="${top + 8}" width="${W - 20}" height="58" preserveAspectRatio="xMidYMid meet" />
+        <image href="${step.href}" x="10" y="${top + 8}" width="${W - 20}" height="${pic}" preserveAspectRatio="xMidYMid meet" />
+        ${strip}
         <text class="range" x="${cx}" y="${top + 84}" text-anchor="middle">${esc(step.stale ? "out of date · Run again" : step.range)}</text></g>`;
+    }
     case "computing":
       return `${line}<g class="computing"><rect class="bar-bg" x="24" y="${mid - 3}" width="${W - 48}" height="6" rx="3" />
         <rect class="bar" x="24" y="${mid - 3}" width="40" height="6" rx="3">
@@ -86,6 +106,10 @@ function body(step: Step | undefined, selected: boolean, h: number): string {
     case "shape":
       return `${line}<path class="shape-thumb" d="${shapePath(step.geometry, 16, top + 8, W - 32, BODY - 16)}" fill="${SHAPE_COLOR}" />`;
     case "value":
+      if (step.spark) {
+        return `${line}${sparkSvg(step.spark, 12, top + 8, W - 24, 50)}
+          <text class="value small" x="${cx}" y="${top + 80}" text-anchor="middle">${esc(step.text)}</text>`;
+      }
       return `${line}<text class="value" x="${cx}" y="${mid + 8}" text-anchor="middle">${esc(step.text)}</text>`;
     case "error":
       return `${line}<text class="body-text bad" x="${cx}" y="${mid + 4}" text-anchor="middle">${esc(step.text)}</text>`;

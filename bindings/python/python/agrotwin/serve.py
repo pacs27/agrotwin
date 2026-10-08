@@ -9,7 +9,7 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
                                   canonical, or the first error
     POST /api/units    {like}     the units a layer in `like` converts to (of describe's choices)
     POST /api/plan     {graph}    the steps the engine would run, without reading data
-    POST /api/run      {graph, want?, inputs?}            values of the wanted layers
+    POST /api/run      {graph, want?, inputs?, scenario?}  values of the wanted layers, at every time
     POST /api/output   {graph, layer, format, series?, options?, inputs?, scenario?}
                                   writes the layer (cog, geojson, isoxml, shp, kml) under /files/, of
                                   the graph or of one of its scenarios
@@ -307,9 +307,12 @@ class Server(ThreadingHTTPServer):
         return _native.plan(_field(body, "graph"), self.plugins)
 
     def run(self, body) -> dict:
+        graph = _field(body, "graph")
+        if body.get("scenario") is not None:
+            graph = self._scenario(graph, body["scenario"])
         out, report = _native.run(
-            _field(body, "graph"),
-            self._inputs(body, _field(body, "graph")),
+            graph,
+            self._inputs(body, graph),
             body.get("want"),
             self.plugins,
             cache=self.cache,

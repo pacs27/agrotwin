@@ -55,6 +55,7 @@ import { addAfter, givesShapeOut, nextOps, starting } from "./next";
 import { decode, paintAll, rangeText, scaleOf, type Raster } from "./raster";
 import { defaultPalette, spanOf, stopsOf } from "./colors";
 import { readGeoJson } from "./shapes";
+import { nearest, ofRaster, ofZones, paths, type Series } from "./series";
 import { isSetting, paramsFor, SETTINGS, unwire, wire as wireParam } from "./settings";
 import { isSide, isLiveOp, removeSide, respell, sideNodes, unwireSide, wireSide, putOutput, type LooseSide } from "./sides";
 
@@ -74,6 +75,8 @@ export interface Result {
   why?: string;
   /** `raster` is drawn as a dot at each pixel that is not 0: a count's raster is what it counted. */
   marks?: boolean;
+  /** Its values through time, when it has more than one (the Chart tab, the line in its box). */
+  series?: Series;
 }
 
 export const state = {
@@ -120,6 +123,8 @@ export const state = {
   favourites: [] as string[],
   /** A setting dropped on a node with several params it fits: which one it goes into is asked. */
   pick: undefined as { from: string; to: string; params: string[] } | undefined,
+  /** The day chosen on the map or the chart (ISO 8601): both show the time nearest to it. */
+  at: undefined as string | undefined,
 };
 export type State = typeof state;
 
@@ -359,11 +364,19 @@ export function steps(): Record<string, Step> {
       const units = spec.units && spec.units !== "1" ? ` ${unitsWords(spec.units)}` : "";
       out[id] = { kind: "value", text: `${show(n.params.value)}${units}` };
     } else if (ok?.why) out[id] = { kind: "error", text: "No map for this step" };
-    else if (r?.value !== undefined) out[id] = ok ? { kind: "value", text: r.value } : { kind: "none" };
-    else if (r?.thumb) out[id] = { kind: "image", href: r.thumb, range: r.range ?? "", stale: !ok };
+    else if (r?.value !== undefined) out[id] = ok ? { kind: "value", text: r.value, ...spark(r) } : { kind: "none" };
+    else if (r?.thumb) out[id] = { kind: "image", href: r.thumb, range: r.range ?? "", stale: !ok, ...spark(r) };
     else out[id] = { kind: "none" };
   }
   return out;
+}
+
+/** The line a node's box draws of its values through time, and where the chosen day is on it. */
+function spark(r: Result): { spark?: { lines: string[]; at?: number } } {
+  const s = r.series;
+  if (!s) return {};
+  const k = nearest(s.times, state.at);
+  return { spark: { lines: paths(s, 1000, 100), at: k === undefined ? undefined : k / Math.max(1, s.times.length - 1) } };
 }
 
 /** The values of a points layer at its last time, in words: the one value, or how many and their range. */
@@ -394,6 +407,28 @@ function thumbnail(raster: Raster, id: string): { thumb?: string; range: string 
   return { thumb: canvas.toDataURL(), range };
 }
 
+/** The step the Chart tab draws: the one selected when it has a series, else the one on the map. */
+export function charted(): string | undefined {
+  const selected = state.selected;
+  if (selected && state.results[selected]?.series) return selected;
+  const shown = map?.showing();
+  return shown && state.results[shown]?.series ? shown : undefined;
+}
+
+/** Chooses the day `at` (ISO 8601): the map and the chart show their time nearest to it. */
+export function setTime(at: string | undefined): void {
+  if (!at || at === state.at) return;
+  state.at = at;
+  if (map) {
+    map.at = at;
+    const shown = map.showing();
+    const times = shown ? state.results[shown]?.raster?.times : undefined;
+    const k = times ? nearest(times, at) : undefined;
+    if (k !== undefined) map.showTime(k);
+  }
+  emit();
+}
+
 /** Computes node `id` (the engine reads what it can from its cache) and keeps its result. */
 async function compute(id: string): Promise<Result> {
   const sig = signature(state.graph, id, state.scenario);
@@ -401,19 +436,20 @@ async function compute(id: string): Promise<Result> {
   emit();
   try {
     if (state.specs[id]?.kind === "reduce") {
-      const value = await zoneValues(id);
+      const { value, series } = await zoneValues(id);
       // A count brings what it counted, to draw on the map (the trees, as dots).
       const counted = countedOf(id);
       const answer = counted ? await api.view(toIr(state.graph), counted, state.scenario).catch(() => undefined) : undefined;
       const raster = answer && decode(answer);
-      const r: Result = { sig, value, ...(raster && countable(raster) ? { raster, marks: true } : {}) };
+      const r: Result = { sig, value, series, ...(raster && countable(raster) ? { raster, marks: true } : {}) };
       state.results = { ...state.results, [id]: r };
       return r;
     }
     const answer = await api.view(toIr(state.graph), id, state.scenario);
     const raster = decode(answer);
     // A points layer (each dripper of a network) says its values in words; the map draws its dots.
-    const r: Result = { sig, raster, ...(raster.step === 0 ? { value: pointsText(raster, id) } : thumbnail(raster, id)) };
+    const series = ofRaster(raster);
+    const r: Result = { sig, raster, series, ...(raster.step === 0 ? { value: pointsText(raster, id) } : thumbnail(raster, id)) };
     state.results = { ...state.results, [id]: r };
     state.report = { ...state.report, ...answer.report };
     return r;
@@ -423,19 +459,36 @@ async function compute(id: string): Promise<Result> {
   }
 }
 
-/** A step of one value per zone, written as GeoJSON by the engine: its values in words. */
-async function zoneValues(id: string): Promise<string> {
-  const { files, report } = await api.output(toIr(state.graph), id, "geojson", false, state.scenario);
+/**
+ * A step of one value per zone, written as GeoJSON by the engine: its values in words, and the
+ * values of every time when it has several (`/api/run`), one line per zone. The words of a series
+ * say its range over all of its times, as a map's range does.
+ */
+async function zoneValues(id: string): Promise<{ value: string; series?: Series }> {
+  const graph = toIr(state.graph);
+  const { files, report } = await api.output(graph, id, "geojson", false, state.scenario);
   state.report = { ...state.report, ...report };
   const res = await fetch(files[0]);
   const fc = (await res.json()) as { features: { properties: Record<string, unknown> }[] };
-  const values = fc.features.map((f) => f.properties[id]).filter((v): v is number => typeof v === "number");
+  const names = fc.features.map((f, i) => (f.properties.zone !== undefined ? `zone ${show(f.properties.zone)}` : `zone ${i + 1}`));
+  let series: Series | undefined;
+  if (state.specs[id]?.freq) {
+    const layer = (await api.run(graph, [id], state.scenario)).layers[id];
+    if (layer?.times) series = ofZones(layer.width * layer.height, layer.times, layer.values, names);
+  }
+  const values = series
+    ? series.lines.flatMap((l) => l.values).filter(Number.isFinite)
+    : fc.features.map((f) => f.properties[id]).filter((v): v is number => typeof v === "number");
   const units = state.specs[id]?.units;
   const tail = units && units !== "1" ? ` ${unitsWords(units) ?? units}` : "";
   const fmt = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits: Math.abs(v) >= 100 ? 0 : 3 });
-  if (!values.length) return "No value";
-  if (values.length === 1) return `${fmt(values[0])}${tail}`;
-  return `${values.length} zones: ${fmt(Math.min(...values))} – ${fmt(Math.max(...values))}${tail}`;
+  const lo = values.reduce((a, b) => Math.min(a, b), Infinity);
+  const hi = values.reduce((a, b) => Math.max(a, b), -Infinity);
+  const zones = fc.features.length;
+  if (!values.length) return { value: "No value", series };
+  if (zones === 1 && !series) return { value: `${fmt(values[0])}${tail}`, series };
+  const where = zones === 1 ? "" : `${zones} zones: `;
+  return { value: `${where}${lo === hi ? fmt(lo) : `${fmt(lo)} – ${fmt(hi)}`}${tail}`, series };
 }
 
 /** The steps before `ids` that are not computed yet, each from the engine's cache, quietly. */

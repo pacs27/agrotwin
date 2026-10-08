@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { ResultMap, type Base, type OnShow } from "../map";
 import { legendHtml } from "../raster";
 import { editParam } from "../edit";
-import { attachMap, reshape, select, endDrawing, stopDrawing, type State } from "../store";
+import { attachMap, reshape, select, endDrawing, setTime, stopDrawing, type State } from "../store";
 
 /** What can be done to the selected polygon, one icon each. */
 const EDIT_HINTS = [
@@ -108,7 +108,10 @@ export function MapPane({ state }: { state: State }) {
                 min={0}
                 max={steps - 1}
                 value={shown.time}
-                onChange={(k) => map.current?.showTime(k)}
+                onChange={(k) => {
+                  map.current?.showTime(k);
+                  setTime(shown.times[k]);
+                }}
                 label={(k) => when(shown.times[k])}
               />
             </Box>

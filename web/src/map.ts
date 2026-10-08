@@ -23,6 +23,7 @@ import {
   type Raster,
   type Scale,
 } from "./raster";
+import { nearest } from "./series";
 import { boundsOf } from "./shapes";
 import type { Graph } from "./graph";
 
@@ -72,6 +73,8 @@ interface Shown {
 export class ResultMap {
   readonly map: MapLibre;
   private shown: Shown | undefined;
+  /** The time chosen last (ISO 8601): a layer put on show opens at its time nearest to it. */
+  at: string | undefined;
   private sources: string[] = [];
   private opacity = 0.85;
   private probe: HTMLElement;
@@ -415,7 +418,10 @@ export class ResultMap {
       raster,
       blocks: blocks(raster),
       scale: scaleOf(raster.steps, stops, span),
-      time: before && before.raster.steps.length === raster.steps.length ? before.time : raster.steps.length - 1,
+      // The day chosen (on the map, the chart), else the time on show before, else the last.
+      time:
+        nearest(raster.times, this.at) ??
+        (before && before.raster.steps.length === raster.steps.length ? before.time : raster.steps.length - 1),
       marks,
     };
     this.shown = shown;
@@ -452,6 +458,7 @@ export class ResultMap {
     const shown = this.shown;
     if (!shown) return;
     shown.time = k;
+    this.at = shown.raster.times[k] ?? this.at;
     shown.blocks.forEach((b, i) => {
       const image = new ImageData(paint(shown.raster, k, b, shown.scale), b.width, b.height);
       (this.map.getSource(`values-${i}`) as ImageSource | undefined)?.updateImage({ image });
