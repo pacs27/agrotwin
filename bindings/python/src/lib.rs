@@ -1566,10 +1566,57 @@ fn write(
         .map_err(|e| exec_error(py, &e))
 }
 
+/// The native plugins this build carries, each as `(name, install)`; which of them are on is
+/// `set_plugins`' call (the user's `plugins.yaml`).
+#[cfg(feature = "epanet")]
+const BUNDLED: &[(&str, fn())] = &[
+    ("epanet", agrotwin_epanet::install),
+];
+#[cfg(not(feature = "epanet"))]
+const BUNDLED: &[(&str, fn())] = &[];
+
+/// Turns the native plugins on and off: exactly `names` are installed (a plugin that needs
+/// another brings it). Registries made before are not changed; make a new `Plugins` after.
+#[pyfunction]
+fn set_plugins(mut names: Vec<String>) -> PyResult<()> {
+    for name in &names {
+        if !BUNDLED.iter().any(|(n, _)| n == name) {
+            let known: Vec<&str> = BUNDLED.iter().map(|(n, _)| *n).collect();
+            return Err(PyException::new_err(format!(
+                "this build has no plugin `{name}` (it has: {}); fix: use one of those",
+                known.join(", ")
+            )));
+        }
+    }
+        names.push("epanet".into());
+    }
+    for (name, _) in BUNDLED {
+        if !names.iter().any(|n| n == name) {
+            agrotwin_engine::plugin::uninstall(name);
+        }
+    }
+    for (name, install) in BUNDLED {
+        if names.iter().any(|n| n == name) {
+            install();
+        }
+    }
+    Ok(())
+}
+
+/// The names of the native plugins this build carries, on or off.
+#[pyfunction]
+fn bundled_plugins() -> Vec<String> {
+    BUNDLED.iter().map(|(n, _)| n.to_string()).collect()
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    // The EPANET plugin's ops, before any registry is made.
-    #[cfg(feature = "epanet")]
+    // Every plugin the build carries is on until a `plugins.yaml` says otherwise.
+    for (_, install) in BUNDLED {
+        install();
+    }
+    m.add_function(wrap_pyfunction!(set_plugins, m)?)?;
+    m.add_function(wrap_pyfunction!(bundled_plugins, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(add, m)?)?;
     m.add_function(wrap_pyfunction!(uses, m)?)?;

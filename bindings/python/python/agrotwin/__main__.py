@@ -13,7 +13,7 @@ from pathlib import Path
 
 import yaml
 
-from . import _native, functions, home, hub, models
+from . import _native, functions, home, hub, models, plugin_set
 from . import plugins as plugins_
 from .console import workspace
 from .runner import CHECK, Runner, token_from_env
@@ -78,6 +78,17 @@ def main(argv: list[str] | None = None) -> int:
     app.add_argument("--port", type=int, default=8765, help="port (8765, or a free one if taken)")
     app.add_argument("--no-browser", action="store_true", help="only print the address")
     _plugin_args(app)
+    plugin = commands.add_parser(
+    )
+    steps = plugin.add_subparsers(dest="action", required=True)
+    steps.add_parser("list", help="every plugin and whether it is on")
+    for action, what in (("enable", "turn a plugin on"), ("disable", "turn a plugin off")):
+        one = steps.add_parser(action, help=f"{what} (written to {plugin_set.file()})")
+        one.add_argument("name", help="the plugin, as `agrotwin plugin list` names it")
+    install = steps.add_parser(
+        "install", help="turn on a plugin this build carries (packages from pip, git or HF: later)"
+    )
+    install.add_argument("name", help="the plugin, as `agrotwin plugin list` names it")
     space = commands.add_parser(
         "workspace", help="make a folder where a coding assistant builds twins"
     )
@@ -142,6 +153,8 @@ def main(argv: list[str] | None = None) -> int:
         return _draft(args)
     if args.command == "app":
         return _app(args)
+    if args.command == "plugin":
+        return _plugin(args)
     if args.command == "workspace":
         print(
             f"{workspace(args.folder)}: type `codex`, `claude` or another assistant there to build a twin"
@@ -240,6 +253,23 @@ def _app(args) -> int:
         pass
     finally:
         app.server_close()
+    return 0
+
+
+def _plugin(args) -> int:
+    try:
+        if args.action in ("enable", "install"):
+            plugin_set.set_one(args.name, True)
+            print(f"{args.name} is on ({plugin_set.file()})")
+        elif args.action == "disable":
+            plugin_set.set_one(args.name, False)
+            print(f"{args.name} is off ({plugin_set.file()})")
+        for p in _native.describe(plugins_.new())["plugins"]:
+            mark = "on " if p["installed"] else "off"
+            print(f"{mark}  {p['name']:<8} {p['version']:<7} {p['description']}")
+    except ValueError as e:
+        print(f"agrotwin plugin: {e}", file=sys.stderr)
+        return 2
     return 0
 
 

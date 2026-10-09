@@ -182,6 +182,16 @@ pub fn install(plugin: &'static dyn Native) {
     }
 }
 
+/// Takes a native plugin out of the engine, by the name it is installed by: every
+/// [`Registry::new`] made after it leaves out its ops, and an op of it is then
+/// [`Resolved::NotInstalled`]. Returns whether it was installed.
+pub fn uninstall(name: &str) -> bool {
+    let mut natives = NATIVES.write().unwrap_or_else(|e| e.into_inner());
+    let before = natives.len();
+    natives.retain(|n| n.info().name != name);
+    natives.len() != before
+}
+
 /// The native plugins installed so far.
 pub fn natives() -> Vec<&'static dyn Native> {
     NATIVES.read().unwrap_or_else(|e| e.into_inner()).clone()

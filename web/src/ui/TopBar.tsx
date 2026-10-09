@@ -23,11 +23,13 @@ import {
   IconFilePlus,
   IconLayoutSidebarRight,
   IconMoon,
+  IconPlug,
   IconPlayerPlayFilled,
   IconPlayerStopFilled,
   IconSun,
 } from "@tabler/icons-react";
 import { onTwinPasted, openEmpty, openText, runAll, save, showScenario, stop, type State } from "../store";
+import { PluginsDialog } from "./PluginsDialog";
 import { ShareMenu } from "./ShareMenu";
 import { TwinPicker } from "./TwinPicker";
 
@@ -43,6 +45,7 @@ interface Props {
 export function TopBar({ state, palette, togglePalette, toggleInspector }: Props) {
   // What waits for "lose the changes?" (New, or opening another twin), when there are some.
   const [pending, setPending] = useState<{ title: string; go: () => void } | null>(null);
+  const [plugins, setPlugins] = useState(false);
   const { setColorScheme } = useMantineColorScheme();
   const scheme = useComputedColorScheme("light");
   const scenarios = Object.keys(state.graph.scenarios ?? {});
@@ -145,6 +148,10 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
             styles={state.scenario ? { input: { borderColor: "var(--mantine-color-violet-5)" } } : undefined}
           />
         )}
+          <ActionIcon size="lg" onClick={() => setPlugins(true)} aria-label="Plugins">
+            <IconPlug size={18} />
+          </ActionIcon>
+        </Tooltip>
         <Tooltip label={scheme === "dark" ? "Light mode" : "Dark mode"}>
           <ActionIcon size="lg" onClick={() => setColorScheme(scheme === "dark" ? "light" : "dark")} aria-label="Colour scheme">
             {scheme === "dark" ? <IconSun size={18} /> : <IconMoon size={18} />}
@@ -155,6 +162,7 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
         </ActionIcon>
       </Group>
 
+      <PluginsDialog opened={plugins} onClose={() => setPlugins(false)} />
       <Modal opened={!!pending} onClose={() => setPending(null)} title={pending?.title} centered size="sm">
         <Text size="sm" c="dimmed">
           The changes since the last save are lost.

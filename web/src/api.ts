@@ -94,6 +94,14 @@ export interface EndpointDoc {
   query: { name: string; what: string }[];
 }
 
+export interface PluginDoc {
+  name: string;
+  version: string;
+  description: string;
+  namespaces: string[];
+  installed: boolean;
+}
+
 export interface Describe {
   format: string;
   engine: string;
@@ -108,6 +116,7 @@ export interface Describe {
   units?: { choices?: UnitChoice[] };
   triggers: TriggerDoc;
   endpoints?: EndpointDoc;
+  plugins?: PluginDoc[];
 }
 
 export interface Sector {
@@ -287,6 +296,11 @@ export const api = {
   /** Adds a model by its HuggingFace link: fetched, pinned to its commit and kept for every twin. */
   addModel: (ref: string) => call<{ op: string; ref: string }>("POST", "/api/models", { ref }),
   /** The ops starred in the palette, by name without version; `kept` is false when the server keeps none. */
+  /** The plugins and whether each is on; `kept` is the file that says. */
+  plugins: () => call<{ plugins: PluginDoc[]; kept: string }>("GET", "/api/plugins"),
+  /** Turns a plugin on or off; the server starts again to load its ops. */
+  putPlugin: (name: string, enabled: boolean) =>
+    call<{ restarting: boolean }>("PUT", "/api/plugins", { name, enabled }),
   favourites: () => call<{ ops: string[]; kept: boolean }>("GET", "/api/favourites"),
   /** Stars exactly these ops (`~/agrotwin/favourites.yaml`). */
   putFavourites: (ops: string[]) => call<{ ops: string[]; kept: boolean }>("PUT", "/api/favourites", { ops }),

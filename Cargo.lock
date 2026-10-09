@@ -44,6 +44,7 @@ name = "agrotwin-python"
 version = "0.0.0"
 dependencies = [
  "agrotwin-engine",
+ "agrotwin-epanet",
  "pyo3",
  "serde_json",
 ]

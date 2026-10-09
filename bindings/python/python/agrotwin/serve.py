@@ -59,6 +59,10 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
                                   or one per band of a multi-band file (`id_red`, `id_green`,
                                   `id_nir`, or `id_b4` where GDAL does not name the band), each
                                   kept as its own one-band file
+    GET  /api/plugins             the plugins and whether each is on, `{plugins: [...], kept}`
+    PUT  /api/plugins {name, enabled}
+                                  turns a plugin on or off in ~/agrotwin/plugins.yaml and starts
+                                  the server again to load its ops (`restarting`)
     GET  /api/favourites          the ops starred in the palette, `{ops: ["terrain/wetness"], kept}`
     PUT  /api/favourites {ops}    stars these ops (names without version) in
                                   ~/agrotwin/favourites.yaml; the palette lists them first
@@ -111,7 +115,7 @@ from urllib.parse import unquote, urlsplit
 
 import yaml
 
-from . import _native, hub
+from . import _native, hub, plugin_set
 from . import models as models_
 from . import plugins as plugins_
 from .console import Console, workspace
@@ -599,6 +603,29 @@ class Server(ThreadingHTTPServer):
         models_.remove(_field(body, "op"), self.models)
         return self.list_models(None)
 
+    def plugins_list(self, _body) -> dict:
+        """The plugins of this build and of the engine's table, each with whether it is on."""
+        return {
+            "plugins": _native.describe(self.plugins)["plugins"],
+            "kept": str(plugin_set.file()),
+        }
+
+    def put_plugins(self, body) -> dict:
+        name, enabled = _field(body, "name"), _field(body, "enabled")
+        if not isinstance(name, str) or not isinstance(enabled, bool):
+            raise BadRequest(
+                "`name` is not a plugin name or `enabled` is not true or false",
+            )
+        try:
+            plugin_set.set_one(name, enabled)
+        except ValueError as e:
+            detail, _, fix = str(e).partition("; fix: ")
+            raise BadRequest(detail, fix or "use a plugin `GET /api/plugins` lists") from e
+        # Ops are registered once per server: a new process loads the plugins that are on.
+        if self.relaunch is not None:
+            threading.Thread(target=self._relaunch, daemon=True).start()
+        return {"restarting": self.relaunch is not None, "plugins": plugin_set.enabled()}
+
     def favourites(self, _body) -> dict:
         """The ops starred in the palette, by name without version (`terrain/wetness`), so a
         newer version stays starred."""
@@ -791,6 +818,8 @@ _ROUTES = {
     ("POST", "/api/tick"): Server.tick,
     ("POST", "/api/import"): Server.import_,
     ("GET", "/api/models"): Server.list_models,
+    ("GET", "/api/plugins"): Server.plugins_list,
+    ("PUT", "/api/plugins"): Server.put_plugins,
     ("GET", "/api/favourites"): Server.favourites,
     ("PUT", "/api/favourites"): Server.put_favourites,
     ("POST", "/api/models"): Server.add_model,
