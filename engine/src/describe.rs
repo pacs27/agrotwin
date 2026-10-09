@@ -3160,6 +3160,7 @@ pub fn describe(catalog: &Catalog, plugins: &Arc<Registry>) -> Value {
                 json!({"key": key, "sector": sector, "title": title, "summary": summary})
             })
             .collect::<Vec<_>>(),
+        "plugins": plugins_json(&natives),
         "ops": ops,
         "variables": variables,
         "units": {"atoms": atoms, "prefixes": prefixes, "choices": units::choices()},
@@ -3169,6 +3170,32 @@ pub fn describe(catalog: &Catalog, plugins: &Arc<Registry>) -> Value {
         "inject": crate::inject::describe(),
         "live": crate::live::describe(),
     })
+}
+
+/// The plugins this engine knows of and whether each is installed: what the editor's plugin
+/// manager lists.
+fn plugins_json(natives: &[&'static dyn crate::plugin::Native]) -> Vec<Value> {
+    let installed: Vec<&crate::plugin::PluginInfo> = natives.iter().map(|n| n.info()).collect();
+    installed
+        .iter()
+        .copied()
+        .map(|i| (i, true))
+        .chain(
+            crate::plugin::KNOWN
+                .iter()
+                .filter(|k| !installed.iter().any(|i| i.name == k.name))
+                .map(|k| (k, false)),
+        )
+        .map(|(i, installed)| {
+            json!({
+                "name": i.name,
+                "version": i.version,
+                "description": i.description,
+                "namespaces": i.namespaces,
+                "installed": installed,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

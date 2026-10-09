@@ -973,6 +973,30 @@ pub fn normalize_node(
         }
         return Ok((out, changed));
     }
+    match crate::plugin::resolve(&node.op) {
+        crate::plugin::Resolved::Same => {}
+        crate::plugin::Resolved::Renamed(to) => {
+            changed.insert(
+                "op".to_string(),
+                Rewrite {
+                    from: node.op.clone(),
+                    to: to.clone(),
+                },
+            );
+            out.op = to;
+        }
+        crate::plugin::Resolved::NotInstalled(plugin) => {
+            return Err(error(
+                Code::UnknownOp,
+                "/op",
+                format!(
+                    "`{}` is an op of the plugin `{plugin}`, which is not installed",
+                    node.op
+                ),
+                format!("install it with `agrotwin plugin install {plugin}`, or use another op"),
+            ));
+        }
+    }
     let (mut out, changed) = normalize_values(out, changed)?;
     for (key, id) in wires {
         out.params.insert(key, serde_json::json!({ "from": id }));

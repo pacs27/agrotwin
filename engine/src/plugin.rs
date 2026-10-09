@@ -63,11 +63,71 @@ pub struct Window {
     pub height: usize,
 }
 
+/// What a plugin is: the name people install it by, the namespaces its ops live in and the
+/// names its ops had before they were a plugin's (`core/water_balance@1`), so a twin written
+/// with the old name still reads.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PluginInfo {
+    /// The name in `agrotwin plugin install <name>`, lowercase.
+    pub name: &'static str,
+    pub version: &'static str,
+    pub description: &'static str,
+    pub namespaces: &'static [&'static str],
+    /// `(old op id, new op id)`: the old name is read and the new one written (invariant 5).
+    pub renamed: &'static [(&'static str, &'static str)],
+}
+
+/// The plugins this engine knows of whether they are installed or not, so that an op of one that
+/// is not installed gets a `fix` saying what to install, not "unknown op".
+pub const KNOWN: &[PluginInfo] = &[];
+
+/// What a plugin makes of an op id.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Resolved {
+    /// Not a plugin's concern, or its op as it stands.
+    Same,
+    /// An old name of an installed plugin's op: write this one.
+    Renamed(String),
+    /// An op of a known plugin that is not installed.
+    NotInstalled(&'static str),
+}
+
+/// Reads `op` against the plugins installed (`installed`) and the ones known of (`known`).
+pub fn resolve_in(
+    installed: &[&'static PluginInfo],
+    known: &'static [PluginInfo],
+    op: &str,
+) -> Resolved {
+    let namespace = op.split('/').next().unwrap_or_default();
+    for info in installed.iter().copied().chain(known) {
+        let renamed = info.renamed.iter().find(|(old, _)| *old == op);
+        if renamed.is_none() && !info.namespaces.contains(&namespace) {
+            continue;
+        }
+        if !installed.iter().any(|i| i.name == info.name) {
+            return Resolved::NotInstalled(info.name);
+        }
+        return match renamed {
+            Some((_, new)) => Resolved::Renamed((*new).to_string()),
+            None => Resolved::Same,
+        };
+    }
+    Resolved::Same
+}
+
+/// [`resolve_in`] over the plugins installed now.
+pub fn resolve(op: &str) -> Resolved {
+    let installed: Vec<&'static PluginInfo> = natives().iter().map(|n| n.info()).collect();
+    resolve_in(&installed, KNOWN, op)
+}
+
 /// A native plugin: a Rust crate linked into the program that brings its own ops, how
 /// `describe` lists them (a section of the palette of its own) and how their params are read
 /// (invariant 5), as `plugins/hydraulics` does for EPANET. The engine knows nothing of it until
 /// the program [`install`]s it, before any [`Registry`] is made.
 pub trait Native: Send + Sync {
+    /// Who the plugin is: its name, the namespaces it owns and the ops it took over.
+    fn info(&self) -> &'static PluginInfo;
     /// Registers the plugin's ops.
     fn register(&self, registry: &mut Registry);
     /// What `describe` says of each of its ops; an op's `inputs.shapes` are the ports that take
@@ -543,5 +603,37 @@ impl Registry {
             );
         }
         Ok(spec)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+        version: "0.1.0",
+        description: "test",
+    };
+        version: "0.1.0",
+        description: "test",
+    }];
+
+    #[test]
+    fn an_installed_plugin_reads_its_old_names_and_keeps_its_own() {
+        assert_eq!(
+        );
+        assert_eq!(
+            Resolved::Same
+        );
+        assert_eq!(
+            Resolved::Same
+        );
+    }
+
+    #[test]
+    fn a_known_plugin_that_is_not_installed_is_named() {
+            assert_eq!(
+                "{op}"
+            );
+        }
     }
 }
