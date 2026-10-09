@@ -1570,7 +1570,6 @@ fn write(
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // The EPANET plugin's ops, before any registry is made.
     #[cfg(feature = "epanet")]
-    agrotwin_hydraulics::install();
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(add, m)?)?;
     m.add_function(wrap_pyfunction!(uses, m)?)?;

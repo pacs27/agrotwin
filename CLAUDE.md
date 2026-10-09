@@ -23,7 +23,6 @@ Declarative agronomic digital twin. Data are **layers** (variable + units + doma
 
 ## Planned layout
 
-`ir/` · `catalog/` · `engine/` (Rust crate) · `plugins/{core,onnx,sinks,hydraulics,python}` · `bindings/{python,js,wasm}` · `cli/` · `server/` (optional) · `web/` · `flows/` (built-in flows) · `tests/conformance/` · `examples/`. Full tree in README §14. Only create folders when their step in the plan is reached.
 
 ## Commands
 

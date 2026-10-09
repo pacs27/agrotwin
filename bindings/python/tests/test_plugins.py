@@ -140,8 +140,6 @@ def test_registering_checks_the_op_id():
     p.register("acme/scale@1", infer, compute)
     # Every registry also holds the connectors and the terrain, drip and texture ops built into
     # the engine.
-    native = [i for i in p.ids() if i.startswith(("terrain/", "hydraulics/", "soil/texture"))]
-    assert "terrain/wetness@1" in native and "hydraulics/drip@1" in native
     assert p.ids() == sorted(["acme/scale@1", *agrotwin.connectors(), *native])
     with pytest.raises(agrotwin.AgrotwinError):
         p.register("acme/scale@1", infer, compute)

@@ -79,7 +79,20 @@ pub struct PluginInfo {
 
 /// The plugins this engine knows of whether they are installed or not, so that an op of one that
 /// is not installed gets a `fix` saying what to install, not "unknown op".
-pub const KNOWN: &[PluginInfo] = &[];
+pub const KNOWN: &[PluginInfo] = &[
+    PluginInfo {
+        name: "epanet",
+        version: "0.0.0",
+        description: "The EPANET solver for pressurized water networks, for other plugins to lay networks over.",
+        namespaces: &["epanet"],
+        renamed: &[],
+    },
+    PluginInfo {
+        version: "0.0.0",
+        renamed: &[
+        ],
+    },
+];
 
 /// What a plugin makes of an op id.
 #[derive(Debug, PartialEq, Eq)]
@@ -123,7 +136,6 @@ pub fn resolve(op: &str) -> Resolved {
 
 /// A native plugin: a Rust crate linked into the program that brings its own ops, how
 /// `describe` lists them (a section of the palette of its own) and how their params are read
-/// (invariant 5), as `plugins/hydraulics` does for EPANET. The engine knows nothing of it until
 /// the program [`install`]s it, before any [`Registry`] is made.
 pub trait Native: Send + Sync {
     /// Who the plugin is: its name, the namespaces it owns and the ops it took over.
@@ -347,6 +359,7 @@ const RESERVED: &[&str] = &[
     "code",
     "terrain",
     "hydraulics",
+    "epanet",
     "soil",
     "aquacrop",
 ];

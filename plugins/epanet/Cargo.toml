@@ -1,0 +1,17 @@
+[package]
+name = "agrotwin-epanet"
+description = "agrotwin plugin: the EPANET solver for pressurized water networks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+agrotwin-engine = { path = "../../engine", version = "0.0.0" }
+# The EPANET 2.3 C library (built from source, which needs CMake) and its safe bindings.
+epanet = "0.3"
+
+[lints]
+workspace = true

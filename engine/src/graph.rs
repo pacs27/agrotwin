@@ -3832,6 +3832,21 @@ mod tests {
     }
 
     #[test]
+    fn an_op_of_a_plugin_that_is_not_installed_says_what_to_install() {
+        let node = Node {
+            id: "n".into(),
+            op: "hydraulics/layout@1".into(),
+            ..Node::default()
+        };
+        let err = normalize_node(&node).unwrap_err();
+        assert_eq!(err.code, Code::UnknownOp);
+        assert!(
+            "{:?}",
+            err.fix
+        );
+    }
+
+    #[test]
     fn unknown_op_lists_the_known_ones() {
         let e = Session::builtin()
             .add(&node("n", "core/nope@1", &[], Value::Null))

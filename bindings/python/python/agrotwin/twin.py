@@ -996,9 +996,7 @@ class Layer:
         every `rows` metres, a dripper of `flow` L/h every `spacing` metres. Their `rate` in
         mm/h (or `flow` in L/h, `pressure` in m) pixel by pixel; `pressure` (each valve's
         setting), `inlets`, `hydrant` and `supply`, `main`, `heading`, `nominal`, `exponent`,
-        `lateral`, `submain` as the op `hydraulics/drip@2` takes them."""
         given = {"rows": rows, "spacing": spacing, "flow": flow, "as": as_, **params}
-        return self.twin._new("hydraulics/drip@2", [self, field], **given)
 
     def per_zone(self, zones: Layer, stat: str | None = None) -> Layer:
         """One value per zone of `zones`: `stat` is mean, sum, min, max, count or a percentile

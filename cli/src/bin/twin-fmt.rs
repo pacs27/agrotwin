@@ -16,7 +16,6 @@ fn fail(code: &str, at: &str, detail: &str, fix: &[String]) -> ! {
 }
 
 fn main() {
-    agrotwin_hydraulics::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let write = args.iter().any(|a| a == "--write");
     let Some(path) = args.iter().find(|a| !a.starts_with("--")) else {
