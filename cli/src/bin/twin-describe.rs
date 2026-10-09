@@ -8,6 +8,7 @@ use agrotwin_engine::describe::describe;
 use agrotwin_engine::plugin::Registry;
 
 fn main() {
+    agrotwin_hydraulics::install();
     let doc = describe(&Catalog::builtin(), &Arc::new(Registry::new()));
     println!("{doc}");
 }

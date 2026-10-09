@@ -1,0 +1,8 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]}
+  # a month in words is no instant; the fix says how to write one
+  - {id: red, op: pnoa/ortho@2, inputs: [plot], params: {product: red, date: "July 2022"}}

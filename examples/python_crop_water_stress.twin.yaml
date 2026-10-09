@@ -15,10 +15,20 @@ nodes:
     op: landsat/c2l2@1
     inputs: [plot]
     params: { start: "2026-06-01", end: "2026-09-30", cloud_max: 20, product: surface_temperature }
-  - id: ndvi
+  # The near-infrared and red bands of the same images, as reflectance; NDVI from them below.
+  - id: nir
     op: landsat/c2l2@1
     inputs: [plot]
-    params: { start: "2026-06-01", end: "2026-09-30", cloud_max: 20, product: ndvi }
+    params: { product: nir08, start: "2026-06-01", end: "2026-09-30", cloud_max: 20 }
+  - id: red
+    op: landsat/c2l2@1
+    inputs: [plot]
+    params: { product: red, start: "2026-06-01", end: "2026-09-30", cloud_max: 20 }
+  # NDVI from the two bands, from -1 to 1.
+  - id: ndvi
+    op: core/expr@1
+    inputs: [nir, red]
+    params: { expr: "(nir - red) / (nir + red)" }
   - id: cwsi
     op: code/python@1
     inputs: [surface_temperature, ndvi]

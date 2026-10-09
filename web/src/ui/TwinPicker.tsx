@@ -1,7 +1,8 @@
 // The twin open, by name, in the top bar: a dropdown of the twins in the server's folder with a
 // search box, where a click opens one, the pencil (or a double click on the name) renames it, and
 // a name nothing matches becomes a new twin. Below them, apart, the examples that come with
-// agrotwin: one opens as a new twin of the folder, which Save keeps as the user's own copy.
+// agrotwin: one opens as a new twin of the folder, which Save keeps as the user's own copy. The
+// icon by the folder's name shows that folder in the file manager.
 
 import {
   ActionIcon,
@@ -21,6 +22,7 @@ import {
   IconBook2,
   IconClipboard,
   IconChevronDown,
+  IconExternalLink,
   IconFileUpload,
   IconFolderOpen,
   IconPencil,
@@ -28,7 +30,7 @@ import {
   IconSearch,
 } from "@tabler/icons-react";
 import { twinFromText } from "../share";
-import { listTwins, newTwin, openExample, openFile, openText, openTwin, renameTwin, status, type State } from "../store";
+import { listTwins, newTwin, openExample, openFile, openText, openTwin, renameTwin, revealTwins, status, type State } from "../store";
 
 const EXT = ".twin.yaml";
 const bare = (f: string) => (f.endsWith(EXT) ? f.slice(0, -EXT.length) : f);
@@ -183,9 +185,22 @@ export function TwinPicker({ state, careful }: Props) {
             <Text size="xs" fw={700} tt="uppercase" c="dimmed" style={{ letterSpacing: "0.06em" }}>
               Your twins
             </Text>
-            <Text size="xs" c="dimmed" truncate title={twins.folder}>
-              {twins.folder}
-            </Text>
+            <Group gap={4} wrap="nowrap">
+              <Text size="xs" c="dimmed" truncate title={twins.folder} style={{ minWidth: 0 }}>
+                {twins.folder}
+              </Text>
+              <Tooltip label="Show this folder in the file manager" openDelay={400}>
+                <ActionIcon
+                  variant="subtle"
+                  color="gray"
+                  size="xs"
+                  aria-label={`Show ${twins.folder} in the file manager`}
+                  onClick={() => void revealTwins()}
+                >
+                  <IconExternalLink size={12} />
+                </ActionIcon>
+              </Tooltip>
+            </Group>
           </Box>
             {files.map((f) =>
               renaming?.file === f ? (
@@ -228,7 +243,7 @@ export function TwinPicker({ state, careful }: Props) {
                   Examples
                 </Text>
                 <Text size="xs" c="dimmed" px={6} pb={4}>
-                  Come with agrotwin; one opens as a new twin, and Save keeps your copy.
+                  Come with agrotwin and stay as they are: open one and change it freely; it joins your twins in {twins?.folder ?? "your folder"} only when you Save.
                 </Text>
                 {examples.map((e) => (
                   <UnstyledButton key={e.name} onClick={() => example(e.name)} className="twin-row-open" title={e.about}>

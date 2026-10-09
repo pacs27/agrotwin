@@ -205,6 +205,7 @@ pub fn docs() -> Vec<OpDoc> {
         params: Vec::new(),
         function: None,
         steps: Vec::new(),
+        outputs: Vec::new(),
     }]
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extent, months, nearest, ofRaster, ofZones, paths, ticks } from "./series";
+import { extent, indexAt, kindFor, months, nearest, ofRaster, ofZones, paths, span, ticks, xAt } from "./series";
 import type { Raster } from "./raster";
 
 const DAYS = ["2026-04-01T00:00:00Z", "2026-04-02T00:00:00Z", "2026-04-03T00:00:00Z"];
@@ -41,6 +41,31 @@ describe("series", () => {
   it("draws a line with a gap where a value is missing", () => {
     const s = ofZones(1, [...DAYS, "2026-04-04T00:00:00Z"], [0, 10, NaN, 5], ["a"])!;
     expect(paths(s, 30, 10)).toEqual(["M0.0,10.0L10.0,0.0M30.0,5.0"]);
+  });
+
+  it("draws what adds up over time as bars, anything else as a line", () => {
+    expect(kindFor("sum")).toBe("bars");
+    expect(kindFor("point")).toBe("line");
+    expect(kindFor(undefined)).toBe("line");
+  });
+
+  it("draws bars side by side in each time's slot, from 0, none for 0 or no value", () => {
+    const s = ofZones(2, ["2026-04-01T00:00:00Z", "2026-04-02T00:00:00Z"], [10, 0, NaN, 5], ["a", "b"])!;
+    expect(span(s, "bars")).toEqual([0, 10]);
+    expect(paths(s, 20, 10, "bars")).toEqual(["M1.0,10.0V0.0H5.0V10.0Z", "M15.0,10.0V5.0H19.0V10.0Z"]);
+  });
+
+  it("closes an area down to 0, run by run", () => {
+    const s = ofZones(1, [...DAYS, "2026-04-04T00:00:00Z"], [5, 10, NaN, 5], ["a"])!;
+    expect(paths(s, 30, 10, "area")).toEqual(["M0.0,5.0L10.0,0.0L10.0,10.0L0.0,10.0ZM30.0,5.0L30.0,10.0L30.0,10.0Z"]);
+  });
+
+  it("finds the time under the pointer the way it is drawn", () => {
+    expect(xAt("bars", 0, 4, 100)).toBe(12.5);
+    expect(indexAt("bars", 24, 4, 100)).toBe(0);
+    expect(indexAt("bars", 26, 4, 100)).toBe(1);
+    expect(indexAt("line", 26, 4, 100)).toBe(1);
+    expect(indexAt("line", 900, 4, 100)).toBe(3);
   });
 
   it("puts round values on an axis", () => {

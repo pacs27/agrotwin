@@ -63,6 +63,65 @@ pub struct Window {
     pub height: usize,
 }
 
+/// A native plugin: a Rust crate linked into the program that brings its own ops, how
+/// `describe` lists them (a section of the palette of its own) and how their params are read
+/// (invariant 5), as `plugins/hydraulics` does for EPANET. The engine knows nothing of it until
+/// the program [`install`]s it, before any [`Registry`] is made.
+pub trait Native: Send + Sync {
+    /// Registers the plugin's ops.
+    fn register(&self, registry: &mut Registry);
+    /// What `describe` says of each of its ops; an op's `inputs.shapes` are the ports that take
+    /// a shape.
+    fn docs(&self) -> &[crate::describe::Op];
+    /// The sections of the palette its ops are listed in: key, title and what each holds.
+    fn sectors(&self) -> &[(&'static str, &'static str, &'static str)] {
+        &[]
+    }
+    /// The groups of those sections: key, section, title and what each holds.
+    fn groups(&self) -> &[(&'static str, &'static str, &'static str, &'static str)] {
+        &[]
+    }
+    /// Rewrites the params of one of its nodes to their canonical form, saying what changed.
+    fn normalize(
+        &self,
+        _node: &mut crate::ir::Node,
+        _changed: &mut BTreeMap<String, crate::graph::Rewrite>,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+    /// The members of a shape its ops draw that the steps reading it need (how a network was
+    /// laid), kept when the shape is checked.
+    fn shape_members(&self) -> &[&'static str] {
+        &[]
+    }
+}
+
+static NATIVES: std::sync::RwLock<Vec<&'static dyn Native>> = std::sync::RwLock::new(Vec::new());
+
+/// Links a native plugin into the engine: every [`Registry::new`] made after it registers its
+/// ops. Installing the same plugin twice is a no-op.
+pub fn install(plugin: &'static dyn Native) {
+    let mut natives = NATIVES.write().unwrap_or_else(|e| e.into_inner());
+    if !natives
+        .iter()
+        .any(|n| std::ptr::addr_eq(*n as *const dyn Native, plugin as *const dyn Native))
+    {
+        natives.push(plugin);
+    }
+}
+
+/// The native plugins installed so far.
+pub fn natives() -> Vec<&'static dyn Native> {
+    NATIVES.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// What `describe` says of a native plugin's op.
+pub fn native_doc(op: &str) -> Option<crate::describe::Op> {
+    natives()
+        .iter()
+        .find_map(|n| n.docs().iter().find(|d| d.op == op).cloned())
+}
+
 pub trait Operator: Send + Sync {
     fn manifest(&self) -> &Manifest;
 
@@ -275,10 +334,10 @@ impl Registry {
         let mut registry = Self::empty();
         crate::connectors::register(&mut registry);
         crate::hydro::register(&mut registry);
-        crate::drip::register(&mut registry);
-        crate::pipes::register(&mut registry);
-        crate::machine::register(&mut registry);
         crate::texture::register(&mut registry);
+        for native in natives() {
+            native.register(&mut registry);
+        }
         for flow in crate::flow::builtin() {
             registry
                 .register_flow(flow.clone())
@@ -429,11 +488,13 @@ impl Registry {
                 )
             })?;
             let mut out = crate::shape::spec_of(&boundary);
-            // A network keeps how it was laid, for the steps that read it (`crate::pipes`).
-            if let (Some(Value::Object(o)), Some(n)) =
-                (out.shape.as_mut(), value.get(crate::pipes::NETWORK))
-            {
-                o.insert(crate::pipes::NETWORK.to_string(), n.clone());
+            // A network or a machine keeps how it was laid, for the steps that read it
+            // (a native plugin's `shape_members`).
+            let natives = natives();
+            for &member in natives.iter().flat_map(|n| n.shape_members()) {
+                if let (Some(Value::Object(o)), Some(n)) = (out.shape.as_mut(), value.get(member)) {
+                    o.insert(member.to_string(), n.clone());
+                }
             }
             return Ok(out);
         }

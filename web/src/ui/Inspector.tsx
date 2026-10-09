@@ -23,6 +23,7 @@ import {
 } from "@mantine/core";
 import {
   IconFileUpload,
+  IconFolderOpen,
   IconInfoCircle,
   IconMapPin,
   IconPencil,
@@ -40,9 +41,9 @@ import { PALETTES, portColor, stopsOf } from "../colors";
 import { shapeSlot, slots } from "../editor";
 import { newest, sectorColor, specWords } from "../explain";
 import { givesShapeOut, nextOps } from "../next";
-import { isCard, node, paramAt, readReplacement, rename, scenarioAt, setParam, setReplacement, showReplacement, type IrNode } from "../graph";
+import { GROUP, isCard, node, opKey, paramAt, readReplacement, rename, scenarioAt, setParam, setReplacement, showReplacement, type IrNode } from "../graph";
 import { multiline, placeholder, read, show, widgetOf } from "../params";
-import { addClasses, addNext, addSideAfter, answerAt, change, unwireSetting, drawField, fresh, loadField, paletteOf, remove, run, select, setPalette, showStep, SIDES, splitFlow, status, type State } from "../store";
+import { addClasses, addNext, addSideAfter, answerAt, change, enterGroup, unwireSetting, drawField, fresh, loadField, paletteOf, remove, retitleGroup, run, select, setPalette, showStep, SIDES, splitFlow, status, type State } from "../store";
 import { CommitArea, CommitInput } from "./fields";
 import { ParamControl } from "./ParamControl";
 import { CodeEditor, PythonView } from "./CodeEditor";
@@ -120,7 +121,7 @@ function ResultCard({ id, state }: { id: string; state: State }) {
 function NextSteps({ n, state }: { n: IrNode; state: State }) {
   const doc = state.describe;
   if (!doc || !state.specs[n.id]) return null;
-  const shape = givesShapeOut(state.ops.get(n.op), state.specs[n.id]);
+  const shape = givesShapeOut(state.ops.get(opKey(n)), state.specs[n.id]);
   const order = (o: OpDoc) => doc.sectors.findIndex((x) => x.key === o.sector);
   const ops = nextOps(newest(doc.ops), shape).sort((a, b) => order(a) - order(b));
   const outs = shape ? [] : OUTPUTS;
@@ -233,7 +234,8 @@ function Inputs({ n, op, specs }: { n: IrNode; op: OpDoc | undefined; specs: Rec
 function geometryWords(value: unknown): string | undefined {
   const v = value as { type?: string; geometry?: Geometry; coordinates?: unknown } | undefined;
   const g = v?.type === "Feature" ? v.geometry : (v as Geometry | undefined);
-  if (!g || (g.type !== "Polygon" && g.type !== "MultiPolygon") || !Array.isArray(g.coordinates)) return undefined;
+  const types = ["Polygon", "MultiPolygon", "LineString", "MultiLineString", "Point", "MultiPoint"];
+  if (!g || !types.includes(g.type) || !Array.isArray(g.coordinates)) return undefined;
   try {
     return shapeWords(g);
   } catch {
@@ -513,7 +515,7 @@ function SpecTable({ spec }: { spec: Spec | undefined }) {
 }
 
 function NodePanel({ n, state }: { n: IrNode; state: State }) {
-  const op = state.ops.get(n.op);
+  const op = state.ops.get(opKey(n));
   const spec = state.specs[n.id];
   const mine = state.error && state.failed === n.id ? state.error : undefined;
   const bad = mine ? paramAt(mine.where) : undefined;
@@ -570,9 +572,27 @@ function NodePanel({ n, state }: { n: IrNode; state: State }) {
         </Group>
         <Group gap={8} wrap="nowrap">
           <Box className="sector-dot" style={{ background: sectorColor(op?.sector) }} />
-          <Text size="xs" c="dimmed">
-            {subtitle}
-          </Text>
+          {n.op === GROUP ? (
+            // A group's name is its own: typed here, it is the title on its box.
+            <Tooltip label="The group's name: type to rename it (Enter)" openDelay={400}>
+              <CommitInput
+                variant="unstyled"
+                size="xs"
+                className="group-name"
+                aria-label="Group name"
+                placeholder={op?.title ?? "Name this group"}
+                flex={1}
+                leftSection={<IconPencil size={12} />}
+                leftSectionWidth={18}
+                value={(n.steps?.title as string | undefined) ?? ""}
+                commit={(to) => retitleGroup(n.id, to)}
+              />
+            </Tooltip>
+          ) : (
+            <Text size="xs" c="dimmed">
+              {subtitle}
+            </Text>
+          )}
         </Group>
         {!op && (
           <Text size="sm" c="dimmed" mt={8}>
@@ -654,8 +674,16 @@ function NodePanel({ n, state }: { n: IrNode; state: State }) {
       </>
       )}
 
+      {n.op === GROUP && (
+        <Tooltip label="See the nodes inside this group, run and change them; Back (Esc) closes it again" withArrow>
+          <Button leftSection={<IconFolderOpen size={16} />} disabled={state.busy} onClick={() => void enterGroup(n.id)}>
+            Open group
+          </Button>
+        </Tooltip>
+      )}
+
       {op?.steps && (
-        <Tooltip label="Put this flow's steps in the twin as nodes, to see and change each one" withArrow>
+        <Tooltip label={n.op === GROUP ? "Put this group's nodes back in the twin, without the group" : "Put this flow's steps in the twin as nodes, to see and change each one"} withArrow>
           <Button variant="light" leftSection={<IconSitemap size={16} />} disabled={state.busy} onClick={() => void splitFlow(n.id)}>
             Split into steps
           </Button>
@@ -741,7 +769,7 @@ function FlowSteps({ n, steps, state }: { n: IrNode; steps: NonNullable<OpDoc["s
       <Accordion.Item value="inside">
         <Accordion.Control>
           <Text size="sm" c="dimmed">
-            Inside this flow ({steps.length} steps)
+            Inside this {n.op === GROUP ? "group" : "flow"} ({steps.length} steps)
           </Text>
         </Accordion.Control>
         <Accordion.Panel>

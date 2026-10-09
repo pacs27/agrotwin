@@ -32,6 +32,7 @@ LiDAR and weather data.
 | `count_trees` | How many trees are in the plot, from the aerial photo? |
 | `count_trees_three_ways` | The photo, LiDAR peaks and Python by crown area, side by side. |
 | `count_trees_http` | How many trees in any plot, asked over HTTP. |
+| `olive_canopy_cover_canopeo` | What % of an olive grove is canopy on a date? Canopeo on that year's aerial photo (Baena). |
 | `almond_tree_gaps` | Where are trees missing in an almond orchard? LiDAR canopy gaps as regions. |
 | **Prescriptions and trials** | |
 | `nitrogen_prescription_zones` | Three management zones by spring NDVI and a nitrogen rate for each (durum wheat, Córdoba). |

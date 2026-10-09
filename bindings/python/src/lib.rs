@@ -889,6 +889,72 @@ fn split<'py>(
     from_json(py, &serde_json::to_value(g).unwrap_or(Value::Null))
 }
 
+/// The graph with nodes `nodes` put in one group (`core/group@1`, the editor's "Group"): the
+/// group takes the id of its result, and its inputs are what the nodes read from outside.
+#[pyfunction]
+#[pyo3(signature = (graph, nodes, title=None, output=None))]
+fn group<'py>(
+    py: Python<'py>,
+    graph: &Bound<'py, PyAny>,
+    nodes: Vec<String>,
+    title: Option<&str>,
+    output: Option<&str>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let graph = graph_of(py, graph)?;
+    let g = agrotwin_engine::flow::group(&graph, &nodes, title, output)
+        .map_err(|e| engine_error(py, &e))?;
+    from_json(py, &serde_json::to_value(g).unwrap_or(Value::Null))
+}
+
+/// Each group of the graph described as an op (`{id: {title, inputs, params, steps, ...}}`), for
+/// the editor to draw its ports and params.
+#[pyfunction]
+#[pyo3(signature = (graph, plugins=None))]
+fn groups<'py>(
+    py: Python<'py>,
+    graph: &Bound<'py, PyAny>,
+    plugins: Option<&Bound<'py, Plugins>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let graph = graph_of(py, graph)?;
+    let out = agrotwin_engine::flow::groups(&graph, &registry_of(plugins));
+    from_json(py, &serde_json::to_value(out).unwrap_or(Value::Null))
+}
+
+/// The graph with group `node` opened in place, its steps as nodes (the editor entering a group),
+/// and `inside`, what `leave` needs to close it: `(graph, inside)`.
+#[pyfunction]
+#[pyo3(signature = (graph, node, plugins=None))]
+fn enter<'py>(
+    py: Python<'py>,
+    graph: &Bound<'py, PyAny>,
+    node: &str,
+    plugins: Option<&Bound<'py, Plugins>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let graph = graph_of(py, graph)?;
+    let (g, inside) = agrotwin_engine::flow::enter(&graph, node, registry_of(plugins))
+        .map_err(|e| engine_error(py, &e))?;
+    let g = from_json(py, &serde_json::to_value(g).unwrap_or(Value::Null))?;
+    let inside = from_json(py, &serde_json::to_value(inside).unwrap_or(Value::Null))?;
+    Ok((g, inside).into_pyobject(py)?.into_any())
+}
+
+/// The graph with `nodes`, the steps of the group opened with `inside` and those added to it,
+/// put back in the group (the editor leaving a group).
+#[pyfunction]
+fn leave<'py>(
+    py: Python<'py>,
+    graph: &Bound<'py, PyAny>,
+    inside: &Bound<'py, PyAny>,
+    nodes: Vec<String>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let graph = graph_of(py, graph)?;
+    let inside: agrotwin_engine::flow::Inside = serde_json::from_value(to_json(py, inside)?)
+        .map_err(|e| PyException::new_err(format!("not what `enter` gave: {e}")))?;
+    let g =
+        agrotwin_engine::flow::leave(&graph, &inside, &nodes).map_err(|e| engine_error(py, &e))?;
+    from_json(py, &serde_json::to_value(g).unwrap_or(Value::Null))
+}
+
 /// The triggers of a graph (`[{"every": "monday 07:00", "layer": "etc", "format": "geojson",
 /// "uri": "file:///reports/"}, ...]`), checked against it and written canonically.
 #[pyfunction]
@@ -1502,6 +1568,9 @@ fn write(
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    // The EPANET plugin's ops, before any registry is made.
+    #[cfg(feature = "epanet")]
+    agrotwin_hydraulics::install();
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(add, m)?)?;
     m.add_function(wrap_pyfunction!(uses, m)?)?;
@@ -1516,6 +1585,10 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(loads, m)?)?;
     m.add_function(wrap_pyfunction!(scenario, m)?)?;
     m.add_function(wrap_pyfunction!(split, m)?)?;
+    m.add_function(wrap_pyfunction!(group, m)?)?;
+    m.add_function(wrap_pyfunction!(enter, m)?)?;
+    m.add_function(wrap_pyfunction!(groups, m)?)?;
+    m.add_function(wrap_pyfunction!(leave, m)?)?;
     m.add_function(wrap_pyfunction!(triggers, m)?)?;
     m.add_function(wrap_pyfunction!(tick, m)?)?;
     m.add_function(wrap_pyfunction!(next_time, m)?)?;

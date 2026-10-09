@@ -1,0 +1,8 @@
+ir: agrotwin/1
+nodes:
+  # nine yield readings, one of them a stuck sensor; the same as a map
+  - { id: harvest, op: core/input@1, params: { units: kg/ha, crs: 25830, points: [[500000, 4600000], [500040, 4600000], [500000, 4600040], [500040, 4600040], [500020, 4600020], [500015, 4600025], [500025, 4600015], [500015, 4600015], [500025, 4600025]] } }
+  - { id: map, op: core/input@1, params: { units: kg/ha } }
+  - { id: kept, op: core/outliers@1, inputs: [harvest] }
+  - { id: wide, op: core/outliers@1, inputs: [harvest], params: { k: 3 } }
+  - { id: map_kept, op: core/outliers@1, inputs: [map] }

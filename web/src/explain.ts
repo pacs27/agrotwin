@@ -16,6 +16,7 @@ const SECTOR_COLORS: Record<string, string> = {
   raster: "#a585e0",
   functions: "#e0a14f",
   models: "#d6609a",
+  epanet: "#3fb5a8",
   plugins: "#8a9bb3",
 };
 

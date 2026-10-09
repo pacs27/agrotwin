@@ -52,10 +52,47 @@ describe("editing a polygon on the map", () => {
     expect(outline(fc)?.type).toBe("MultiPolygon");
   });
 
-  it("edits only polygons", () => {
+  it("edits only geometries", () => {
     expect(editable(square)).toBe(true);
-    expect(editable({ type: "Point", coordinates: [0, 0] })).toBe(false);
+    expect(editable({ type: "Point", coordinates: [0, 0] })).toBe(true);
+    expect(editable({ type: "LineString", coordinates: [[0, 0]] })).toBe(false);
     expect(editable("EPSG:4326")).toBe(false);
     expect(editable(undefined)).toBe(false);
+  });
+});
+
+describe("editing lines and points on the map", () => {
+  const hedge = { type: "LineString", coordinates: [[0, 0], [1, 0], [2, 1]] };
+  const probes = { type: "MultiPoint", coordinates: [[0, 0], [3, 3]] };
+
+  it("puts a handle halfway along each side of a line, not from its end back to its start", () => {
+    const hs = handles(hedge);
+    expect(hs.filter((h) => h.kind === "vertex")).toHaveLength(3);
+    expect(hs.filter((h) => h.kind === "mid").map((h) => h.at)).toEqual([[0.5, 0], [1.5, 0.5]]);
+  });
+
+  it("moves, adds and drops the corners of a line, keeping two", () => {
+    const line = (v: unknown) => (v as typeof hedge).coordinates;
+    expect(line(moveCorner(hedge, { g: 0, p: 0, r: 0, i: 2 }, [2, 2]))).toEqual([[0, 0], [1, 0], [2, 2]]);
+    expect(line(insertCorner(hedge, { g: 0, p: 0, r: 0, i: 0 }, [0.5, 1]))).toEqual([[0, 0], [0.5, 1], [1, 0], [2, 1]]);
+    const two = removeCorner(hedge, { g: 0, p: 0, r: 0, i: 1 });
+    expect(line(two)).toEqual([[0, 0], [2, 1]]);
+    expect(line(removeCorner(two, { g: 0, p: 0, r: 0, i: 0 }))).toEqual([[0, 0], [2, 1]]);
+  });
+
+  it("moves and drops points, keeping one, with no sides to add to", () => {
+    const pts = (v: unknown) => (v as typeof probes).coordinates;
+    expect(handles(probes).every((h) => h.kind === "vertex")).toBe(true);
+    expect(pts(moveCorner(probes, { g: 0, p: 1, r: 0, i: 0 }, [4, 4]))).toEqual([[0, 0], [4, 4]]);
+    const one = removeCorner(probes, { g: 0, p: 0, r: 0, i: 0 });
+    expect(pts(one)).toEqual([[3, 3]]);
+    expect(pts(removeCorner(one, { g: 0, p: 0, r: 0, i: 0 }))).toEqual([[3, 3]]);
+    const single = moveCorner({ type: "Point", coordinates: [0, 0] }, { g: 0, p: 0, r: 0, i: 0 }, [1, 2]);
+    expect(single).toEqual({ type: "Point", coordinates: [1, 2] });
+  });
+
+  it("draws several lines as one MultiLineString", () => {
+    const fc = { type: "FeatureCollection", features: [{ type: "Feature", geometry: hedge }, { type: "Feature", geometry: hedge }] };
+    expect(outline(fc)?.type).toBe("MultiLineString");
   });
 });

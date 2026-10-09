@@ -1,0 +1,12 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]}
+  # a day: the photograph of the PNOA flight of 2022 over the plot (or the latest before it)
+  - {id: then, op: pnoa/ortho@2, inputs: [plot], params: {product: G, date: "2022-07-01"}}
+  # a time before the run, in a short form
+  - {id: year_ago, op: pnoa/ortho@2, inputs: [plot], params: {product: green, date: "-1y"}}
+  # no date: the latest photograph, as @1
+  - {id: latest, op: pnoa/ortho@2, inputs: [plot], params: {product: green}}

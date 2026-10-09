@@ -13,6 +13,7 @@ from pathlib import Path
 
 import agrotwin
 import pytest
+from agrotwin import serve
 
 EXAMPLES = Path(__file__).resolve().parents[3] / "examples"
 GRID = {"crs": "EPSG:32630", "resolution": "10m", "bbox": [500000, 4200000, 500030, 4200020]}
@@ -679,13 +680,31 @@ def test_an_example_opens_as_a_new_twin_of_the_folder(tmp_path):
         assert status == 200 and opened["current"] == "water_on_the_ground 2.twin.yaml"
         assert {n["op"] for n in opened["graph"]["nodes"]} >= {"terrain/wetness@1", "core/mask@1"}
         assert not (folder / "water_on_the_ground 2.twin.yaml").exists()
+        # Not one of the user's twins until saved.
+        assert opened["files"] == ["water_on_the_ground.twin.yaml"]
         call(s, "/api/twin", {"graph": opened["graph"]}, method="PUT")
         assert (folder / "water_on_the_ground 2.twin.yaml").is_file()
+        status, twins = call(s, "/api/twins")
+        assert "water_on_the_ground 2.twin.yaml" in twins["files"]
         assert (examples / "water_on_the_ground.twin.yaml").read_text().startswith("# Where")
         status, answer = call(
             s, "/api/twins/example", {"name": "../secret.twin.yaml"}, method="POST"
         )
         assert status == 404 and answer["error"]["fix"]
+    finally:
+        s.shutdown()
+        s.server_close()
+
+
+def test_the_folder_of_twins_shows_in_the_file_manager(tmp_path, monkeypatch):
+    opened = []
+    monkeypatch.setattr(serve.subprocess, "Popen", lambda args, **_: opened.append(args))
+    folder = tmp_path / "farm"
+    s = agrotwin.Server(port=0, twin=folder / "field.twin.yaml", outputs=tmp_path / "out").start()
+    try:
+        status, answer = call(s, "/api/twins/reveal", {}, method="POST")
+        assert status == 200 and answer["folder"] == str(folder)
+        assert folder.is_dir() and opened and opened[0][-1] == str(folder)
     finally:
         s.shutdown()
         s.server_close()
@@ -732,3 +751,33 @@ def test_a_flow_node_splits_into_its_steps(server):
 
     status, answer = call(server, "/api/split", {"graph": split, "node": "crown"})
     assert status == 422 and answer["error"]["code"] == "InvalidParam"
+
+
+def test_nodes_go_in_a_group_entered_and_left(server):
+    g = {
+        "ir": "agrotwin/1",
+        "nodes": [
+            {"id": "a", "op": "core/input@1", "params": {"units": "1"}},
+            {"id": "k", "op": "core/const@1", "params": {"value": 2}},
+            {"id": "out", "op": "core/mul@1", "inputs": ["a", "k"]},
+        ],
+    }
+    status, grouped = call(
+        server, "/api/group", {"graph": g, "nodes": ["k", "out"], "title": "Doubled"}
+    )
+    assert status == 200 and [n["id"] for n in grouped["nodes"]] == ["a", "out"]
+    status, added = call(server, "/api/add", {"graph": grouped})
+    assert status == 200 and added["specs"]["out"]["units"] == "1"
+    group = added["groups"]["out"]
+    assert group["title"] == "Doubled" and group["inputs"]["names"] == ["a"]
+    assert [s["id"] for s in group["steps"]] == ["k", "out"]
+    status, groups = call(server, "/api/groups", {"graph": grouped})
+    assert status == 200 and groups["out"]["title"] == "Doubled"
+    status, opened = call(server, "/api/enter", {"graph": grouped, "node": "out"})
+    assert status == 200 and [n["id"] for n in opened["graph"]["nodes"]] == ["a", "k", "out"]
+    status, closed = call(
+        server,
+        "/api/leave",
+        {"graph": opened["graph"], "inside": opened["inside"], "nodes": ["k", "out"]},
+    )
+    assert status == 200 and closed["nodes"][1]["steps"]["title"] == "Doubled"

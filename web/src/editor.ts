@@ -8,11 +8,12 @@
 import type { Geometry, OpDoc, Spec } from "./api";
 import { portColor, SETTING_COLOR, SHAPE_COLOR } from "./colors";
 import { nodeTip, sectorColor } from "./explain";
-import { boundsOf, givesShape, isShape, takesShape } from "./shapes";
+import { boundsOf, givesShape, isShape, pathsOf, shapeKind, takesShape } from "./shapes";
 import { esc } from "./html";
-import { connect, disconnect, httpCards, isCard, layers, showReplacement, urlPath, type Card, type Graph, type IrNode, type Loose, type Replacement } from "./graph";
+import { connect, disconnect, GROUP, httpCards, isCard, opKey, layers, showReplacement, urlPath, type Card, type Graph, type IrNode, type Loose, type Replacement } from "./graph";
 import { entryOf, isSide, outputWord, sideNodes, type Debug, type Inject, type LooseSide, type Side } from "./sides";
 import { isSetting, settingText, unwire, wiredParams } from "./settings";
+import type { Kind } from "./series";
 import { Tip } from "./tip";
 
 const W = 184;
@@ -38,8 +39,9 @@ function heightOf(ports: number, step: Step | undefined): number {
 }
 
 /** What a node's body shows. */
-/** A node's values through time as lines in a 1000 by 100 box, and the chosen day (0..1 across). */
+/** A node's values through time drawn as `kind` in a 1000 by 100 box, and the chosen day (0..1 across). */
 export interface Spark {
+  kind: Kind;
   lines: string[];
   at?: number;
 }
@@ -54,7 +56,7 @@ export type Step =
   /** A shape still to be drawn: a dashed outline and what to do. */
   | { kind: "draw"; text: string };
 
-/** A polygon's outline as an SVG path, fitted into a `w` by `h` box at (`x`, `y`). */
+/** A shape's outline (its rings, lines or dots) as an SVG path, fitted into a `w` by `h` box at (`x`, `y`). */
 export function shapePath(g: Geometry, x: number, y: number, w: number, h: number): string {
   const [west, south, east, north] = boundsOf(g);
   // Degrees of longitude are shorter away from the equator.
@@ -64,17 +66,19 @@ export function shapePath(g: Geometry, x: number, y: number, w: number, h: numbe
   const s = Math.min(w / gw, h / gh);
   const ox = x + (w - gw * s) / 2;
   const oy = y + (h - gh * s) / 2;
-  const polys = g.type === "Polygon" ? [g.coordinates as number[][][]] : (g.coordinates as number[][][][]);
-  return polys
-    .flatMap((p) => p)
-    .map((ring) => `M${ring.map(([lon, lat]) => `${(ox + (lon - west) * k * s).toFixed(1)},${(oy + (north - lat) * s).toFixed(1)}`).join("L")}Z`)
+  const kind = shapeKind(g);
+  const xy = ([lon, lat]: number[]) => `${(ox + (lon - west) * k * s).toFixed(1)},${(oy + (north - lat) * s).toFixed(1)}`;
+  // A point is a small dot; a line stays open; a ring closes.
+  if (kind === "point") return pathsOf(g).map(([p]) => `M${xy(p)}m-3,0a3,3 0 1,0 6,0a3,3 0 1,0 -6,0`).join("");
+  return pathsOf(g)
+    .map((path) => `M${path.map(xy).join("L")}${kind === "area" ? "Z" : ""}`)
     .join("");
 }
 
 /** A node's values through time, drawn small in a `w` by `h` box at (`x`, `y`). */
 function sparkSvg(spark: Spark, x: number, y: number, w: number, h: number): string {
   const lines = spark.lines
-    .map((d, i) => `<path class="spark-line" d="${d}" style="stroke: var(--spark-${i % 6})" vector-effect="non-scaling-stroke" />`)
+    .map((d, i) => `<path class="spark-${spark.kind}" d="${d}" style="stroke: var(--spark-${i % 6}); fill: var(--spark-${i % 6})" vector-effect="non-scaling-stroke" />`)
     .join("");
   const at = spark.at === undefined ? "" : `<line class="spark-at" x1="${spark.at * 1000}" x2="${spark.at * 1000}" y1="0" y2="100" vector-effect="non-scaling-stroke" />`;
   return `<svg class="spark" x="${x}" y="${y}" width="${w}" height="${h}" viewBox="0 -4 1000 108" preserveAspectRatio="none">${lines}${at}</svg>`;
@@ -104,7 +108,7 @@ function body(step: Step | undefined, selected: boolean, h: number): string {
           <animate attributeName="x" values="24;${W - 64};24" dur="1.4s" repeatCount="indefinite" /></rect>
         <text class="body-text" x="${cx}" y="${mid + 22}" text-anchor="middle">Computing…</text></g>`;
     case "shape":
-      return `${line}<path class="shape-thumb" d="${shapePath(step.geometry, 16, top + 8, W - 32, BODY - 16)}" fill="${SHAPE_COLOR}" />`;
+      return `${line}<path class="shape-thumb" d="${shapePath(step.geometry, 16, top + 8, W - 32, BODY - 16)}" fill="${shapeKind(step.geometry) === "line" ? "none" : SHAPE_COLOR}" />`;
     case "value":
       if (step.spark) {
         return `${line}${sparkSvg(step.spark, 12, top + 8, W - 24, 50)}
@@ -124,6 +128,14 @@ function body(step: Step | undefined, selected: boolean, h: number): string {
 }
 
 /** Where input port `i` of `count` is, down the left side; one port is level with the output. */
+/** A tag over a node: an input or the output of the group open. */
+function tag(text: string, kind: "in" | "out"): string {
+  const w = 14 + text.length * 6.4;
+  const x = kind === "in" ? 0 : W - w;
+  return `<g class="io-tag ${kind}" transform="translate(${x},-24)">
+    <rect width="${w}" height="18" rx="9" /><text x="${w / 2}" y="12.5" text-anchor="middle">${esc(text)}</text></g>`;
+}
+
 function portY(i: number, count: number, height: number): number {
   return (height * (i + 1)) / (count + 1);
 }
@@ -150,6 +162,14 @@ export interface View {
   sideLoose?: LooseSide[];
   /** What each debug node said last, by its id. */
   debugLines?: Record<string, string>;
+  /** The nodes picked together (Shift+click), to put in a group. */
+  picked?: string[];
+  /** Inside a group: the nodes outside it that its steps read, drawn faded as its inputs. */
+  ports?: string[];
+  /** Inside a group: the name inside it of the input each of those nodes is, by their id. */
+  pins?: Record<string, string>;
+  /** Inside a group: the step whose result is the group's. */
+  output?: string;
 }
 
 export interface Hooks {
@@ -166,9 +186,23 @@ export interface Hooks {
   inject(id: string): void;
   /** A wire dropped from the setting `from` onto node `to`: which param it goes into is asked. */
   param(from: string, to: string): void;
+  /** Node `id` was Shift+clicked: it joins the nodes picked together, or leaves them. */
+  pick(id: string): void;
+  /** Node `id` was double-clicked: a group opens. */
+  open(id: string): void;
 }
 
 export type Point = { x: number; y: number };
+
+/** The outputs of an op of several outputs, each read as `<node>.<name>`; none for one output. */
+function outputs(op: OpDoc | undefined): string[] {
+  return op?.outputs?.map((o) => o.name) ?? [];
+}
+
+/** The ports down a node's longer side: its inputs, or its outputs. */
+function portCount(n: IrNode, op: OpDoc | undefined): number {
+  return Math.max(slots(n, op).length, outputs(op).length);
+}
 
 /** The input slots a node shows: one per port of its op, and one more for an open-ended op. */
 export function slots(n: IrNode, op: OpDoc | undefined): string[] {
@@ -233,6 +267,9 @@ export class Editor {
   sideLoose: LooseSide[] = [];
   private view: View | undefined;
   private tip = new Tip();
+  private lastDown: { id: string; at: number } | undefined;
+  /** Fit to screen once the next view is drawn (a group opened or closed). */
+  fitNext = false;
   private pan: Point = { x: 40, y: 40 };
   private zoom = 1;
   private drag:
@@ -324,20 +361,28 @@ export class Editor {
   private covered(x: number, y: number, graph: Graph): boolean {
     for (const [id, p] of this.at) {
       const n = graph.nodes.find((m) => m.id === id);
-      const [w, h] = isSide(id) ? [SW, SH] : isCard(id) ? [CW, CH] : n ? [W, heightOf(slots(n, this.view?.ops.get(n.op)).length, this.view?.steps?.[n.id])] : [0, 0];
+      const [w, h] = isSide(id) ? [SW, SH] : isCard(id) ? [CW, CH] : n ? [W, heightOf(portCount(n, this.view?.ops.get(opKey(n))), this.view?.steps?.[n.id])] : [0, 0];
       if (x < p.x + w + 8 && p.x < x + SW + 8 && y < p.y + h + 8 && p.y < y + SH + 8) return true;
     }
     return false;
   }
 
-  /** Where wires leave `id` (a node, or an HTTP in card). */
+  /** Where wires leave `id` (a node, an output `<node>.<name>`, or an HTTP in card). */
   private outAt(id: string): Point | undefined {
-    const p = this.at.get(id);
-    if (!p || !this.view) return undefined;
-    if (isCard(id)) return { x: p.x + CW, y: p.y + CH / 2 };
-    if (isSide(id)) return { x: p.x + SW, y: p.y + SH / 2 };
-    const n = this.view.graph.nodes.find((m) => m.id === id);
-    return n && { x: p.x + W, y: p.y + heightOf(slots(n, this.view.ops.get(n.op)).length, this.view.steps?.[n.id]) / 2 };
+    if (!this.view) return undefined;
+    const dot = id.indexOf(".");
+    const [base, output] = dot > 0 && !this.at.has(id) ? [id.slice(0, dot), id.slice(dot + 1)] : [id, undefined];
+    const p = this.at.get(base);
+    if (!p) return undefined;
+    if (isCard(base)) return { x: p.x + CW, y: p.y + CH / 2 };
+    if (isSide(base)) return { x: p.x + SW, y: p.y + SH / 2 };
+    const n = this.view.graph.nodes.find((m) => m.id === base);
+    if (!n) return undefined;
+    const op = this.view.ops.get(opKey(n));
+    const h = heightOf(portCount(n, op), this.view.steps?.[n.id]);
+    const names = outputs(op);
+    const i = output === undefined ? -1 : names.indexOf(output);
+    return { x: p.x + W, y: p.y + (i < 0 ? h / 2 : portY(i, names.length, h)) };
   }
 
   /** An HTTP card: a route on the canvas, wired like a node. */
@@ -378,7 +423,7 @@ export class Editor {
     const wired = c.wired ? this.at.get(c.wired) : undefined;
     if (c.wired && wired) {
       const n = graph.nodes.find((m) => m.id === c.wired);
-      const h = n ? heightOf(slots(n, view.ops.get(n.op)).length, view.steps?.[n.id]) : H;
+      const h = n ? heightOf(portCount(n, view.ops.get(opKey(n))), view.steps?.[n.id]) : H;
       const d =
         c.kind === "out"
           ? this.curve(this.outAt(c.wired)!, { x: p.x, y: p.y + CH / 2 })
@@ -395,7 +440,7 @@ export class Editor {
     if (isSide(id)) return { x: p.x, y: p.y + (SH * (port + 1)) / (ports + 1) };
     if (isCard(id)) return { x: p.x, y: p.y + CH / 2 };
     const n = this.view.graph.nodes.find((m) => m.id === id);
-    return n && { x: p.x, y: p.y + heightOf(slots(n, this.view.ops.get(n.op)).length, this.view.steps?.[n.id]) / 2 };
+    return n && { x: p.x, y: p.y + heightOf(portCount(n, this.view.ops.get(opKey(n))), this.view.steps?.[n.id]) / 2 };
   }
 
   /** A side node: what the twin does with a layer, drawn small. */
@@ -477,10 +522,10 @@ export class Editor {
     const { graph, specs, ops } = view;
     const edges: string[] = [];
     const boxes: string[] = [];
-    const height = new Map(graph.nodes.map((n) => [n.id, heightOf(slots(n, ops.get(n.op)).length, view.steps?.[n.id])]));
+    const height = new Map(graph.nodes.map((n) => [n.id, heightOf(portCount(n, ops.get(opKey(n))), view.steps?.[n.id])]));
     for (const n of graph.nodes) {
       const p = this.at.get(n.id) ?? { x: 0, y: 0 };
-      const op = ops.get(n.op);
+      const op = ops.get(opKey(n));
       const names = slots(n, op);
       const h = height.get(n.id)!;
       const spec = specs[n.id];
@@ -492,6 +537,9 @@ export class Editor {
       const cls = [
         "node",
         n.id === view.selected && "selected",
+        view.picked?.includes(n.id) && "picked",
+        view.ports?.includes(n.id) && "port-node",
+        n.op === GROUP && "group",
         n.id === view.failed && view.steps?.[n.id]?.kind !== "draw" && "failed",
         !op && "unknown",
         swap !== undefined && "replaced",
@@ -543,28 +591,53 @@ export class Editor {
           ? `<rect class="stack back" x="8" y="-8" width="${W}" height="${h}" rx="10" />
              <rect class="stack" x="4" y="-4" width="${W}" height="${h}" rx="10" />`
           : "";
+      // Inside a group, a tag on what comes in and on what goes out, like a sheet's pins.
+      const pin = view.ports?.includes(n.id)
+        ? tag(view.pins?.[n.id] ? `IN · ${view.pins[n.id]}` : "IN · setting", "in")
+        : n.id === view.output
+          ? tag("OUT", "out")
+          : "";
+      // A group's inputs named where they come in.
+      const pinNames =
+        n.op === GROUP
+          ? names
+              .map((name, i) => `<text class="pin-name" x="-9" y="${portY(i, names.length, h) - 6}" text-anchor="end">${esc(clip(name, 14))}</text>`)
+              .join("")
+          : "";
+      // One dot per output, named outside, for an op of several; else one dot in the middle.
+      const outs = outputs(op);
+      const outPorts = outs.length
+        ? outs
+            .map((name, i) => {
+              const y = portY(i, outs.length, h);
+              return `<g class="port out" data-node="${esc(`${n.id}.${name}`)}">
+                <text class="pin-name" x="${W + 9}" y="${y + 3}">${esc(clip(name, 14))}</text>
+                ${dot(W, y, 5.5, portColor(specs[`${n.id}.${name}`]), false)}</g>`;
+            })
+            .join("")
+        : `<g class="port out" data-node="${esc(n.id)}">
+          ${dot(W, h / 2, 6, isSetting(n.op) ? SETTING_COLOR : portColor(spec), isSetting(n.op) ? "diamond" : isShape(spec) || givesShape(op))}
+        </g>`;
       boxes.push(`<g class="${cls}" data-node="${esc(n.id)}" transform="translate(${p.x},${p.y})">
+        ${pin}
         ${stack}
         <rect class="box" width="${W}" height="${h}" rx="10" />
+        ${n.op === GROUP ? `<rect class="frame" x="4" y="4" width="${W - 8}" height="${h - 8}" rx="7" />` : ""}
         <rect class="stripe" x="10" y="${small ? 10 + dy : 8}" width="4" height="${H - 14}" rx="2" fill="${sectorColor(op?.sector)}" />
         <text class="id" x="22" y="${small ? 21 + dy : 19}">${esc(clip(n.id, small ? 18 : 22))}</text>
         <text class="op-title${isSetting(n.op) ? " setting" : inRoute ? " route" : ""}" x="22" y="${small ? 35 + dy : 32}">${esc(clip(inRoute ?? op?.title ?? n.op, small ? 24 : 28))}</text>
         ${body(step, n.id === view.selected, h)}
         ${replaced}
         ${ports}
+        ${pinNames}
         ${paramPorts}
-        <g class="port out" data-node="${esc(n.id)}">
-          ${dot(W, h / 2, 6, isSetting(n.op) ? SETTING_COLOR : portColor(spec), isSetting(n.op) ? "diamond" : isShape(spec) || givesShape(op))}
-        </g>
+        ${outPorts}
       </g>`);
       n.inputs?.forEach((from, i) => {
-        const a = this.at.get(from);
+        const a = this.outAt(from);
         if (!a) return;
         const key = `${n.id}:${i}`;
-        const d = this.curve(
-          { x: a.x + W, y: a.y + height.get(from)! / 2 },
-          { x: p.x, y: p.y + portY(i, names.length, h) },
-        );
+        const d = this.curve(a, { x: p.x, y: p.y + portY(i, names.length, h) });
         edges.push(`<g class="edge${key === view.edge ? " selected" : ""}" data-edge="${key}">
           <path class="hit" d="${d}" /><path d="${d}" stroke="${portColor(specs[from])}" /></g>`);
       });
@@ -586,6 +659,10 @@ export class Editor {
     const empty = "";
     this.svg.innerHTML = `<g transform="translate(${this.pan.x},${this.pan.y}) scale(${this.zoom})">
       ${edges.join("")}${link}${boxes.join("")}${empty}</g>`;
+    if (this.fitNext) {
+      this.fitNext = false;
+      this.fit();
+    }
   }
 
   /** The card for what is under the cursor: a port says what goes in or out, a node what it does. */
@@ -632,13 +709,13 @@ export class Editor {
             : `<p>${what}: drag here the dot on the right of the node it should read.</p>`, e);
     }
     if (port) {
-      const shape = isShape(view.specs[id]) || givesShape(view.ops.get(n.op));
+      const shape = isShape(view.specs[id]) || givesShape(view.ops.get(opKey(n)));
       return this.tip.show(`${id}:out`, () =>
         shape
           ? `<p>The shape <b>${esc(id)}</b>. Drag from here onto a square dot: a satellite or weather node's field, Cut to shape, or another shape op.</p>`
           : `<p>What <b>${esc(id)}</b> gives. Drag from here onto another node's left side to connect.</p>`, e);
     }
-    this.tip.show(id, () => nodeTip({ node: n, op: view.ops.get(n.op), spec: view.specs[id], failed: id === view.failed }), e);
+    this.tip.show(id, () => nodeTip({ node: n, op: view.ops.get(opKey(n)), spec: view.specs[id], failed: id === view.failed }), e);
   }
 
   private curve(a: Point, b: Point): string {
@@ -696,10 +773,19 @@ export class Editor {
     } else if (edge) {
       const [to] = edge.dataset.edge!.split(":");
       this.hooks.select(to, edge.dataset.edge);
+    } else if (box && e.shiftKey && !isCard(box.dataset.node) && !isSide(box.dataset.node)) {
+      this.hooks.pick(box.dataset.node!);
     } else if (box) {
       const id = box.dataset.node!;
+      // A second press on a group soon after the first opens it.
+      const again = this.lastDown?.id === id && e.timeStamp - this.lastDown.at < 400;
+      this.lastDown = { id, at: e.timeStamp };
+      if (again && this.view.graph.nodes.find((n) => n.id === id)?.op === GROUP) {
+        this.lastDown = undefined;
+        return this.hooks.open(id);
+      }
       this.drag = { kind: "node", id, from: at, start: { ...this.at.get(id)! }, moved: false };
-      if (id !== this.view.selected || this.view.edge) this.hooks.select(id);
+      if (id !== this.view.selected || this.view.edge || this.view.picked?.length) this.hooks.select(id);
     } else {
       this.drag = { kind: "pan", from: at, start: { ...this.pan }, moved: false };
     }
@@ -763,9 +849,9 @@ export class Editor {
   private slotFor(from: string, to: string, dropped: number | undefined): number | undefined {
     const view = this.view!;
     const n = view.graph.nodes.find((m) => m.id === to)!;
-    const op = view.ops.get(n.op);
+    const op = view.ops.get(opKey(n));
     const source = view.graph.nodes.find((m) => m.id === from);
-    const shape = isShape(view.specs[from]) || givesShape(view.ops.get(source?.op ?? ""));
+    const shape = isShape(view.specs[from]) || givesShape(view.ops.get(source ? opKey(source) : ""));
     const count = slots(n, op).length;
     if (dropped !== undefined && (!op || fitsSlot(op, dropped, shape))) return dropped;
     const fits = Array.from({ length: count }, (_, i) => i).filter((i) => fitsSlot(op, i, shape));
@@ -797,12 +883,19 @@ export class Editor {
   fit(): void {
     if (!this.view || !this.at.size) return;
     const r = this.svg.getBoundingClientRect();
-    const xs = [...this.at.values()].map((p) => p.x);
-    const ys = [...this.at.values()].map((p) => p.y);
+    // Inside a group, what it shows: its steps and its inputs.
+    const shown = this.view.ports
+      ? this.view.graph.nodes.flatMap((n) => this.at.get(n.id) ?? [])
+      : [...this.at.values()];
+    const points = shown.length ? shown : [...this.at.values()];
+    const xs = points.map((p) => p.x);
+    const ys = points.map((p) => p.y);
     const w = Math.max(...xs) - Math.min(...xs) + W + 80;
-    const h = Math.max(...ys) - Math.min(...ys) + H + BODY + 80;
+    const h = Math.max(...ys) - Math.min(...ys) + H + BODY + (this.view.ports ? 104 : 80);
     this.zoom = Math.min(1.2, Math.max(0.25, Math.min(r.width / w, r.height / h)));
-    this.pan = { x: 40 - Math.min(...xs) * this.zoom, y: 40 - Math.min(...ys) * this.zoom };
+    // Inside a group, below the bar that says which.
+    const top = this.view.ports ? 64 : 40;
+    this.pan = { x: 40 - Math.min(...xs) * this.zoom, y: top - Math.min(...ys) * this.zoom };
     this.render(this.view);
   }
 }

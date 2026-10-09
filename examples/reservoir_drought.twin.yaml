@@ -10,14 +10,34 @@ nodes:
     op: core/shape@1
     params:
       geometry: { type: Polygon, coordinates: [[[2.31, 41.955], [2.43, 41.955], [2.43, 42.005], [2.31, 42.005], [2.31, 41.955]]] }
+  # The green and near-infrared bands of the same images, as reflectance; NDWI from them below.
+  - id: ndwi_2022_green
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: green, start: "2022-04-01", end: "2022-04-30", cloud_max: 30 }
+  - id: ndwi_2022_nir
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: nir, start: "2022-04-01", end: "2022-04-30", cloud_max: 30 }
+  # NDWI from the two bands, from -1 to 1.
   - id: ndwi_2022
+    op: core/expr@1
+    inputs: [ndwi_2022_green, ndwi_2022_nir]
+    params: { expr: "(ndwi_2022_green - ndwi_2022_nir) / (ndwi_2022_green + ndwi_2022_nir)" }
+  # The green and near-infrared bands of the same images, as reflectance; NDWI from them below.
+  - id: ndwi_2024_green
     op: sentinel2/l2a@1
     inputs: [area]
-    params: { product: ndwi, start: "2022-04-01", end: "2022-04-30", cloud_max: 30 }
+    params: { product: green, start: "2024-03-01", end: "2024-03-31", cloud_max: 30 }
+  - id: ndwi_2024_nir
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: nir, start: "2024-03-01", end: "2024-03-31", cloud_max: 30 }
+  # NDWI from the two bands, from -1 to 1.
   - id: ndwi_2024
-    op: sentinel2/l2a@1
-    inputs: [area]
-    params: { product: ndwi, start: "2024-03-01", end: "2024-03-31", cloud_max: 30 }
+    op: core/expr@1
+    inputs: [ndwi_2024_green, ndwi_2024_nir]
+    params: { expr: "(ndwi_2024_green - ndwi_2024_nir) / (ndwi_2024_green + ndwi_2024_nir)" }
   - id: april_2022
     op: core/composite@1
     inputs: [ndwi_2022]

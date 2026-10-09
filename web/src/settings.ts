@@ -3,7 +3,7 @@
 // as that param (`engine/src/setting.rs`); here the editor only reads and writes the wires.
 
 import type { OpDoc, Param } from "./api";
-import { node, setParam, type Graph } from "./graph";
+import { node, opKey, setParam, type Graph } from "./graph";
 import { show, widgetOf, type Option } from "./params";
 
 /** The ops of settings, and the kind of value each holds. */
@@ -75,7 +75,7 @@ export function paramsFor(graph: Graph, ops: Map<string, OpDoc>, from: string, t
   const source = node(graph, from);
   const target = node(graph, to);
   const kind = source && SETTINGS[source.op];
-  const op = target && ops.get(target.op);
+  const op = target && ops.get(opKey(target));
   if (!kind || !op || isSetting(target.op)) return [];
   const fits = op.params.filter((p) => settingKindOf(p) === kind);
   const free = (p: Param) => wiredFrom(target.params?.[p.name]) === undefined;
@@ -116,7 +116,8 @@ export function choicesOf(graph: Graph, ops: Map<string, OpDoc>, id: string): Op
   let out: Option[] | undefined;
   for (const w of wires(graph)) {
     if (w.from !== id) continue;
-    const p = ops.get(node(graph, w.to)?.op ?? "")?.params.find((q) => q.name === w.param);
+    const to = node(graph, w.to);
+    const p = ops.get(to ? opKey(to) : "")?.params.find((q) => q.name === w.param);
     const widget = p && widgetOf(p);
     if (widget?.kind !== "choice") continue;
     out = out ? out.filter((o) => widget.options.some((x) => x.value === o.value)) : widget.options;

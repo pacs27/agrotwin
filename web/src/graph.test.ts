@@ -23,6 +23,9 @@ import {
   nodeAt,
   paramAt,
   pasteNode,
+  pasteNodes,
+  GROUP,
+  opKey,
   readReplacement,
   removeNode,
   removeScenario,
@@ -34,6 +37,8 @@ import {
   toIr,
   triggerAt,
   type Graph,
+  sinks,
+  dependsOn,
 } from "./graph";
 
 // ndvi → kc (a formula over ndvi), et0; etc = kc * et0.
@@ -69,6 +74,17 @@ describe("graph", () => {
     const copy = g2.nodes.find((n) => n.id === id)!;
     expect(copy).toEqual({ id: "etc_2", op: etc.op, inputs: [], params: etc.params ?? {} });
     expect(pasteNode(g2, copy)[1]).toBe("etc_3");
+  });
+
+  it("pastes several nodes wired among them, without the inputs left out", () => {
+    const g = field();
+    const kc = g.nodes.find((n) => n.id === "kc")!;
+    const etc = g.nodes.find((n) => n.id === "etc")!;
+    const [g2, ids] = pasteNodes(g, [kc, etc]);
+    expect(ids).toEqual(["kc_2", "etc_2"]);
+    const copy = g2.nodes.find((n) => n.id === "etc_2")!;
+    expect(copy.inputs).toEqual((etc.inputs ?? []).filter((i) => i === "kc").map(() => "kc_2"));
+    expect(g2.nodes).toHaveLength(g.nodes.length + 2);
   });
 
   it("sends inputs before the nodes that read them, without empty fields", () => {
@@ -287,5 +303,61 @@ describe("HTTP cards on the canvas", () => {
       { id: "http:loose:1", kind: "in", wired: "plot", path: "ndvi" },
       { id: "http:loose:2", kind: "out", wired: "ndvi", format: "png", options: undefined },
     ]);
+  });
+});
+
+describe("groups", () => {
+  const g: Graph = {
+    ir: "agrotwin/1",
+    nodes: [
+      { id: "a", op: "core/input@1", params: { units: "1" } },
+      {
+        id: "doubled",
+        op: GROUP,
+        inputs: ["a"],
+        steps: { inputs: ["x"], output: "out", nodes: [{ id: "out", op: "core/expr@1", inputs: ["x"], params: { expr: "x * 2" } }] },
+      },
+    ],
+  };
+
+  it("are sent with their steps, and described under their own key", () => {
+    expect(toIr(g).nodes[1].steps).toEqual(g.nodes[1].steps);
+    expect(opKey(g.nodes[1])).toBe("group:doubled");
+    expect(opKey(g.nodes[0])).toBe("core/input@1");
+  });
+
+  it("are copied whole, and each copy is its own", () => {
+    const [out, id] = pasteNode(g, g.nodes[1]);
+    const copy = out.nodes.find((n) => n.id === id)!;
+    expect(id).toBe("doubled_2");
+    expect(copy.steps).toEqual(g.nodes[1].steps);
+    (copy.steps!.nodes as { params: { expr: string } }[])[0].params.expr = "x * 3";
+    expect((g.nodes[1].steps!.nodes as { params: { expr: string } }[])[0].params.expr).toBe("x * 2");
+  });
+});
+
+describe("an output of a node of several", () => {
+  const g = {
+    ...emptyGraph(),
+    nodes: [
+      { id: "weather", op: "openmeteo/daily@1", inputs: [] },
+      { id: "kc", op: "core/const@1", inputs: [] },
+      { id: "loss", op: "core/expr@1", inputs: ["weather.et0", "kc"], params: { expr: "weather.et0 * kc" } },
+    ],
+  };
+
+  it("is read from its node", () => {
+    expect(sinks(g)).toEqual(["loss"]);
+    expect(dependsOn(g, "loss", "weather")).toBe(true);
+    expect(layers(g).get("loss")![0]).toBeGreaterThan(layers(g).get("weather")![0]);
+  });
+
+  it("is renamed and removed with its node", () => {
+    const renamed = rename(g, "weather", "meteo");
+    expect(typeof renamed !== "string" && renamed.nodes[2]).toMatchObject({
+      inputs: ["meteo.et0", "kc"],
+      params: { expr: "meteo.et0 * kc" },
+    });
+    expect(removeNode(g, "weather").nodes.find((n) => n.id === "loss")!.inputs).toEqual(["kc"]);
   });
 });

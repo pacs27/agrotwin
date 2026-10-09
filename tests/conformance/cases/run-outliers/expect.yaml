@@ -1,0 +1,12 @@
+run: true
+inputs:
+  harvest: { width: 9, height: 1, data: [5000, 5000, 5000, 5000, 6000, 6100, 6200, 6300, 60000] }
+  map: { width: 3, height: 3, data: [5000, 5000, 5000, 5000, 6000, 6100, 6200, 6300, 60000] }
+tiles: [1, 2, 256]
+tolerance: 1.0e-9
+outputs:
+  # q1 = 5000 and q3 = 6200 over all nine, so the fences are 3200 and 8000 (1.5 x 1200), or
+  # 1400 and 9800 with k = 3: only the stuck sensor goes, from the points or the map alike
+  kept: { width: 9, height: 1, data: [5000, 5000, 5000, 5000, 6000, 6100, 6200, 6300, null] }
+  wide: { data: [5000, 5000, 5000, 5000, 6000, 6100, 6200, 6300, null] }
+  map_kept: { width: 3, height: 3, data: [5000, 5000, 5000, 5000, 6000, 6100, 6200, 6300, null] }

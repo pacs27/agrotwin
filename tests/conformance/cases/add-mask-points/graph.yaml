@@ -1,0 +1,6 @@
+# Points are cut to a shape as a map is: the points outside it are nodata.
+ir: agrotwin/1
+nodes:
+  - { id: harvest, op: core/input@1, params: { units: kg/ha, crs: 25830, points: [[500000, 4600000], [500040, 4600000]] } }
+  - { id: field, op: core/shape@1, params: { geometry: { type: Polygon, coordinates: [[[-3.0, 41.5], [-2.99, 41.5], [-2.99, 41.51], [-3.0, 41.51], [-3.0, 41.5]]] } } }
+  - { id: inside, op: core/mask@1, inputs: [harvest, field] }

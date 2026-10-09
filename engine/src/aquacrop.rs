@@ -406,6 +406,7 @@ pub fn docs() -> Vec<OpDoc> {
         params: params_doc(fit),
         function: None,
         steps: Vec::new(),
+        outputs: Vec::new(),
     };
     let weather = ["tmin", "tmax", "rain", "et0"];
     let mut one = doc(
@@ -472,6 +473,7 @@ mod tests {
             op: OP.to_string(),
             inputs: Vec::new(),
             params: serde_json::from_value(params).unwrap(),
+            steps: None,
         }
     }
 

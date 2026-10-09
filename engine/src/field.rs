@@ -12,6 +12,15 @@ use serde_json::{json, Value};
 
 use crate::grid::{self, Bbox};
 
+/// WGS 84 / UTM in the zone and hemisphere of the centre of `b` (in WGS 84): `EPSG:326zz` north,
+/// `EPSG:327zz` south.
+pub fn utm_of(b: Bbox) -> String {
+    let (lon, lat) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+    let zone = (((lon + 180.0) / 6.0).floor() as i64).clamp(0, 59) + 1;
+    let base = if lat >= 0.0 { 32600 } else { 32700 };
+    format!("EPSG:{}", base + zone)
+}
+
 /// A closed ring of positions.
 pub type Ring = Vec<[f64; 2]>;
 /// A polygon: its outer ring first, then its holes.
@@ -193,11 +202,7 @@ impl Boundary {
     /// The CRS a field is measured in when none is given: WGS 84 / UTM in the zone and hemisphere
     /// of the centre of its extent (`EPSG:326zz` north, `EPSG:327zz` south).
     pub fn utm(&self) -> String {
-        let b = self.bounds();
-        let (lon, lat) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
-        let zone = (((lon + 180.0) / 6.0).floor() as i64).clamp(0, 59) + 1;
-        let base = if lat >= 0.0 { 32600 } else { 32700 };
-        format!("EPSG:{}", base + zone)
+        utm_of(self.bounds())
     }
 
     /// The boundary in `crs` (from WGS 84), through PROJ.

@@ -9,6 +9,7 @@ import {
   ApiError,
   type DebugLine,
   type Describe,
+  type Inside,
   type EngineError,
   type OpDoc,
   type Report,
@@ -17,7 +18,7 @@ import {
   type TriggerDoc,
   type TwinFiles,
 } from "./api";
-import { Editor, GAP_X, type Point, type Step } from "./editor";
+import { Editor, GAP_X, type Point, type Spark, type Step } from "./editor";
 import { unitsWords } from "./explain";
 import { show } from "./params";
 import {
@@ -26,6 +27,8 @@ import {
   disconnect,
   emptyGraph,
   formatFor,
+  GROUP,
+  opKey,
   httpCards,
   isCard,
   pair,
@@ -37,7 +40,7 @@ import {
   newId,
   node,
   nodeAt,
-  pasteNode,
+  pasteNodes,
   removeNode,
   rename,
   setParam,
@@ -54,8 +57,9 @@ import type { ResultMap } from "./map";
 import { addAfter, givesShapeOut, nextOps, starting } from "./next";
 import { decode, paintAll, rangeText, scaleOf, type Raster } from "./raster";
 import { defaultPalette, spanOf, stopsOf } from "./colors";
-import { readGeoJson } from "./shapes";
-import { nearest, ofRaster, ofZones, paths, type Series } from "./series";
+import { DRAWN, readGeoJson, type ShapeKind } from "./shapes";
+import { isTwinText, twinFromText } from "./share";
+import { kindFor, nearest, xAt, ofRaster, ofZones, paths, type Kind, type Series } from "./series";
 import { isSetting, paramsFor, SETTINGS, unwire, wire as wireParam } from "./settings";
 import { isSide, isLiveOp, removeSide, respell, sideNodes, unwireSide, wireSide, putOutput, type LooseSide } from "./sides";
 
@@ -79,6 +83,10 @@ export interface Result {
   series?: Series;
 }
 
+/** Where the palette and the chart kind picked for each node are kept in this browser. */
+const PALETTES_KEY = "agrotwin.palettes";
+const CHART_KINDS_KEY = "agrotwin.chartKinds";
+
 export const state = {
   graph: emptyGraph(),
   specs: {} as Record<string, Spec>,
@@ -101,6 +109,8 @@ export const state = {
   /** The server's folder of twin files, and the one Save writes to. */
   twins: undefined as TwinFiles | undefined,
   dirty: false,
+  /** The example the twin open was copied from, while the copy is not saved in the folder yet. */
+  copyOf: undefined as string | undefined,
   /** The scenario on show: runs and the canvas are of it. */
   scenario: undefined as string | undefined,
   /** What the last run or tick computed and read from the cache, by node. */
@@ -114,18 +124,43 @@ export const state = {
   /** Whether a polygon is being drawn on the map, and for which node. */
   drawing: false,
   drawingFor: undefined as string | undefined,
+  /** What the drawing under way makes: a polygon, a line or points. */
+  drawingKind: "area" as ShapeKind,
   /** What each node computed last, and the nodes being computed now. */
   results: {} as Record<string, Result>,
   computing: new Set<string>(),
   /** The palette each node's map is drawn with, when the user picked one (`colors.ts`). */
-  palettes: rememberedPalettes(),
+  palettes: rememberedChoices(PALETTES_KEY),
+  /** How each node's values through time are drawn, when the user chose (`series.ts`). */
+  chartKinds: rememberedChoices(CHART_KINDS_KEY),
   /** The ops starred in the palette, names without version (`~/agrotwin/favourites.yaml`). */
   favourites: [] as string[],
   /** A setting dropped on a node with several params it fits: which one it goes into is asked. */
   pick: undefined as { from: string; to: string; params: string[] } | undefined,
   /** The day chosen on the map or the chart (ISO 8601): both show the time nearest to it. */
   at: undefined as string | undefined,
+  /** The nodes picked together with Shift+click, to put in a group. */
+  picked: [] as string[],
+  /** The groups open, the outermost first: the canvas shows the steps of the last one. */
+  inside: [] as Level[],
 };
+
+/** A group open in the canvas: its steps are nodes of the twin until it is left. */
+export interface Level {
+  id: string;
+  title: string;
+  /** What the engine needs to put the steps back in the group. */
+  inside: Inside;
+  /** The group's steps in the twin, and the nodes added while it was open. */
+  ids: string[];
+  /** The undo history as it was when the group was opened: undoing past it closes the group. */
+  depth: number;
+  /** Where the group and the nodes outside it that it reads were, put back when it closes. */
+  outside: Map<string, Point>;
+}
+
+/** Where each group's steps were inside it (`<group>/<step>`), kept while the page is open. */
+const insideAt = new Map<string, Point>();
 export type State = typeof state;
 
 // --- subscription --------------------------------------------------------------------------
@@ -172,10 +207,10 @@ function remember(at: Map<string, { x: number; y: number }>): void {
 
 // --- palettes ------------------------------------------------------------------------------
 
-const PALETTES_KEY = "agrotwin.palettes";
-function rememberedPalettes(): Record<string, string> {
+/** A choice per node kept in this browser under `key`; none when storage is blocked. */
+function rememberedChoices(key: string): Record<string, string> {
   try {
-    return JSON.parse(localStorage.getItem(PALETTES_KEY) ?? "{}");
+    return JSON.parse(localStorage.getItem(key) ?? "{}");
   } catch {
     return {};
   }
@@ -184,6 +219,28 @@ function rememberedPalettes(): Record<string, string> {
 /** The palette node `id` is drawn with: the one picked, else the one for what it measures. */
 export function paletteOf(id: string): string {
   return state.palettes[id] ?? defaultPalette(state.specs[id]);
+}
+
+// --- chart kinds ---------------------------------------------------------------------------
+
+/** How node `id`'s values through time are drawn: as the user chose, else as its variable adds up. */
+export function chartKindOf(id: string): Kind {
+  const chosen = state.chartKinds[id] as Kind | undefined;
+  if (chosen) return chosen;
+  const variable = state.specs[id]?.variable;
+  const v = variable ? state.describe?.variables.find((x) => x.alias === variable) : undefined;
+  return kindFor(v?.cell_methods?.time ?? undefined);
+}
+
+/** Draws node `id`'s values through time as `kind` from now on: in the Chart tab and in its box. */
+export function setChartKind(id: string, kind: Kind): void {
+  state.chartKinds = { ...state.chartKinds, [id]: kind };
+  try {
+    localStorage.setItem(CHART_KINDS_KEY, JSON.stringify(state.chartKinds));
+  } catch {
+    // Private windows and blocked storage: the choice lasts until the page is reloaded.
+  }
+  emit();
 }
 
 /** Draws node `id` with `palette` from now on: its thumbnail and, if on show, the map. */
@@ -204,7 +261,7 @@ export function setPalette(id: string, palette: string): void {
 
 /** Puts node `id`'s pixels on the map, in its palette; tree tops and what a count counted as dots. */
 function showOnMap(id: string, raster: Raster): Promise<void> | undefined {
-  const marks = state.results[id]?.marks || opOf(id) === "core/peaks@1";
+  const marks = state.results[id]?.marks || ["core/peaks@1", "core/region_centres@1"].includes(opOf(id) ?? "");
   return map?.show(id, raster, state.specs[id], stopsOf(paletteOf(id)), spanOf(paletteOf(id)), marks);
 }
 
@@ -214,7 +271,7 @@ function opOf(id: string): string | undefined {
   if (n) return n.op;
   const [flow, step] = id.split("__");
   const f = state.graph.nodes.find((n) => n.id === flow);
-  return step ? state.ops.get(f?.op ?? "")?.steps?.find((s) => s.id === step)?.op : undefined;
+  return step ? state.ops.get(f ? opKey(f) : "")?.steps?.find((s) => s.id === step)?.op : undefined;
 }
 
 /**
@@ -228,7 +285,7 @@ function countedOf(id: string): string | undefined {
   const sums = (op: string | undefined, params?: Record<string, unknown>) =>
     op === "core/aggregate@1" && (!params || ["sum", "count"].includes(String(params.stat ?? "")));
   if (sums(n.op, n.params)) return grid(n.inputs?.[0]) ? n.inputs![0] : undefined;
-  const steps = state.ops.get(n.op)?.steps;
+  const steps = state.ops.get(opKey(n))?.steps;
   if (!steps || !sums(steps.find((s) => s.result)?.op)) return undefined;
   return steps
     .filter((s) => !s.result)
@@ -264,6 +321,8 @@ export const editor = new Editor(
     side: (from, to, port) => wireSideAt(from, to, port),
     inject: (id) => void sendInject(id),
     param: (from, to) => dropSetting(from, to),
+    pick: (id) => pick(id),
+    open: (id) => void enterGroup(id),
   },
   remember,
 );
@@ -327,6 +386,7 @@ export function unwireSetting(to: string, param: string): void {
 
 export function select(id: string | undefined, edge?: string): void {
   const was = state.selected;
+  state.picked = [];
   state.selected = id;
   state.edge = edge;
   void map?.fields(state.graph, state.specs, id);
@@ -352,7 +412,7 @@ export function steps(): Record<string, Step> {
     const spec = state.specs[id];
     const r = state.results[id];
     const ok = fresh(id);
-    const undrawn = n.op === "core/shape@1" && n.params?.geometry === undefined;
+    const undrawn = n.op in DRAWN && n.params?.geometry === undefined;
     if (state.computing.has(id)) out[id] = { kind: "computing" };
     else if (undrawn) out[id] = { kind: "draw", text: state.drawingFor === id ? "Drawing it on the map…" : "Not drawn yet: click it" };
     else if (state.failed === id) out[id] = { kind: "error", text: "Needs a fix: click it" };
@@ -364,19 +424,20 @@ export function steps(): Record<string, Step> {
       const units = spec.units && spec.units !== "1" ? ` ${unitsWords(spec.units)}` : "";
       out[id] = { kind: "value", text: `${show(n.params.value)}${units}` };
     } else if (ok?.why) out[id] = { kind: "error", text: "No map for this step" };
-    else if (r?.value !== undefined) out[id] = ok ? { kind: "value", text: r.value, ...spark(r) } : { kind: "none" };
-    else if (r?.thumb) out[id] = { kind: "image", href: r.thumb, range: r.range ?? "", stale: !ok, ...spark(r) };
+    else if (r?.value !== undefined) out[id] = ok ? { kind: "value", text: r.value, ...spark(id, r) } : { kind: "none" };
+    else if (r?.thumb) out[id] = { kind: "image", href: r.thumb, range: r.range ?? "", stale: !ok, ...spark(id, r) };
     else out[id] = { kind: "none" };
   }
   return out;
 }
 
 /** The line a node's box draws of its values through time, and where the chosen day is on it. */
-function spark(r: Result): { spark?: { lines: string[]; at?: number } } {
+function spark(id: string, r: Result): { spark?: Spark } {
   const s = r.series;
   if (!s) return {};
+  const kind = chartKindOf(id);
   const k = nearest(s.times, state.at);
-  return { spark: { lines: paths(s, 1000, 100), at: k === undefined ? undefined : k / Math.max(1, s.times.length - 1) } };
+  return { spark: { kind, lines: paths(s, 1000, 100, kind), at: k === undefined ? undefined : xAt(kind, k, s.times.length, 1) } };
 }
 
 /** The values of a points layer at its last time, in words: the one value, or how many and their range. */
@@ -508,9 +569,6 @@ async function computeSteps(ids: string[]): Promise<void> {
 // The twin as last opened or saved: it has changes (`dirty`) only while it differs from this, so
 // an edit undone, or a field left with the value it had, asks nothing when leaving.
 let savedIr = "";
-// An example opened as a twin of the folder and not saved yet: Tick saves it first.
-let unsavedCopy = false;
-
 function markSaved(): void {
   savedIr = JSON.stringify(toIr(state.graph));
   state.dirty = false;
@@ -521,6 +579,12 @@ export function change(graph: Graph, select?: string | null, record = true): voi
   if (record) {
     undo.push(state.graph);
     redo.length = 0;
+  }
+  // A node added while a group is open is one of its steps.
+  const top = state.inside.at(-1);
+  if (top) {
+    const had = new Set(state.graph.nodes.map((n) => n.id));
+    for (const n of graph.nodes) if (!had.has(n.id) && !top.ids.includes(n.id)) top.ids.push(n.id);
   }
   state.graph = graph;
   state.dirty = JSON.stringify(toIr(graph)) !== savedIr;
@@ -549,8 +613,9 @@ async function check(): Promise<void> {
     return emit();
   }
   try {
-    const { specs, triggers, endpoints } = await api.add(sent);
+    const { specs, triggers, endpoints, groups } = await api.add(sent);
     if (ticket !== checking) return;
+    describeGroups(groups ?? {});
     Object.assign(state, { specs, canonical: triggers, served: endpoints ?? [], error: undefined, failed: undefined });
     status(`${sent.nodes.length} node${sent.nodes.length === 1 ? "" : "s"}, all checked by the engine`, "ok");
   } catch (e) {
@@ -566,12 +631,20 @@ async function check(): Promise<void> {
     delete bare.endpoints;
     delete bare.scenarios;
     if (nodes.length) specs = await api.add(bare).then((a) => a.specs, () => ({}));
+    const groups = sent.nodes.some((n) => n.op === GROUP) ? await api.groups(sent).catch(() => ({})) : {};
     if (ticket !== checking) return;
+    describeGroups(groups);
     Object.assign(state, { specs, canonical: [], served: [], error, failed });
     status(`${error.code}${failed ? ` in ${failed}` : ""}: ${error.detail}`, "bad");
   }
   // The map may still be loading; a later check (another change meanwhile) draws over this one.
   await showFields();
+}
+
+/** The groups' descriptions, under their own keys in the ops (`opKey`). */
+function describeGroups(groups: Record<string, OpDoc>): void {
+  for (const key of [...state.ops.keys()]) if (key.startsWith("group:")) state.ops.delete(key);
+  for (const [id, doc] of Object.entries(groups)) state.ops.set(`group:${id}`, doc);
 }
 
 function refused(e: unknown, id?: string): void {
@@ -700,7 +773,8 @@ export async function runAll(): Promise<void> {
 
 /** A node of `op` after `from`, already reading it, placed to its right. */
 export function addNext(from: string, op: OpDoc, place?: Point, params?: Record<string, unknown>): string | undefined {
-  const shape = givesShapeOut(state.ops.get(state.graph.nodes.find((n) => n.id === from)?.op ?? ""), state.specs[from]);
+  const fromNode = state.graph.nodes.find((n) => n.id === from);
+  const shape = givesShapeOut(state.ops.get(fromNode ? opKey(fromNode) : ""), state.specs[from]);
   const done = addAfter(state.graph, from, op, shape, { ...starting(op, new Date()), ...params });
   if (typeof done === "string") {
     status(done, "bad");
@@ -748,7 +822,8 @@ export function showScenario(name: string | undefined): void {
 
 /** Saves the twin, then ticks what the saved file says: the server takes no triggers from a request. */
 export async function tick(): Promise<void> {
-  if ((state.dirty || unsavedCopy) && !(await save())) return;
+  // An example opened and not saved yet is in no folder: Tick saves it first.
+  if ((state.dirty || state.copyOf) && !(await save())) return;
   state.busy = true;
   status("Ticking the saved twin…", "busy");
   try {
@@ -767,21 +842,29 @@ export async function tick(): Promise<void> {
   }
 }
 
-const DRAW_HELP = "Click the corners on the map: from the third one it is the shape. Enter or a double click ends it, Escape drops it.";
+/** How to draw each kind of shape on the map. */
+const DRAW_HELP: Record<ShapeKind, string> = {
+  area: "Click the corners on the map: from the third one it is the shape. Enter or a double click ends it, Escape drops it.",
+  line: "Click the corners of the line on the map: from the second one it is the line. Enter or a double click ends it, Escape drops it.",
+  point: "Click each point on the map. Enter or a double click ends it, Escape drops it.",
+};
 
 async function drawn(id?: string, onShape?: (p: unknown) => void): Promise<unknown> {
   if (!map) return undefined;
-  Object.assign(state, { drawing: true, drawingFor: id });
-  status(DRAW_HELP, "busy");
-  const polygon = await map.draw(onShape);
+  const n = state.graph.nodes.find((m) => m.id === id);
+  const kind = DRAWN[n?.op ?? ""] ?? "area";
+  Object.assign(state, { drawing: true, drawingFor: id, drawingKind: kind });
+  status(DRAW_HELP[kind], "busy");
+  const polygon = await map.draw(kind, onShape);
   Object.assign(state, { drawing: false, drawingFor: undefined });
   emit();
   return polygon;
 }
 
 /**
- * A polygon drawn on the map into a node's field. It is there from the third corner on, and
- * each corner after that updates it; Escape puts back what was there before (one undo step).
+ * A polygon, a line or points (as the node draws) drawn on the map into a node's field. It is
+ * there once it is one, and each corner after that updates it; Escape puts back what was there
+ * before (one undo step).
  */
 export async function drawField(id: string, param: string): Promise<void> {
   const before = state.graph;
@@ -831,10 +914,10 @@ export async function add(op: string, client?: Point): Promise<void> {
   if (op === HTTP_IN || op === HTTP_OUT) return addCard(op === HTTP_IN ? "in" : "out", place);
   if (op in SIDES) return addSide(op as SideOp, place);
   const doc = state.ops.get(op);
-  if (op === "core/shape@1") {
+  if (op in DRAWN) {
     let [graph, id] = addNode(state.graph, op, {});
     // The first field is called `field`.
-    if (id === "shape" && !graph.nodes.some((n) => n.id === "field")) {
+    if (op === "core/shape@1" && id === "shape" && !graph.nodes.some((n) => n.id === "field")) {
       const named = rename(graph, id, "field");
       if (typeof named !== "string") [graph, id] = [named, "field"];
     }
@@ -844,7 +927,10 @@ export async function add(op: string, client?: Point): Promise<void> {
   }
   // Added after what it can read: the selected node, else the only shape there is.
   if (doc) {
-    const shapeOf = (id: string) => givesShapeOut(state.ops.get(state.graph.nodes.find((n) => n.id === id)?.op ?? ""), state.specs[id]);
+    const shapeOf = (id: string) => {
+      const n = state.graph.nodes.find((m) => m.id === id);
+      return givesShapeOut(state.ops.get(n ? opKey(n) : ""), state.specs[id]);
+    };
     const shapes = state.graph.nodes.filter((n) => shapeOf(n.id)).map((n) => n.id);
     const fits = (id: string | undefined) => id !== undefined && nextOps([doc], shapeOf(id)).length > 0;
     const from = [state.selected, shapes.length === 1 ? shapes[0] : undefined].find(fits);
@@ -1216,27 +1302,66 @@ export function wire(from: string, to: string): void {
 }
 
 /** The node Ctrl+C took, as it was then; Ctrl+V adds a copy of it without its links. */
-let copied: IrNode | undefined;
+let copied: IrNode[] = [];
 let copiedAt: Point | undefined;
 
-export function copy(id: string): void {
-  const n = state.graph.nodes.find((m) => m.id === id);
-  if (!n) return;
-  copied = structuredClone(n);
-  copiedAt = editor.at.get(id);
-  status(`Copied ${id}. Paste it with ${navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+"}V.`);
+const MOD = navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+";
+
+/** The steps the keys act on: the ones picked together, else the one selected. */
+function acted(): string[] {
+  if (state.picked.length) return state.picked;
+  return state.selected && node(state.graph, state.selected) ? [state.selected] : [];
 }
 
+/** Steps `ids` (the one selected when none are given) kept to paste. */
+export function copy(ids: string | string[] = acted()): void {
+  const want = new Set(typeof ids === "string" ? [ids] : ids);
+  const nodes = state.graph.nodes.filter((m) => want.has(m.id));
+  if (!nodes.length) return;
+  copied = structuredClone(nodes);
+  copiedAt = editor.at.get(nodes[0].id);
+  const what = nodes.length > 1 ? `${nodes.length} steps` : nodes[0].id;
+  status(`Copied ${what}. Paste with ${MOD}V.`);
+}
+
+/** The steps copied added again, a little down and right of where they were, and picked. */
 export function paste(): void {
-  if (!copied) return;
-  const [graph, id] = pasteNode(state.graph, copied);
+  if (!copied.length) return;
+  const [graph, ids] = pasteNodes(state.graph, copied);
   const from = copiedAt ?? editor.centre();
-  let at = { x: from.x + 30, y: from.y + 30 };
-  while ([...editor.at.values()].some((p) => Math.abs(p.x - at.x) < 10 && Math.abs(p.y - at.y) < 10)) at = { x: at.x + 30, y: at.y + 30 };
-  editor.at.set(id, at);
+  let shift = 30;
+  while ([...editor.at.values()].some((p) => Math.abs(p.x - from.x - shift) < 10 && Math.abs(p.y - from.y - shift) < 10)) shift += 30;
+  copied.forEach((c, i) => {
+    const p = editor.at.get(c.id) ?? from;
+    editor.at.set(ids[i], { x: p.x + shift, y: p.y + shift });
+  });
   remember(editor.at);
-  change(graph, id);
-  status(`Pasted ${id}, a copy of ${copied.id} without its inputs. Connect it to use it.`, "ok");
+  if (ids.length > 1) {
+    change(graph, null);
+    state.picked = ids;
+    emit();
+    status(`Pasted ${ids.length} steps, wired among them as they were. Connect them to use them.`, "ok");
+  } else {
+    change(graph, ids[0]);
+    status(`Pasted ${ids[0]}, a copy of ${copied[0].id} without its inputs. Connect it to use it.`, "ok");
+  }
+}
+
+/** The steps picked together removed in one change (one undo step). */
+function removePicked(): void {
+  let graph = state.graph;
+  for (const id of state.picked) if (node(graph, id)) graph = removeNode(graph, id);
+  state.picked = [];
+  change(graph, null);
+}
+
+/** Every step on screen picked, to copy, delete or group them. */
+function pickAll(): void {
+  state.picked = shown().graph.nodes.map((n) => n.id);
+  state.selected = undefined;
+  state.edge = undefined;
+  status(`${state.picked.length} steps picked.`);
+  emit();
 }
 
 /**
@@ -1300,18 +1425,209 @@ export function history(back: boolean): void {
   const g = from.pop();
   if (!g) return;
   to.push(state.graph);
+  // Undoing the opening of a group closes it: the graph before had it closed.
+  while (back && state.inside.length && undo.length < state.inside.at(-1)!.depth) state.inside.pop();
   change(g, undefined, false);
+}
+
+// --- groups --------------------------------------------------------------------------------
+
+/** Node `id` joins the nodes picked together (with the one selected, if any), or leaves them. */
+export function pick(id: string): void {
+  if (!state.picked.length && state.selected && state.selected !== id && node(state.graph, state.selected)) state.picked = [state.selected];
+  state.picked = state.picked.includes(id) ? state.picked.filter((p) => p !== id) : [...state.picked, id];
+  state.selected = undefined;
+  state.edge = undefined;
+  status(
+    state.picked.length > 1
+      ? `${state.picked.length} nodes picked: Group (${navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+"}G) puts them in one node.`
+      : "Shift+click more nodes to put them in a group.",
+  );
+  emit();
+}
+
+/** The nodes picked put in one group, which takes the id of their result; double-click opens it. */
+export async function groupPicked(title?: string): Promise<void> {
+  const ids = state.picked;
+  if (ids.length < 1) return;
+  try {
+    const graph = await api.group(toIr(state.graph), ids, title);
+    const made = graph.nodes.find((n) => n.op === GROUP && ids.includes(n.id));
+    state.picked = [];
+    change(graph, made?.id ?? null);
+    status(`Put ${ids.length} nodes in the group ${made?.id ?? ""}: double-click it to open it, Split puts them back.`, "ok");
+  } catch (e) {
+    refused(e);
+    emit();
+  }
+}
+
+/** Names group `id` `title` (its `steps.title`); an empty one leaves it to the engine's. */
+export function retitleGroup(id: string, title: string): void {
+  const to = title.trim();
+  const write = (steps: Record<string, unknown>) => {
+    if (to) steps.title = to;
+    else delete steps.title;
+  };
+  // An open group keeps its steps aside until it closes: the name goes in with them.
+  const level = state.inside.find((l) => l.id === id);
+  if (level) {
+    const node = level.inside.node as { steps?: Record<string, unknown> };
+    node.steps = { ...node.steps };
+    write(node.steps);
+    level.title = to || id;
+    state.dirty = true;
+    status(`Renamed the group ${id}: ${level.title}.`, "ok");
+    emit();
+    return;
+  }
+  const n = state.graph.nodes.find((x) => x.id === id);
+  if (!n || n.op !== GROUP) return;
+  const steps = { ...n.steps };
+  write(steps);
+  const doc = state.ops.get(`group:${id}`);
+  if (doc && to) state.ops.set(`group:${id}`, { ...doc, title: to });
+  change({ ...state.graph, nodes: state.graph.nodes.map((x) => (x === n ? { ...x, steps } : x)) });
+}
+
+/** Opens group `id`: the canvas shows its steps, as nodes of the twin to run and change. */
+export async function enterGroup(id: string): Promise<void> {
+  const title = state.ops.get(`group:${id}`)?.title ?? id;
+  const wasDirty = state.dirty;
+  try {
+    const { graph, inside } = await api.enter(toIr(state.graph), id);
+    const names = (inside.names ?? {}) as Record<string, string>;
+    const ids = Object.values(names);
+    undo.push(state.graph);
+    redo.length = 0;
+    const level: Level = { id, title, inside, ids, depth: undo.length, outside: new Map() };
+    state.inside.push(level);
+    state.picked = [];
+    const groupAt = editor.at.get(id);
+    change(graph, null, false);
+    // The steps where they were last time; otherwise laid out afresh, with what they read.
+    const { graph: seen, ports } = shown();
+    if (groupAt) level.outside.set(id, groupAt);
+    for (const p of ports ?? []) {
+      const at = editor.at.get(p);
+      if (at) level.outside.set(p, at);
+    }
+    const known = Object.entries(names).every(([step, as]) => {
+      const at = insideAt.get(`${id}/${step}`);
+      if (at) editor.at.set(as, at);
+      return at !== undefined;
+    });
+    for (const p of ports ?? []) {
+      const at = insideAt.get(`${id}/<${p}`);
+      if (at && known) editor.at.set(p, at);
+    }
+    if (!known) {
+      const kept = new Map(editor.at);
+      editor.place(seen, true);
+      for (const [k, at] of kept) if (!seen.nodes.some((n) => n.id === k)) editor.at.set(k, at);
+    }
+    remember(editor.at);
+    if (!wasDirty) markSaved();
+    // Once the canvas draws what the group shows.
+    editor.fitNext = true;
+    status(`Inside ${title}: its ${ids.length} steps. Back (Esc) closes it again.`, "ok");
+  } catch (e) {
+    refused(e, id);
+    emit();
+  }
+}
+
+/** Closes the group open last: its steps, and the nodes added to it, go back in it. */
+export async function leaveGroup(): Promise<void> {
+  const top = state.inside.at(-1);
+  if (!top) return;
+  const wasDirty = state.dirty;
+  try {
+    const graph = await closeLevel(toIr(state.graph), top);
+    // Each step's place inside, under its name in the group.
+    const names = (top.inside.names ?? {}) as Record<string, string>;
+    const stepOf = new Map(Object.entries(names).map(([step, as]) => [as, step]));
+    for (const as of top.ids) {
+      const at = editor.at.get(as);
+      if (at) insideAt.set(`${top.id}/${stepOf.get(as) ?? as}`, at);
+    }
+    // What it reads from outside, where it was drawn inside.
+    for (const p of shown().ports ?? []) {
+      const at = editor.at.get(p);
+      if (at) insideAt.set(`${top.id}/<${p}`, at);
+    }
+    state.inside.pop();
+    for (const [k, at] of top.outside) editor.at.set(k, at);
+    change(graph, top.id);
+    remember(editor.at);
+    if (!wasDirty) markSaved();
+    // Once the canvas draws what the group shows.
+    editor.fitNext = true;
+    status(state.inside.length ? `Back in ${state.inside.at(-1)!.title}.` : "Back in the twin.", "ok");
+  } catch (e) {
+    refused(e, top.id);
+    emit();
+  }
+}
+
+function closeLevel(graph: Graph, level: Level): Promise<Graph> {
+  const there = new Set(graph.nodes.map((n) => n.id));
+  return api.leave(graph, level.inside, level.ids.filter((i) => there.has(i)));
+}
+
+/** The twin with every group open closed again: what is saved and sent. */
+async function closed(): Promise<Graph> {
+  let graph = toIr(state.graph);
+  for (const level of [...state.inside].reverse()) graph = await closeLevel(graph, level);
+  return graph;
+}
+
+/**
+ * What the canvas shows: the twin, or inside a group its steps and, faded, the nodes outside it
+ * that they read (its inputs and the settings wired into them).
+ */
+export function shown(): { graph: Graph; ports?: string[]; pins?: Record<string, string>; output?: string } {
+  const top = state.inside.at(-1);
+  if (!top) return { graph: state.graph };
+  const steps = new Set(top.ids);
+  const ports = new Set<string>();
+  for (const n of state.graph.nodes) {
+    if (!steps.has(n.id)) continue;
+    for (const i of n.inputs ?? []) if (!steps.has(i)) ports.add(i);
+    for (const v of Object.values(n.params ?? {})) {
+      const from = (v as { from?: unknown } | null)?.from;
+      if (typeof from === "string" && !steps.has(from)) ports.add(from);
+    }
+  }
+  return {
+    graph: { ...state.graph, nodes: state.graph.nodes.filter((n) => steps.has(n.id) || ports.has(n.id)) },
+    ports: [...ports],
+    pins: pinsOf(top),
+    output: top.id,
+  };
+}
+
+/** The group's inputs, by the node outside it each reads: the name each has inside the group. */
+function pinsOf(level: Level): Record<string, string> {
+  const node = level.inside.node as { inputs?: string[]; steps?: { inputs?: string[] } } | undefined;
+  const names = node?.steps?.inputs ?? [];
+  const pins: Record<string, string> = {};
+  (node?.inputs ?? []).forEach((from, i) => {
+    if (names[i] !== undefined) pins[from] = pins[from] ? `${pins[from]}, ${names[i]}` : names[i];
+  });
+  return pins;
 }
 
 // --- files ---------------------------------------------------------------------------------
 
 export async function save(): Promise<boolean> {
   try {
+    const graph = await closed();
     if (state.twinFile) {
-      twinStamp = (await api.saveTwin(toIr(state.graph))).stamp;
+      twinStamp = (await api.saveTwin(graph)).stamp;
       status("Saved, written canonically by the engine.", "ok");
     } else {
-      const { text } = await api.dump(toIr(state.graph));
+      const { text } = await api.dump(graph);
       const a = document.createElement("a");
       a.href = URL.createObjectURL(new Blob([text], { type: "application/yaml" }));
       a.download = "field.twin.yaml";
@@ -1320,7 +1636,7 @@ export async function save(): Promise<boolean> {
       status("Downloaded field.twin.yaml.", "ok");
     }
     markSaved();
-    unsavedCopy = false;
+    state.copyOf = undefined;
     emit();
     return true;
   } catch (e) {
@@ -1347,12 +1663,12 @@ function open(graph: Graph, what: string, file?: string): void {
   undo.length = 0;
   redo.length = 0;
   map?.clear();
-  Object.assign(state, { scenario: undefined, report: undefined, ticked: undefined, debugLog: [] });
+  Object.assign(state, { scenario: undefined, report: undefined, ticked: undefined, debugLog: [], picked: [], inside: [] });
   setSideLoose([]);
   focusShapes = true;
   change(graph, null, false);
   markSaved();
-  unsavedCopy = false;
+  state.copyOf = undefined;
   editor.fit();
   status(`Opened ${what}.`);
 }
@@ -1373,10 +1689,17 @@ export async function openText(text: string, name: string): Promise<void> {
   }
 }
 
+let twinPasted: (text: string) => void = (text) => void openText(text, "the twin from the clipboard");
+
+/** What ⌘V does with a twin pasted (the top bar asks first when there are changes to lose). */
+export function onTwinPasted(go: (text: string) => void): void {
+  twinPasted = go;
+}
+
 /** The twin open as the engine writes it, to send to someone; undefined (said in the status bar) if it cannot. */
 export async function twinText(): Promise<string | undefined> {
   try {
-    return (await api.dump(toIr(state.graph))).text;
+    return (await api.dump(await closed())).text;
   } catch (e) {
     status(e instanceof ApiError ? `${e.error.code}: ${e.error.detail}` : String(e), "bad");
     return undefined;
@@ -1390,6 +1713,15 @@ export async function listTwins(): Promise<void> {
     emit();
   } catch {
     state.twins = undefined;
+  }
+}
+
+/** Shows the server's folder of twins in the file manager (Finder, Explorer...). */
+export async function revealTwins(): Promise<void> {
+  try {
+    await api.revealTwins();
+  } catch (e) {
+    status(e instanceof ApiError ? `${e.error.code}: ${e.error.detail}` : String(e), "bad");
   }
 }
 
@@ -1450,8 +1782,8 @@ export async function openExample(name: string): Promise<void> {
     twinStamp = null;
     state.twinFile = true;
     open(graph, `the example ${name} (Save keeps your copy as ${twins.current})`, twins.current);
-    // Not in the folder until saved, but leaving it untouched loses nothing: the dropdown opens it again.
-    unsavedCopy = true;
+    // Not one of the folder's twins until saved: leaving it loses only the changes, the example stays.
+    state.copyOf = name;
     emit();
   } catch (e) {
     status(e instanceof ApiError ? `${e.error.code}: ${e.error.detail}` : String(e), "bad");
@@ -1527,17 +1859,31 @@ document.addEventListener("keydown", (e) => {
     void save();
   } else if (typing || state.drawing) {
     return;
-  } else if (mod && e.key.toLowerCase() === "z") {
+  } else if (mod && (e.key.toLowerCase() === "z" || e.key.toLowerCase() === "y")) {
+    // ⌘Z back, ⇧⌘Z or Ctrl+Y forward.
     e.preventDefault();
-    history(!e.shiftKey);
-  } else if (mod && e.key.toLowerCase() === "c" && state.selected && !state.edge) {
+    history(e.key.toLowerCase() === "z" && !e.shiftKey);
+  } else if (mod && e.key.toLowerCase() === "g" && state.picked.length) {
+    e.preventDefault();
+    void groupPicked();
+  } else if (mod && e.key.toLowerCase() === "a") {
+    e.preventDefault();
+    pickAll();
+  } else if (mod && "cxd".includes(e.key.toLowerCase()) && acted().length && !state.edge) {
     if (window.getSelection()?.toString()) return;
     e.preventDefault();
-    copy(state.selected);
-  } else if (mod && e.key.toLowerCase() === "v" && copied) {
-    e.preventDefault();
-    paste();
+    const ids = [...acted()];
+    copy(ids);
+    // The system clipboard follows, so ⌘V pastes these steps and not a twin copied before.
+    if (e.key.toLowerCase() !== "d") navigator.clipboard?.writeText(JSON.stringify(copied, null, 2)).catch(() => {});
+    if (e.key.toLowerCase() === "d") paste();
+    else if (e.key.toLowerCase() === "x") {
+      if (state.picked.length) removePicked();
+      else remove(ids[0]);
+      status(`Cut ${ids.length > 1 ? `${ids.length} steps` : ids[0]}. Paste with ${MOD}V.`);
+    }
   } else if (e.key === "Delete" || e.key === "Backspace") {
+    e.preventDefault();
     if (state.edge?.startsWith("side|")) {
       const [, id, port, from] = state.edge.split("|");
       const done = unwireSide(state.graph, state.sideLoose, id, Number(port), from);
@@ -1546,8 +1892,26 @@ document.addEventListener("keydown", (e) => {
     } else if (state.edge) {
       const [to, slot] = state.edge.split(":");
       change(disconnect(state.graph, to, Number(slot)));
-    } else if (state.selected) remove(state.selected);
-  } else if (e.key === "Escape") select(undefined);
+    } else if (state.picked.length) removePicked();
+    else if (state.selected) remove(state.selected);
+  } else if (e.key === "Escape") {
+    if (state.picked.length || state.selected) select(undefined);
+    else if (state.inside.length) void leaveGroup();
+  }
+});
+// ⌘V: a twin copied as text (Share ▸ Copy as text, a chat message) opens; anything else pastes
+// the steps copied here.
+document.addEventListener("paste", (e) => {
+  const typing = (e.target as HTMLElement).closest("input, textarea, select, [contenteditable]");
+  if (typing || state.drawing) return;
+  const text = e.clipboardData?.getData("text/plain") ?? "";
+  if (isTwinText(text)) {
+    e.preventDefault();
+    twinPasted(twinFromText(text));
+  } else if (copied.length) {
+    e.preventDefault();
+    paste();
+  }
 });
 window.addEventListener("beforeunload", (e) => {
   if (state.dirty && state.graph.nodes.length) e.preventDefault();

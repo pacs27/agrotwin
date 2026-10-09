@@ -18,10 +18,20 @@ nodes:
     op: sentinel2/l2a@1
     inputs: [area]
     params: { product: swir16, start: "2026-01-01", end: "2026-02-15", cloud_max: 20, resolution: 10m }
-  - id: ndvi_images
+  # The near-infrared and red bands of the same images, as reflectance; NDVI from them below.
+  - id: nir
     op: sentinel2/l2a@1
     inputs: [area]
-    params: { product: ndvi, start: "2026-01-01", end: "2026-02-15", cloud_max: 20, resolution: 10m }
+    params: { product: nir, start: "2026-01-01", end: "2026-02-15", cloud_max: 20, resolution: 10m }
+  - id: red
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: red, start: "2026-01-01", end: "2026-02-15", cloud_max: 20, resolution: 10m }
+  # NDVI from the two bands, from -1 to 1.
+  - id: ndvi_images
+    op: core/expr@1
+    inputs: [nir, red]
+    params: { expr: "(nir - red) / (nir + red)" }
   - id: blue
     op: core/composite@1
     inputs: [blue_images]

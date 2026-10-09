@@ -89,6 +89,7 @@ fn node(id: &str, op: &str, inputs: &[&str], params: Value) -> Node {
         op: op.to_string(),
         inputs: inputs.iter().map(|s| s.to_string()).collect(),
         params: params.as_object().cloned().unwrap_or_default(),
+        steps: None,
     }
 }
 

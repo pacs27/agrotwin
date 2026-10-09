@@ -1,0 +1,5 @@
+add: true
+specs:
+  tops: {kind: global, variable: region}
+normalized:
+  tops: {touch: corners}

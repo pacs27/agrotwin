@@ -40,6 +40,8 @@ export interface OpDoc {
   /** `shapes`: the ports that take a shape (a field), not a layer with values. */
   /** `either`: the ports that take a shape or a layer alike (the zones of Summarise). */
   inputs: { min: number; max: number | null; names: string[]; shapes?: string[]; either?: string[] };
+  /** An op of several outputs (`openmeteo/daily@1`): each is read as `<node>.<name>`. */
+  outputs?: { name: string; title: string; help: string; units: string; variable: string }[];
   params: Param[];
   /** The group of its sector it is listed under (`satellite`), its provider (`Sentinel-2`), and
    * the other sectors it is listed in too. */
@@ -73,6 +75,8 @@ export interface Variable {
   alias: string;
   id: string;
   units: string;
+  /** CF `cell_methods`: how the variable is summed up over an area and over time (`time: sum` for rain). */
+  cell_methods?: { area?: string | null; time?: string | null };
 }
 
 export interface TriggerDoc {
@@ -134,8 +138,8 @@ export interface Spec {
 
 /** A GeoJSON Polygon or MultiPolygon, as the engine writes a shape. */
 export interface Geometry {
-  type: "Polygon" | "MultiPolygon";
-  coordinates: number[][][] | number[][][][];
+  type: "Polygon" | "MultiPolygon" | "LineString" | "MultiLineString" | "Point" | "MultiPoint";
+  coordinates: number[] | number[][] | number[][][] | number[][][][];
 }
 
 export type Report = Record<string, { computed: number; cached: number }>;
@@ -146,7 +150,12 @@ export interface Added {
   triggers: Trigger[];
   endpoints?: Endpoint[];
   scenarios: Record<string, Record<string, Replacement>>;
+  /** Each group of the graph described as an op, by node id. */
+  groups?: Record<string, OpDoc>;
 }
+
+/** A group opened in the twin: what `leave` needs to put its steps back (the engine's own). */
+export type Inside = Record<string, unknown>;
 
 /** The twin files the server may open: those in the folder of the one it saves to. */
 export interface TwinFiles {
@@ -235,6 +244,15 @@ export const api = {
   dump: (graph: Graph) => call<{ text: string }>("POST", "/api/dump", { graph }),
   /** The graph with flow node `node` split into its steps (the engine's `flow::split`). */
   split: (graph: Graph, node: string) => call<Graph>("POST", "/api/split", { graph, node }),
+  /** The graph with `nodes` put in one group (`core/group@1`), under the id of its result. */
+  group: (graph: Graph, nodes: string[], title?: string, output?: string) =>
+    call<Graph>("POST", "/api/group", { graph, nodes, title, output }),
+  /** Each group of the graph described as an op, by node id, also when the graph has an error. */
+  groups: (graph: Graph) => call<Record<string, OpDoc>>("POST", "/api/groups", { graph }),
+  /** The graph with group `node` opened in place, and what `leave` needs to close it. */
+  enter: (graph: Graph, node: string) => call<{ graph: Graph; inside: Inside }>("POST", "/api/enter", { graph, node }),
+  /** The graph with `nodes` put back in the group `inside` opened. */
+  leave: (graph: Graph, inside: Inside, nodes: string[]) => call<Graph>("POST", "/api/leave", { graph, inside, nodes }),
   twin: () => call<Graph>("GET", "/api/twin"),
   saveTwin: (graph: Graph) => call<{ text: string; stamp: number }>("PUT", "/api/twin", { graph }),
   /** The `.twin.yaml` files in the twin file's folder, and the one open. */
@@ -247,6 +265,8 @@ export const api = {
   newTwin: (name: string) => call<TwinFiles>("POST", "/api/twins/new", { name }),
   /** Opens an example as a new, unsaved twin of the folder: the first Save writes the user's copy. */
   openExample: (name: string) => call<TwinFiles & { graph: Graph }>("POST", "/api/twins/example", { name }),
+  /** Shows the twins' folder in the file manager of the computer serving agrotwin. */
+  revealTwins: () => call<{ folder: string }>("POST", "/api/twins/reveal"),
   /** What the editor shows now, saved or not, for the console's assistant (`agrotwin draft`). */
   putDraft: (draft: { graph: Graph; file?: string; dirty: boolean; selected?: string }) =>
     call<object>("PUT", "/api/draft", draft),

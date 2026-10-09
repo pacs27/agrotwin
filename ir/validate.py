@@ -47,7 +47,7 @@ def validate_graph(graph: dict) -> None:
         index[node["id"]] = i
     for node_id, inputs in deps.items():
         for j, ref in enumerate(inputs):
-            if ref not in deps:
+            if ref.split(".", 1)[0] not in deps:
                 raise GraphError(
                     "UnknownInput",
                     f"/nodes/{index[node_id]}/inputs/{j}",
@@ -62,7 +62,7 @@ def validate_graph(graph: dict) -> None:
             return
         state[node_id] = 1
         for ref in deps[node_id]:
-            visit(ref)
+            visit(ref.split(".", 1)[0])
         state[node_id] = 2
 
     for node_id in deps:

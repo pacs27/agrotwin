@@ -1254,6 +1254,7 @@ fn every_registry_knows_the_connectors_and_describes_them_whole() {
             "copernicus/dem@1",
             "pnoa/lidar@1",
             "pnoa/ortho@1",
+            "pnoa/ortho@2",
             "soil/rosetta@1",
             "soilgrids/texture@1",
         ];
@@ -1449,6 +1450,42 @@ fn pnoa_ortho_counts_the_crowns_of_a_plot() {
     assert_eq!(trees.steps[0].data, vec![inside as f64]);
     assert_eq!(inside, 3 * 5);
 
+    // The tops step by step, as the example has them: the highest around, the pixels that are,
+    // numbered as patches joined at their corners and one point in the middle of each.
+    let by_steps = |east: f64| {
+        let mut n = nodes(east);
+        let at = n.iter().position(|s| s.id == "tops").unwrap();
+        n.splice(
+            at..=at,
+            [
+                json!({"id": "highest", "op": "core/focal@1", "inputs": ["cover"], "params": {"stat": "max", "radius": 8}}),
+                json!({"id": "is_top", "op": "core/expr@1", "inputs": ["cover", "highest"], "params": {"expr": "where(cover >= highest, where(cover >= 0.4, 1, 0), 0)"}}),
+                json!({"id": "patches", "op": "core/regions@1", "inputs": ["is_top"], "params": {"value": 1, "touch": "corners"}}),
+                json!({"id": "tops", "op": "core/region_centres@1", "inputs": ["patches"]}),
+            ]
+            .map(step),
+        );
+        n
+    };
+    for tile in [48, 64, 1024] {
+        let graph =
+            ir::load(&json!({"ir": "agrotwin/1", "nodes": by_steps(x0 + 60.0)}).to_string())
+                .unwrap();
+        let options = Options {
+            plugins: plugins.clone(),
+            tile,
+            ..Options::default()
+        };
+        let all = execute_series(&graph, &HashMap::new(), &["trees"], options).unwrap();
+        assert_eq!(
+            all["trees"].steps[0].data,
+            vec![tops.len() as f64],
+            "tile {tile}"
+        );
+    }
+    let (trees, _) = run(&plugins, by_steps(x0 + 28.0), "trees", None);
+    assert_eq!(trees.steps[0].data, vec![inside as f64]);
+
     // The same steps as one: the built-in flow, reading the photograph over the plot it is given.
     let field = |east: f64| {
         node(
@@ -1497,6 +1534,89 @@ fn pnoa_ortho_counts_the_crowns_of_a_plot() {
 }
 
 /// A VRT of `width` x `height` on `georef` with the given bands.
+/// `pnoa/ortho@2` takes the flight of its `date`'s year, or the latest before it, among those the
+/// service lists over the field; without a date, the latest photograph.
+#[test]
+fn pnoa_ortho_of_a_date_takes_that_years_flight_or_the_one_before() {
+    let (x0, y1, res) = (381360.0, 4168700.0, 0.25);
+    let (width, height) = (40, 40);
+    let georef = Georef {
+        geo_transform: [x0, res, 0.0, y1, 0.0, -res],
+        projection_wkt: "EPSG:25830".into(),
+    };
+    // Each photograph is one colour: its green tells which was read.
+    let photo = |name: &str, green: f64| {
+        let mut sources = String::new();
+        for (k, v) in [green / 2.0, green, green / 4.0].into_iter().enumerate() {
+            let path = format!("/vsimem/ortho2/{name}-band{}.tif", k + 1);
+            write_geotiff(
+                &path,
+                &Raster::new(width, height, vec![v; width * height]).unwrap(),
+                &georef,
+            )
+            .unwrap();
+            sources.push_str(&format!(
+                "<VRTRasterBand dataType=\"Float64\" band=\"{0}\"><SimpleSource><SourceFilename>{path}</SourceFilename><SourceBand>1</SourceBand></SimpleSource></VRTRasterBand>",
+                k + 1
+            ));
+        }
+        let ds = gdal_dataset(width, height, &georef, &sources);
+        agrotwin_gdal::InMemory::new(&format!("/vsimem/ortho2/{name}.tif"), ds.into_bytes())
+            .unwrap()
+    };
+    let _held = [
+        photo("ortho", 200.0),
+        photo("PNOA2016", 60.0),
+        photo("PNOA2019", 100.0),
+    ];
+    let fetch = Recorded {
+        answers: vec![(
+            "/vsimem/ortho2?service=WMS&version=1.3.0&request=GetFeatureInfo".to_string(),
+            json!("<td>Vuelos PNOA</td><td>PNOA 2016</td><td>PNOA 2019</td><td>SIGPAC</td>"),
+        )],
+        ..Recorded::default()
+    };
+    let mut r = Registry::empty();
+    let shared: Arc<dyn Fetch> = Arc::new(fetch.clone());
+    r.register(Arc::new(pnoa::ortho2(
+        "/vsimem/ortho2",
+        "/vsimem/ortho2",
+        shared,
+    )))
+    .unwrap();
+    let plugins = Arc::new(r);
+    let green = |date: Option<&str>| {
+        let mut params = json!({"crs": "EPSG:25830", "bbox": [x0, y1 - 10.0, x0 + 10.0, y1], "product": "green"});
+        if let Some(d) = date {
+            params["date"] = json!(d);
+        }
+        node("green", "pnoa/ortho@2", params)
+    };
+    let centre = |date: Option<&str>| {
+        let (series, _) = run(&plugins, vec![green(date)], "green", None);
+        assert!(series.times.is_empty(), "a photograph has no time");
+        let r = &series.steps[0];
+        r.data[(r.height / 2) * r.width + r.width / 2]
+    };
+    assert_eq!(centre(Some("2019-07-01")), 100.0);
+    assert_eq!(centre(Some("2021-03-01")), 100.0);
+    assert_eq!(centre(Some("2017-12-31")), 60.0);
+    assert_eq!(centre(None), 200.0);
+    // Before the first flight: the error says which is the first.
+    let graph =
+        ir::load(&json!({"ir": "agrotwin/1", "nodes": [green(Some("2010-01-01"))]}).to_string())
+            .unwrap();
+    let options = Options {
+        plugins: plugins.clone(),
+        ..Options::default()
+    };
+    let e = execute_series(&graph, &HashMap::new(), &["green"], options).unwrap_err();
+    assert!(e.to_string().contains("the first is 2016"), "{e}");
+    // The flights over the field are asked at its middle, in longitude and latitude.
+    let asked = fetch.asked.lock().unwrap();
+    assert!(asked.iter().all(|u| u.contains("crs=CRS:84")), "{asked:?}");
+}
+
 fn gdal_dataset(width: usize, height: usize, georef: &Georef, bands: &str) -> String {
     let g = georef.geo_transform;
     format!(

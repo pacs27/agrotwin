@@ -61,7 +61,7 @@ pub struct Graph {
     pub scenarios: BTreeMap<String, Map<String, Value>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Node {
     pub id: String,
@@ -70,6 +70,11 @@ pub struct Node {
     pub inputs: Vec<String>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub params: Map<String, Value>,
+    /// The steps of a group (`core/group@1`), a node made of nodes, as written: its ports, the
+    /// params it sets from outside, its result and its own nodes ([`crate::flow::Flow::group`]).
+    /// A group is copied whole with its node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Value>,
 }
 
 /// Stable error codes shared by every implementation.
@@ -153,6 +158,22 @@ fn is_name(s: &str, dash: bool) -> bool {
 
 fn is_node_id(s: &str) -> bool {
     is_name(s, false)
+}
+
+/// What an input names: a node (`field`), or one output of a node that has several
+/// (`weather.rain`, see [`crate::outputs`]).
+fn is_node_ref(s: &str) -> bool {
+    match s.split_once('.') {
+        Some((node, output)) => is_node_id(node) && is_node_id(output),
+        None => is_node_id(s),
+    }
+}
+
+/// The node an input names: `weather` for `weather.rain`.
+pub fn node_of(reference: &str) -> &str {
+    reference
+        .split_once('.')
+        .map_or(reference, |(node, _)| node)
 }
 
 /// `namespace/name@version`, version a positive integer without leading zero.
@@ -375,43 +396,49 @@ fn check_flow(value: &Value) -> Result<(), GraphError> {
                 .as_array()
                 .is_some_and(|a| a.iter().all(|i| i.as_str().is_some_and(is_node_id))),
             "params" => {
-                let Some(params) = v.as_object() else {
-                    return Err(schema_error(&format!("{at}/params"), "must be an object"));
-                };
-                for (name, p) in params {
-                    let pat = format!("{at}/params/{name}");
-                    let Some(p) = p.as_object().filter(|_| is_node_id(name)) else {
-                        return Err(schema_error(&pat, "must be {set: <node>.<param>}"));
-                    };
-                    if let Some(k) = p.keys().find(|k| !["set", "summary"].contains(&k.as_str())) {
-                        return Err(schema_error(&pat, format!("unexpected property {k:?}")));
-                    }
-                    let target = |s: &Value| {
-                        s.as_str()
-                            .and_then(|s| s.split_once('.'))
-                            .is_some_and(|(n, q)| is_node_id(n) && is_node_id(q))
-                    };
-                    let ok = match p.get("set") {
-                        Some(Value::Array(list)) => !list.is_empty() && list.iter().all(target),
-                        Some(one) => target(one),
-                        None => false,
-                    };
-                    if !ok {
-                        return Err(schema_error(
-                            &format!("{pat}/set"),
-                            "must be <node>.<param>, or a list of them",
-                        ));
-                    }
-                    if p.get("summary").is_some_and(|s| !s.is_string()) {
-                        return Err(schema_error(&format!("{pat}/summary"), "invalid value"));
-                    }
-                }
+                check_flow_params(&format!("{at}/params"), v)?;
                 true
             }
             _ => return Err(schema_error(at, format!("unexpected property {key:?}"))),
         };
         if !fits {
             return Err(schema_error(&format!("{at}/{key}"), "invalid value"));
+        }
+    }
+    Ok(())
+}
+
+/// The `params:` of a flow or a group: each `{set: <node>.<param> | [..], summary}`.
+fn check_flow_params(at: &str, v: &Value) -> Result<(), GraphError> {
+    let Some(params) = v.as_object() else {
+        return Err(schema_error(at, "must be an object"));
+    };
+    for (name, p) in params {
+        let pat = format!("{at}/{name}");
+        let Some(p) = p.as_object().filter(|_| is_node_id(name)) else {
+            return Err(schema_error(&pat, "must be {set: <node>.<param>}"));
+        };
+        if let Some(k) = p.keys().find(|k| !["set", "summary"].contains(&k.as_str())) {
+            return Err(schema_error(&pat, format!("unexpected property {k:?}")));
+        }
+        let target = |s: &Value| {
+            s.as_str()
+                .and_then(|s| s.split_once('.'))
+                .is_some_and(|(n, q)| is_node_id(n) && is_node_id(q))
+        };
+        let ok = match p.get("set") {
+            Some(Value::Array(list)) => !list.is_empty() && list.iter().all(target),
+            Some(one) => target(one),
+            None => false,
+        };
+        if !ok {
+            return Err(schema_error(
+                &format!("{pat}/set"),
+                "must be <node>.<param>, or a list of them",
+            ));
+        }
+        if p.get("summary").is_some_and(|s| !s.is_string()) {
+            return Err(schema_error(&format!("{pat}/summary"), "invalid value"));
         }
     }
     Ok(())
@@ -578,7 +605,7 @@ fn check_node(i: usize, value: &Value) -> Result<(), GraphError> {
     }
     if let Some(key) = node
         .keys()
-        .find(|k| !["id", "op", "inputs", "params"].contains(&k.as_str()))
+        .find(|k| !["id", "op", "inputs", "params", "steps"].contains(&k.as_str()))
     {
         return Err(schema_error(&at, format!("unexpected property {key:?}")));
     }
@@ -600,22 +627,79 @@ fn check_node(i: usize, value: &Value) -> Result<(), GraphError> {
         };
         if let Some(j) = inputs
             .iter()
-            .position(|v| !v.as_str().is_some_and(is_node_id))
+            .position(|v| !v.as_str().is_some_and(is_node_ref))
         {
             return Err(schema_error(
                 &format!("{at}/inputs/{j}"),
-                "must be a node id",
+                "must be a node id, or a node's output (`weather.rain`)",
             ));
         }
     }
     if node.get("params").is_some_and(|p| !p.is_object()) {
         return Err(schema_error(&format!("{at}/params"), "must be an object"));
     }
+    if let Some(steps) = node.get("steps") {
+        check_steps(&format!("{at}/steps"), steps)?;
+    }
+    Ok(())
+}
+
+/// The fields of a group's `steps:`, in the order [`dump`] writes them.
+const STEPS_KEYS: [&str; 7] = [
+    "title", "summary", "help", "inputs", "params", "output", "nodes",
+];
+
+/// The fields of a group's `steps:` and their types, its nodes checked as a graph's are; what
+/// they mean is [`crate::flow`]'s to check.
+fn check_steps(at: &str, value: &Value) -> Result<(), GraphError> {
+    let Some(steps) = value.as_object() else {
+        return Err(schema_error(at, "must be an object"));
+    };
+    for key in ["output", "nodes"] {
+        if !steps.contains_key(key) {
+            return Err(schema_error(
+                at,
+                format!("missing required property {key:?}"),
+            ));
+        }
+    }
+    for (key, v) in steps {
+        let fits = match key.as_str() {
+            "output" => v.as_str().is_some_and(is_node_id),
+            "title" | "summary" | "help" => v.is_string(),
+            "inputs" => v
+                .as_array()
+                .is_some_and(|a| a.iter().all(|i| i.as_str().is_some_and(is_node_id))),
+            "params" => {
+                check_flow_params(&format!("{at}/params"), v)?;
+                true
+            }
+            "nodes" => {
+                let Some(nodes) = v.as_array().filter(|n| !n.is_empty()) else {
+                    return Err(schema_error(
+                        &format!("{at}/nodes"),
+                        "must be an array of at least one node",
+                    ));
+                };
+                for (i, node) in nodes.iter().enumerate() {
+                    check_node(i, node).map_err(|mut e| {
+                        e.r#where = format!("{at}{}", e.r#where);
+                        e
+                    })?;
+                }
+                true
+            }
+            _ => return Err(schema_error(at, format!("unexpected property {key:?}"))),
+        };
+        if !fits {
+            return Err(schema_error(&format!("{at}/{key}"), "invalid value"));
+        }
+    }
     Ok(())
 }
 
 /// What a schema cannot express: unique ids, dangling inputs, cycles.
-fn check_structure(graph: &Graph) -> Result<(), GraphError> {
+pub(crate) fn check_structure(graph: &Graph) -> Result<(), GraphError> {
     let mut index: HashMap<&str, usize> = HashMap::new();
     for (i, node) in graph.nodes.iter().enumerate() {
         if index.insert(&node.id, i).is_some() {
@@ -630,7 +714,7 @@ fn check_structure(graph: &Graph) -> Result<(), GraphError> {
         if let Some(j) = node
             .inputs
             .iter()
-            .position(|r| !index.contains_key(r.as_str()))
+            .position(|r| !index.contains_key(node_of(r)))
         {
             return Err(GraphError::new(
                 Code::UnknownInput,
@@ -666,7 +750,7 @@ fn visit(
     }
     state[at] = 1;
     for input in &graph.nodes[at].inputs {
-        visit(graph, index, state, index[input.as_str()])?;
+        visit(graph, index, state, index[node_of(input)])?;
     }
     state[at] = 2;
     Ok(())
@@ -695,7 +779,7 @@ pub fn in_dependency_order(graph: &Graph) -> Graph {
             return;
         }
         for input in &g.nodes[i].inputs {
-            walk(g, index, index[input.as_str()], done, order);
+            walk(g, index, index[node_of(input)], done, order);
         }
         // A setting wired into a param comes before the node, as an input does.
         let wired: Vec<usize> = crate::setting::sources(&g.nodes[i])
@@ -769,37 +853,7 @@ pub fn dump(graph: &Graph) -> String {
         }
     }
     out += "\nnodes:\n";
-    for node in &graph.nodes {
-        let mut fields = vec![("id", scalar(&node.id)), ("op", scalar(&node.op))];
-        if !node.inputs.is_empty() {
-            let inputs: Vec<String> = node.inputs.iter().map(|i| scalar(i)).collect();
-            fields.push(("inputs", format!("[{}]", inputs.join(", "))));
-        }
-        let params = (!node.params.is_empty()).then(|| flow(&Value::Object(node.params.clone())));
-        if let Some(p) = &params {
-            fields.push(("params", p.clone()));
-        }
-        let line: Vec<String> = fields.iter().map(|(k, v)| format!("{k}: {v}")).collect();
-        let line = format!("  - {{ {} }}", line.join(", "));
-        if line.len() <= WIDTH {
-            out += &line;
-            out.push('\n');
-            continue;
-        }
-        for (n, (key, value)) in fields.iter().enumerate() {
-            let lead = if n == 0 { "  - " } else { "    " };
-            let one = format!("{lead}{key}: {value}");
-            if *key != "params" || one.len() <= WIDTH {
-                out += &one;
-                out.push('\n');
-                continue;
-            }
-            out += "    params:\n";
-            for (k, v) in &node.params {
-                out += &format!("      {}: {}\n", scalar(k), flow(v));
-            }
-        }
-    }
+    out += &dump_nodes(&graph.nodes, "  ");
     for (name, items, keys) in [
         ("triggers", &graph.triggers, &TRIGGER_KEYS[..]),
         ("endpoints", &graph.endpoints, &ENDPOINT_KEYS[..]),
@@ -821,6 +875,67 @@ pub fn dump(graph: &Graph) -> String {
                 scalar(name),
                 flow(&Value::Object(replace.clone()))
             );
+        }
+    }
+    out
+}
+
+/// `nodes` as a YAML list indented by `pad`: a node on one flow line when it fits in [`WIDTH`],
+/// otherwise one field per line, and a group's `steps:` as a block, its nodes the same way.
+fn dump_nodes(nodes: &[Node], pad: &str) -> String {
+    let mut out = String::new();
+    for node in nodes {
+        let mut fields = vec![("id", scalar(&node.id)), ("op", scalar(&node.op))];
+        if !node.inputs.is_empty() {
+            let inputs: Vec<String> = node.inputs.iter().map(|i| scalar(i)).collect();
+            fields.push(("inputs", format!("[{}]", inputs.join(", "))));
+        }
+        let params = (!node.params.is_empty()).then(|| flow(&Value::Object(node.params.clone())));
+        if let Some(p) = &params {
+            fields.push(("params", p.clone()));
+        }
+        let line: Vec<String> = fields.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+        let line = format!("{pad}- {{ {} }}", line.join(", "));
+        if line.len() <= WIDTH && node.steps.is_none() {
+            out += &line;
+            out.push('\n');
+            continue;
+        }
+        for (n, (key, value)) in fields.iter().enumerate() {
+            let lead = if n == 0 { "- " } else { "  " };
+            let one = format!("{pad}{lead}{key}: {value}");
+            if *key != "params" || one.len() <= WIDTH {
+                out += &one;
+                out.push('\n');
+                continue;
+            }
+            out += &format!("{pad}  params:\n");
+            for (k, v) in &node.params {
+                out += &format!("{pad}    {}: {}\n", scalar(k), flow(v));
+            }
+        }
+        if let Some(Value::Object(steps)) = &node.steps {
+            out += &format!("{pad}  steps:\n");
+            let order = |k: &str| STEPS_KEYS.iter().position(|o| *o == k);
+            let mut fields: Vec<(&String, &Value)> = steps.iter().collect();
+            fields.sort_by_key(|(k, _)| order(k));
+            for (key, value) in fields {
+                match (key.as_str(), value) {
+                    ("nodes", Value::Array(_)) => {
+                        let inner: Vec<Node> =
+                            serde_json::from_value(value.clone()).unwrap_or_default();
+                        out += &format!("{pad}    nodes:\n");
+                        out += &dump_nodes(&inner, &format!("{pad}      "));
+                    }
+                    ("params", Value::Object(params)) if !params.is_empty() => {
+                        out += &format!("{pad}    params:\n");
+                        for (name, p) in params {
+                            out += &format!("{pad}      {}: {}\n", scalar(name), flow(p));
+                        }
+                    }
+                    (_, v) => out += &format!("{pad}    {}: {}\n", scalar(key), flow(v)),
+                }
+            }
         }
     }
     out

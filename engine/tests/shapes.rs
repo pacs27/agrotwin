@@ -235,3 +235,148 @@ fn shapes_and_values_do_not_mix() {
     let e = run(vec![plot], "plot").unwrap_err();
     assert!(e.detail.contains("is a shape"), "{e}");
 }
+
+#[test]
+fn points_are_cut_to_a_shape_and_a_headland_is_a_shrunk_field() {
+    // A reading in the middle, one 9 m from the west edge and one outside the field.
+    let points = json!([[-3.0, 37.95], [-3.0009, 37.95], [-3.002, 37.95]]);
+    let nodes = |cut_to: &str| {
+        vec![
+            node("plot", "core/shape@1", &[], json!({"geometry": field()})),
+            node(
+                "inner",
+                "core/buffer@1",
+                &["plot"],
+                json!({"distance": "-15 m"}),
+            ),
+            node(
+                "harvest",
+                "core/input@1",
+                &[],
+                json!({"units": "kg/ha", "crs": "EPSG:4326", "points": points}),
+            ),
+            node("cut", "core/mask@1", &["harvest", cut_to], json!({})),
+        ]
+    };
+    let added = add(&nodes("plot")).unwrap();
+    assert_eq!(
+        added.spec("cut").unwrap().points,
+        added.spec("harvest").unwrap().points
+    );
+    let values = agrotwin_engine::exec::Raster::new(3, 1, vec![5000.0, 6000.0, 7000.0]).unwrap();
+    let cut = |to: &str| {
+        let graph = ir::load(&json!({"ir": "agrotwin/1", "nodes": nodes(to)}).to_string()).unwrap();
+        let inputs = HashMap::from([("harvest".to_string(), values.clone())]);
+        let options = Options {
+            plugins: plugins(),
+            tile: 1,
+            ..Options::default()
+        };
+        let mut out = agrotwin_engine::exec::execute(&graph, &inputs, &["cut"], options).unwrap();
+        out.remove("cut").unwrap().data
+    };
+    let field_only = cut("plot");
+    assert_eq!(field_only[..2], [5000.0, 6000.0]);
+    assert!(field_only[2].is_nan());
+    // 15 m in from the edge, the reading of the headland goes too.
+    let headland_off = cut("inner");
+    assert_eq!(headland_off[0], 5000.0);
+    assert!(headland_off[1].is_nan() && headland_off[2].is_nan());
+}
+
+#[test]
+fn points_and_lines_are_drawn_and_grow_into_areas() {
+    let probes = node(
+        "probes",
+        "core/points@1",
+        &[],
+        json!({"geometry": {"type": "Feature", "properties": {}, "geometry": {
+            "type": "MultiPoint", "coordinates": [[-3.0, 37.95], [-3.0005, 37.9505]]
+        }}}),
+    );
+    let hedge = node(
+        "hedge",
+        "core/lines@1",
+        &[],
+        json!({"geometry": {"type": "MultiLineString", "coordinates": [[[-3.001, 37.949], [-2.999, 37.949]]]}}),
+    );
+    let around = node(
+        "around",
+        "core/buffer@1",
+        &["probes"],
+        json!({"distance": 5}),
+    );
+    let strip = node(
+        "strip",
+        "core/buffer@1",
+        &["hedge"],
+        json!({"distance": "3m"}),
+    );
+    let s = add(&[probes, hedge, around, strip]).unwrap();
+    let shape = |id: &str| s.spec(id).unwrap().shape.clone().unwrap();
+    assert_eq!(shape("probes")["type"], "MultiPoint");
+    // One line is written as a LineString.
+    assert_eq!(shape("hedge")["type"], "LineString");
+    assert_eq!(s.spec("around").unwrap().kind, Kind::Shape);
+    assert_eq!(shape("around")["type"], "MultiPolygon");
+    assert_eq!(shape("strip")["type"], "Polygon");
+}
+
+#[test]
+fn a_line_is_not_a_field_and_has_no_inside_to_shrink() {
+    let hedge = || {
+        node(
+            "hedge",
+            "core/lines@1",
+            &[],
+            json!({"geometry": {"type": "LineString", "coordinates": [[-3.001, 37.949], [-2.999, 37.949]]}}),
+        )
+    };
+    let e = add(&[hedge(), et0(&["hedge"], json!({}))]).unwrap_err();
+    assert_eq!(e.code, Code::WrongInputKind);
+    assert!(e.detail.contains("is lines"), "{e}");
+    assert!(e.fix[0].contains("core/buffer@1"), "{e}");
+    let shrink = node(
+        "in",
+        "core/buffer@1",
+        &["hedge"],
+        json!({"distance": "-2m"}),
+    );
+    let e = add(&[hedge(), shrink]).unwrap_err();
+    assert!(e.fix[0].contains("positive"), "{e}");
+    // A polygon where points are drawn is refused with what to write.
+    let wrong = node("p", "core/points@1", &[], json!({"geometry": field()}));
+    let e = add(&[wrong]).unwrap_err();
+    assert_eq!(e.code, Code::InvalidParam);
+    assert!(e.fix[0].contains("Point"), "{e}");
+}
+
+#[test]
+fn outlines_centres_and_closed_lines() {
+    let plot = node("plot", "core/shape@1", &[], json!({"geometry": field()}));
+    let edge = node("edge", "core/polygons_to_lines@1", &["plot"], json!({}));
+    let back = node("back", "core/lines_to_polygons@1", &["edge"], json!({}));
+    let middle = node("middle", "core/centroids@1", &["plot"], json!({}));
+    let s = add(&[plot, edge, back, middle]).unwrap();
+    let shape = |id: &str| s.spec(id).unwrap().shape.clone().unwrap();
+    assert_eq!(shape("edge")["type"], "LineString");
+    assert_eq!(shape("edge")["coordinates"].as_array().unwrap().len(), 5);
+    assert_eq!(shape("back"), field());
+    let c = &shape("middle");
+    assert_eq!(c["type"], "Point");
+    let (x, y) = (
+        c["coordinates"][0].as_f64().unwrap(),
+        c["coordinates"][1].as_f64().unwrap(),
+    );
+    assert!((x + 3.0).abs() < 1e-5 && (y - 37.95).abs() < 1e-5, "{c}");
+    // A line of two corners closes into no area.
+    let two = node(
+        "two",
+        "core/lines@1",
+        &[],
+        json!({"geometry": {"type": "LineString", "coordinates": [[-3.001, 37.949], [-2.999, 37.949]]}}),
+    );
+    let closed = node("closed", "core/lines_to_polygons@1", &["two"], json!({}));
+    let e = add(&[two, closed]).unwrap_err();
+    assert_eq!(e.code, Code::EmptyShape);
+}

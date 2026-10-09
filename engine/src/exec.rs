@@ -294,6 +294,8 @@ struct Run<'a> {
     kept: HashMap<usize, Raster>,
     /// The points and what to remove of each `core/clean@1` node, by node index.
     cleans: HashMap<usize, (Vec<Point>, Cleaning)>,
+    /// Whether each point of a `core/mask@1` node over points is inside its shape, by node index.
+    point_masks: HashMap<usize, Vec<bool>>,
     /// The statistic of each `core/aggregate@1` node over space, by node index.
     stats: HashMap<usize, String>,
     /// The shape each `core/mask@1` node keeps (and each per-zone aggregate over one shape sums
@@ -385,6 +387,7 @@ pub fn execute(
     let mut samples = HashMap::new();
     let mut reprojections = HashMap::new();
     let mut cleans = HashMap::new();
+    let mut point_masks = HashMap::new();
     let mut stats = HashMap::new();
     let mut masks = HashMap::new();
     let mut tables = HashMap::new();
@@ -420,7 +423,11 @@ pub fn execute(
             continue;
         }
         if node.op == "core/mask@1" {
-            masks.insert(i, mask_of(node, &specs[&node.id])?);
+            if let Some(points) = &specs[&node.id].points {
+                point_masks.insert(i, points_inside(node, points, &specs[&node.id])?);
+            } else {
+                masks.insert(i, mask_of(node, &specs[&node.id])?);
+            }
             continue;
         }
         if node.op == "core/clean@1" {
@@ -640,6 +647,7 @@ pub fn execute(
         inputs,
         kept,
         cleans,
+        point_masks,
         stats,
         masks,
         tables,
@@ -785,6 +793,22 @@ fn lowered(graph: &Graph, want: &[&str], options: &Options) -> Result<Graph, Err
         .add_graph(&graph)?;
     if let Some(id) = want
         .iter()
+        .find(|id| specs.get(**id).is_some_and(|s| s.kind == Kind::Outputs))
+    {
+        let mut names: Vec<&str> = specs
+            .keys()
+            .filter(|k| k.strip_prefix(*id).is_some_and(|r| r.starts_with('.')))
+            .map(String::as_str)
+            .collect();
+        names.sort();
+        return Err(error(
+            Code::UnknownOutput,
+            format!("`{id}` has several outputs, and no values of its own"),
+            format!("ask for one of them: {}", names.join(", ")),
+        ));
+    }
+    if let Some(id) = want
+        .iter()
         .find(|id| specs.get(**id).is_some_and(|s| s.kind == Kind::Shape))
     {
         return Err(error(
@@ -794,6 +818,7 @@ fn lowered(graph: &Graph, want: &[&str], options: &Options) -> Result<Graph, Err
         ));
     }
     let mut graph = crate::flow::expand(&graph, &options.plugins);
+    crate::outputs::lower(&mut graph, want);
     crate::live::lower(&mut graph);
     let now = options.now.unwrap_or_else(crate::time::now);
     crate::connectors::resolve_relative(&mut graph, now);
@@ -824,6 +849,24 @@ fn mask_of(node: &Node, spec: &Spec) -> Result<(crate::field::Boundary, grid::Bb
     };
     let res = Grid::new(b, r).expect("checked by graph.add").res;
     Ok((projected, *b, res))
+}
+
+/// Whether each of `points` (in the CRS of `spec`) is inside the shape of mask `node`.
+fn points_inside(node: &Node, points: &[Point], spec: &Spec) -> Result<Vec<bool>, Error> {
+    let value = node.params.get("boundary").expect("lowered or written");
+    let (boundary, _) = crate::field::Boundary::read(value).expect("checked by graph.add");
+    let crs = spec.crs.as_deref().expect("checked by graph.add");
+    let projected = boundary.to_crs(crs).map_err(|(detail, fix)| {
+        error(
+            Code::BadInput,
+            format!("cannot cut `{}` to its shape: {detail}", node.id),
+            fix,
+        )
+    })?;
+    Ok(points
+        .iter()
+        .map(|p| projected.contains(p[0], p[1]))
+        .collect())
 }
 
 /// The statistic of a `core/aggregate@1` node over space: its `stat`, or the catalog's for its
@@ -894,6 +937,15 @@ fn node_shapes(
                 Some((r.width, r.height))
             }
             // A per-zone result back on its zones' grid: the zones' size.
+            "core/zones_to_map@1" => visit(
+                index[node.inputs[1].as_str()],
+                graph,
+                index,
+                inputs,
+                specs,
+                plugins,
+                memo,
+            )?,
             "core/on@2" if specs[&node.inputs[0]].kind == Kind::Reduce => visit(
                 index[node.inputs[1].as_str()],
                 graph,
@@ -1235,6 +1287,7 @@ fn as_input(node: &Node, spec: &Spec) -> Node {
         op: "core/input@1".to_string(),
         inputs: vec![],
         params,
+        steps: None,
     }
 }
 
@@ -1565,7 +1618,7 @@ fn has_temporal_above(
 /// `g` cut down to the given node ids, in their original order.
 /// A per-zone result (`core/aggregate@1` over space) that another node reads, a threshold on a
 /// field's mean say, runs first on its own and is bound as an input holding one value per zone,
-/// as `execute_series` does with time aggregates; then the graph runs with it. `core/on@2` reads
+/// as `execute_series` does with time aggregates; then the graph runs with it. `core/zones_to_map@1` (or `core/on@2`) reads
 /// a per-zone result back on its zones' grid by itself and needs none of this. `None` when no
 /// node reads a per-zone result.
 fn stage_per_zone(
@@ -1612,10 +1665,10 @@ fn stage_per_zone(
     let read_as_values = |id: &str| {
         graph.nodes.iter().any(|n| {
             needed.contains(&n.id)
-                && n.inputs
-                    .iter()
-                    .enumerate()
-                    .any(|(j, input)| input == id && !(n.op == "core/on@2" && j == 0))
+                && n.inputs.iter().enumerate().any(|(j, input)| {
+                    input == id
+                        && !(matches!(n.op.as_str(), "core/on@2" | "core/zones_to_map@1") && j == 0)
+                })
         })
     };
     let Some(agg) = graph
@@ -1646,6 +1699,7 @@ fn stage_per_zone(
         op: "core/input@1".into(),
         inputs: vec![],
         params,
+        steps: None,
     };
     let mut bound = inputs.clone();
     bound.insert(agg.id.clone(), values.clone());
@@ -2271,6 +2325,15 @@ impl Run<'_> {
                 vec![v; w * h]
             }
             "core/input@1" => window(&self.inputs[&node.id], region),
+            "core/mask@1" if self.point_masks.contains_key(&i) => {
+                // Points are a row: the region's columns are its points.
+                let a = self.eval(self.index[node.inputs[0].as_str()], region, cache)?;
+                let inside = &self.point_masks[&i][region.x0..region.x1];
+                a.iter()
+                    .zip(inside)
+                    .map(|(&v, &keep)| if keep { v } else { f64::NAN })
+                    .collect()
+            }
             "core/mask@1" => {
                 let a = self.eval(self.index[node.inputs[0].as_str()], region, cache)?;
                 let mut values = a.to_vec();
@@ -2611,7 +2674,12 @@ impl Run<'_> {
     fn is_global(&self, i: usize) -> bool {
         let node = &self.graph.nodes[i];
         match node.op.as_str() {
-            "core/clean@1" | "core/management_zones@1" | "core/regions@1" => true,
+            "core/clean@1"
+            | "core/outliers@1"
+            | "core/zones_to_map@1"
+            | "core/management_zones@1"
+            | "core/regions@1"
+            | "core/region_centres@1" => true,
             op if crate::code::is_code(op) => true,
             op if self.plugins.get(op).is_some_and(|o| o.whole()) => true,
             "core/on@1" | "core/on@2" => self
@@ -2702,6 +2770,11 @@ impl Run<'_> {
                 let layers: Vec<&[f64]> = cols.iter().map(|c| c.as_slice()).collect();
                 crate::code::run(node, &layers, w, h, &self.specs[&node.id])?
             }
+            "core/outliers@1" => {
+                let input = self.whole_inputs(node, self.shape(i))?;
+                let k = node.params.get("k").and_then(serde_json::Value::as_f64);
+                crate::points::outliers(&input[0], k.unwrap_or(1.5))
+            }
             "core/clean@1" => {
                 let (points, how) = &self.cleans[&i];
                 let input = self.whole_inputs(node, self.shape(i))?;
@@ -2723,7 +2796,14 @@ impl Run<'_> {
                     .unwrap_or(0.0);
                 let pixel = graph::pixel_area_m2(&self.specs[&node.id]).unwrap_or(1.0);
                 let min_pixels = (min_area / pixel).ceil() as usize;
-                crate::rasterops::regions(&input[0], w, h, value, min_pixels)
+                let corners =
+                    node.params.get("touch").and_then(serde_json::Value::as_str) == Some("corners");
+                crate::rasterops::regions(&input[0], w, h, value, min_pixels, corners)
+            }
+            "core/region_centres@1" => {
+                let (w, h) = self.shape(i);
+                let input = self.whole_inputs(node, (w, h))?;
+                crate::rasterops::region_centres(&input[0], w)
             }
             "core/management_zones@1" => {
                 let cols = self.whole_inputs(node, self.shape(i))?;

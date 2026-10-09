@@ -1,6 +1,6 @@
 # How many trees in any plot, asked over HTTP: a request brings the plot and the answer is the
 # count. It is `count_trees.twin.yaml` (the same steps) with an endpoint: the drawn plot (a rainfed
-# olive parcel near Baena, Córdoba, as declared for the CAP in SIGPAC, about 530 trees) is the
+# olive parcel near Baena, Córdoba, as declared for the CAP in SIGPAC, about 520 trees) is the
 # example, and the answer when a request brings none.
 #
 #   uv run --project bindings/python agrotwin run examples/count_trees_http.twin.yaml
@@ -17,15 +17,18 @@
 ir: agrotwin/1
 
 nodes:
+  # The date of the photograph.
+  - { id: date, op: core/date@1, params: { value: "2024-07-01" } }
   # The plot a request may replace (`shape: plot` below).
   - id: plot
     op: core/shape@1
     params:
       geometry: { type: Polygon, coordinates: [[[-4.347063, 37.656114], [-4.346848, 37.656245], [-4.345647, 37.656812], [-4.345059, 37.657027], [-4.344957, 37.657099], [-4.344069, 37.656833], [-4.343691, 37.65715], [-4.343497, 37.656908], [-4.342751, 37.656204], [-4.343778, 37.654935], [-4.344667, 37.655397], [-4.344932, 37.655474], [-4.345189, 37.655655], [-4.345802, 37.655881], [-4.346254, 37.65523], [-4.346547, 37.655405], [-4.346983, 37.655915], [-4.347063, 37.656114]]] }
-  # The PNOA orthophoto, Spain's latest aerial photograph (25 cm), its three colour bands.
-  - { id: red, op: pnoa/ortho@1, inputs: [plot], params: { product: red } }
-  - { id: green, op: pnoa/ortho@1, inputs: [plot], params: { product: green } }
-  - { id: blue, op: pnoa/ortho@1, inputs: [plot], params: { product: blue } }
+  # The PNOA orthophoto of the date (25 cm), its three colour bands: change the date and the
+  # twin takes that year's flight over the plot, or the last one before it.
+  - { id: red, op: pnoa/ortho@2, inputs: [plot], params: { product: red, date: { from: date } } }
+  - { id: green, op: pnoa/ortho@2, inputs: [plot], params: { product: green, date: { from: date } } }
+  - { id: blue, op: pnoa/ortho@2, inputs: [plot], params: { product: blue, date: { from: date } } }
   # How bright (0 to 255) a crown may be at most: raise it when pale crowns are missed, lower it
   # when dark soil is counted.
   - { id: darkest, op: core/const@1, params: { value: 145 } }
@@ -40,12 +43,30 @@ nodes:
     op: core/focal@1
     inputs: [crown]
     params: { stat: mean, radius: 6 }
-  # 1 at the top of each hill: the highest within half the distance between two trees (8
-  # pixels, 2 m) with at least 0.4 of crown around it (leaves out shrubs a metre across).
-  - id: tree_tops
-    op: core/peaks@1
+  # The top of each hill, step by step. First the highest share of crown within half the
+  # distance between two trees (8 pixels, 2 m): raise it when one crown gives two tops, lower it
+  # when two trees close together give one.
+  - id: highest
+    op: core/focal@1
     inputs: [cover]
-    params: { radius: 8, min: 0.4 }
+    params: { stat: max, radius: 8 }
+  # How much crown a top needs around it at least: 0.4 leaves out shrubs a metre across.
+  - { id: least, op: core/const@1, params: { value: 0.4 } }
+  # 1 where a pixel is the highest around it and crown enough: the tops. The middle of a big
+  # crown is all crown, so its top is a flat patch of pixels, not one.
+  - id: is_top
+    op: core/expr@1
+    inputs: [cover, highest, least]
+    params: { expr: "where(cover >= highest, where(cover >= least, 1, 0), 0)" }
+  # Each patch of top numbered, pixels touching at a corner joined: one per tree.
+  - id: patches
+    op: core/regions@1
+    inputs: [is_top]
+    params: { value: 1, touch: corners }
+  # One point in the middle of each top: 1 there, 0 elsewhere.
+  - id: tree_tops
+    op: core/region_centres@1
+    inputs: [patches]
   # The tops inside the plot.
   - id: trees
     op: core/aggregate@1

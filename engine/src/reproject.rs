@@ -19,7 +19,7 @@ pub(crate) struct Reprojection {
 
 /// Why a reprojection could not run, with what to do about it.
 #[derive(Debug)]
-pub(crate) struct Failure {
+pub struct Failure {
     pub detail: String,
     pub fix: String,
 }
@@ -150,7 +150,7 @@ fn unavailable() -> Failure {
 }
 
 #[cfg(feature = "gdal")]
-pub(crate) fn transform(from: &str, to: &str, points: &mut [[f64; 2]]) -> Result<(), Failure> {
+pub fn transform(from: &str, to: &str, points: &mut [[f64; 2]]) -> Result<(), Failure> {
     agrotwin_gdal::transform(from, to, points).map_err(|e| Failure {
         detail: e.detail,
         fix: e.fix,
@@ -158,7 +158,7 @@ pub(crate) fn transform(from: &str, to: &str, points: &mut [[f64; 2]]) -> Result
 }
 
 #[cfg(not(feature = "gdal"))]
-pub(crate) fn transform(_: &str, _: &str, _: &mut [[f64; 2]]) -> Result<(), Failure> {
+pub fn transform(_: &str, _: &str, _: &mut [[f64; 2]]) -> Result<(), Failure> {
     Err(unavailable())
 }
 

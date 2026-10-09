@@ -28,10 +28,12 @@ nodes:
     op: terrain/upslope_area@1
     inputs: [elevation]
     params: { as: area }
+  # A channel where more than 5 ha drain through: 1 there, 0 elsewhere.
+  - { id: channel_area, op: core/const@1, params: { value: 50000, units: m2 } }
   - id: channels
-    op: terrain/streams@1
-    inputs: [elevation]
-    params: { min_area: 50000 }
+    op: core/expr@1
+    inputs: [upslope, channel_area]
+    params: { expr: "upslope >= channel_area" }
   - { id: stream_power, op: terrain/stream_power@1, inputs: [elevation] }
   - id: plan_curvature
     op: terrain/curvature@1

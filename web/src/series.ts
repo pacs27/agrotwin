@@ -83,24 +83,78 @@ export function nearest(times: (string | undefined)[], at: string | undefined): 
 }
 
 /**
- * The series as an SVG path in a `w` by `h` box: each line as `M…L…` (a gap where a value is
- * missing), y up, over the series' own extent. One path per line, in order.
+ * How a series is drawn: a line for a state (soil water, NDVI, a temperature), bars for an amount
+ * over each time (the rain of a day, its irrigation), an area for a quantity piling up (water so far).
  */
-export function paths(s: Series, w: number, h: number): string[] {
-  const span = extent(s);
-  if (!span) return s.lines.map(() => "");
-  const [lo, hi] = span;
+export type Kind = "line" | "bars" | "area";
+
+/**
+ * How a variable is drawn unless the user chose: bars when the catalog adds it up over time (CF
+ * `cell_methods` `time: sum`: rain, ET, irrigation), else a line.
+ */
+export function kindFor(time: string | undefined): Kind {
+  return time === "sum" ? "bars" : "line";
+}
+
+/** The values an axis spans: the series' extent, from 0 for bars and areas (they stand on it). */
+export function span(s: Series, kind: Kind = "line"): [number, number] | undefined {
+  const e = extent(s);
+  if (!e || kind === "line") return e;
+  return [Math.min(e[0], 0), Math.max(e[1], 0)];
+}
+
+/** Where time `i` of `n` is across a box `w` wide: a line runs edge to edge, a bar sits in its slot. */
+export function xAt(kind: Kind, i: number, n: number, w: number): number {
+  if (kind === "bars") return ((i + 0.5) * w) / Math.max(1, n);
+  return n > 1 ? (i * w) / (n - 1) : w / 2;
+}
+
+/** The time of `n` drawn at `px` across a box `w` wide (the inverse of `xAt`, clamped). */
+export function indexAt(kind: Kind, px: number, n: number, w: number): number {
+  const k = kind === "bars" ? Math.floor((px / w) * n) : Math.round((px / w) * (n - 1));
+  return Math.min(n - 1, Math.max(0, k));
+}
+
+/**
+ * The series as SVG paths in a `w` by `h` box, y up over `lo`..`hi` (by default its `span`), one
+ * per line in order. A line is `M…L…` with a gap where a value is missing; an area the same
+ * closed down to 0; bars a rectangle a time from 0, the lines' bars side by side in each slot.
+ */
+export function paths(s: Series, w: number, h: number, kind: Kind = "line", range = span(s, kind)): string[] {
+  if (!range) return s.lines.map(() => "");
+  const [lo, hi] = range;
   const n = s.times.length;
-  const x = (i: number) => (n > 1 ? (i * w) / (n - 1) : w / 2);
+  const f = (v: number) => v.toFixed(1);
+  const x = (i: number) => xAt(kind, i, n, w);
   const y = (v: number) => (hi > lo ? h - ((v - lo) * h) / (hi - lo) : h / 2);
+  const y0 = y(Math.min(hi, Math.max(lo, 0)));
+  if (kind === "bars") {
+    const slot = w / Math.max(1, n);
+    const inner = slot >= 3 ? slot * 0.8 : slot;
+    const bw = inner / s.lines.length;
+    return s.lines.map((l, z) =>
+      l.values
+        .map((v, i) => {
+          if (!Number.isFinite(v) || v === 0) return "";
+          const left = i * slot + (slot - inner) / 2 + z * bw;
+          return `M${f(left)},${f(y0)}V${f(y(v))}H${f(left + bw)}V${f(y0)}Z`;
+        })
+        .join(""),
+    );
+  }
   return s.lines.map((l) => {
     let d = "";
-    let pen = false;
+    let run: number[] = [];
+    const close = () => {
+      if (run.length && kind === "area") d += `L${f(x(run[run.length - 1]))},${f(y0)}L${f(x(run[0]))},${f(y0)}Z`;
+      run = [];
+    };
     l.values.forEach((v, i) => {
-      if (!Number.isFinite(v)) return void (pen = false);
-      d += `${pen ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`;
-      pen = true;
+      if (!Number.isFinite(v)) return close();
+      d += `${run.length ? "L" : "M"}${f(x(i))},${f(y(v))}`;
+      run.push(i);
     });
+    close();
     return d;
   });
 }

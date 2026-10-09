@@ -1,0 +1,9 @@
+# An output of a node that is not in the graph.
+ir: agrotwin/1
+nodes:
+  - id: a
+    op: core/const@1
+    params: {value: 1}
+  - id: b
+    op: core/convert@1
+    inputs: [weather.rain]

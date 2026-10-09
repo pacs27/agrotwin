@@ -119,12 +119,14 @@ fn strings_yaml_would_read_as_something_else_are_quoted() {
                 op: "core/const@1".into(),
                 inputs: vec![],
                 params,
+                steps: None,
             },
             Node {
                 id: "b".into(),
                 op: "core/neg@1".into(),
                 inputs: vec!["a".into()],
                 params: Map::new(),
+                steps: None,
             },
         ],
     };
@@ -153,6 +155,7 @@ fn short_nodes_take_one_line_and_long_ones_one_field_per_line() {
         op: "core/input@1".into(),
         inputs: vec![],
         params,
+        steps: None,
     };
     let text = ir::dump(&Graph {
         nodes: vec![node],

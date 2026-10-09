@@ -8,8 +8,11 @@
 //! - `core/peaks@1` (SAGA "Local minima and maxima", lidR's local maximum filter): 1 at each pixel
 //!   that is the highest within a radius, the top of each tree in a canopy height model ([`peaks`]).
 //! - `core/regions@1` (QGIS "Sieve" before "Polygonize"): each patch of edge-connected pixels
+//!   (or corner-connected, with `touch: corners`)
 //!   holding one value numbered, the patches smaller than an area left out ([`regions`]); its
 //!   GeoJSON is one polygon per patch.
+//! - `core/region_centres@1`: 1 at the middle pixel of each region, to count them or draw them
+//!   as points ([`region_centres`]).
 //! - `core/slope@1`, `core/aspect@1`, `core/hillshade@1`, `core/ruggedness@1` (QGIS "Raster
 //!   terrain analysis"): from a raster of elevations, by Horn's method as `gdaldem` computes them
 //!   (the slope and aspect kernel is [`crate::terrain::horn`]).
@@ -541,8 +544,8 @@ fn sliding_max(
 }
 
 /// `core/regions@1`: the pixels equal to `value` grouped into patches of pixels that share an
-/// edge (pixels touching only at a corner are two patches, as GDAL's polygonize traces them),
-/// each patch of at least `min_pixels` numbered 1, 2, … in the order its first pixel comes in
+/// edge (pixels touching only at a corner are two patches, as GDAL's polygonize traces them), or
+/// also a corner with `corners`, each patch of at least `min_pixels` numbered 1, 2, … in the order its first pixel comes in
 /// reading order (row by row from the top-left); every other pixel is nodata.
 pub fn regions(
     data: &[f64],
@@ -550,6 +553,7 @@ pub fn regions(
     height: usize,
     value: f64,
     min_pixels: usize,
+    corners: bool,
 ) -> Vec<f64> {
     let inside = |p: usize| data[p] == value;
     let mut label = vec![0usize; data.len()];
@@ -585,6 +589,21 @@ pub fn regions(
             if y + 1 < height {
                 visit(p + width);
             }
+            if corners {
+                let (left, right) = (x > 0, x + 1 < width);
+                if y > 0 && left {
+                    visit(p - width - 1);
+                }
+                if y > 0 && right {
+                    visit(p - width + 1);
+                }
+                if y + 1 < height && left {
+                    visit(p + width - 1);
+                }
+                if y + 1 < height && right {
+                    visit(p + width + 1);
+                }
+            }
         }
         if patch.len() >= min_pixels.max(1) {
             next += 1;
@@ -592,6 +611,43 @@ pub fn regions(
                 out[p] = next as f64;
             }
         }
+    }
+    out
+}
+
+/// `core/region_centres@1`: 1 at one pixel of each region (the pixels holding one number, as
+/// `core/regions@1` numbers them), the one nearest the mean position of its pixels, so it lies
+/// inside the region whatever its shape; equally near pixels go to the first in reading order.
+/// 0 everywhere else, nodata included: a sum over a shape counts the regions whose centre is in it.
+pub fn region_centres(data: &[f64], width: usize) -> Vec<f64> {
+    use std::collections::BTreeMap;
+    // Region number (as bits, all finite) to the sums of its pixels' columns and rows and their
+    // count, in order of first appearance.
+    let mut sums: BTreeMap<u64, (f64, f64, f64)> = BTreeMap::new();
+    for (p, v) in data.iter().enumerate() {
+        if v.is_finite() {
+            let s = sums.entry(v.to_bits()).or_default();
+            s.0 += (p % width) as f64;
+            s.1 += (p / width) as f64;
+            s.2 += 1.0;
+        }
+    }
+    let mut best: BTreeMap<u64, (f64, usize)> = BTreeMap::new();
+    for (p, v) in data.iter().enumerate() {
+        if !v.is_finite() {
+            continue;
+        }
+        let (sx, sy, n) = sums[&v.to_bits()];
+        let (dx, dy) = ((p % width) as f64 - sx / n, (p / width) as f64 - sy / n);
+        let d = dx * dx + dy * dy;
+        let b = best.entry(v.to_bits()).or_insert((f64::INFINITY, p));
+        if d < b.0 {
+            *b = (d, p);
+        }
+    }
+    let mut out = vec![0.0; data.len()];
+    for (_, p) in best.values() {
+        out[*p] = 1.0;
     }
     out
 }
@@ -818,17 +874,38 @@ mod tests {
         // 0 0 1 0
         // 1 0 1 1
         let data = [1., 1., 0., 2., 0., 0., 1., 0., 1., 0., 1., 1.];
-        let got = regions(&data, 4, 3, 1.0, 1);
+        let got = regions(&data, 4, 3, 1.0, 1, false);
         let n = f64::NAN;
         let want = [1., 1., n, n, n, n, 2., n, 3., n, 2., 2.];
         for (g, w) in got.iter().zip(want) {
             assert!(g == &w || (g.is_nan() && w.is_nan()), "{got:?}");
         }
         // Patches under two pixels go, and the others are numbered again from 1.
-        let got = regions(&data, 4, 3, 1.0, 2);
+        let got = regions(&data, 4, 3, 1.0, 2, false);
         assert_eq!(got.iter().filter(|v| **v == 1.0).count(), 2);
         assert_eq!(got.iter().filter(|v| **v == 2.0).count(), 3);
         assert!(got[8].is_nan());
+        // With corners, the first two patches touch at a corner and are one.
+        let got = regions(&data, 4, 3, 1.0, 1, true);
+        let want = [1., 1., n, n, n, n, 1., n, 2., n, 1., 1.];
+        for (g, w) in got.iter().zip(want) {
+            assert!(g == &w || (g.is_nan() && w.is_nan()), "{got:?}");
+        }
+    }
+
+    #[test]
+    fn a_region_has_one_centre_inside_it_whatever_its_shape() {
+        // 1 1 1 .      Region 1 is an L: its mean position (0.75, 0.25) is between pixels, the
+        // 1 . . 2      nearest of its own is (1, 0). Region 2 is two pixels equally near its
+        // . . . 2      mean: the first in reading order. Region 3 is a single pixel.
+        // 3 . . .
+        let n = f64::NAN;
+        let data = [1., 1., 1., n, 1., n, n, 2., n, n, n, 2., 3., n, n, n];
+        let got = region_centres(&data, 4);
+        let want = [
+            0., 1., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0.,
+        ];
+        assert_eq!(got, want);
     }
 
     #[test]

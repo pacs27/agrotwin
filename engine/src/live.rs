@@ -473,6 +473,7 @@ pub(crate) fn as_input(node: &Node) -> Node {
         op: "core/input@1".to_string(),
         inputs: Vec::new(),
         params,
+        steps: None,
     }
 }
 

@@ -26,9 +26,9 @@ nodes:
     params: { product: vegetation_height }
   # The mean height over 22.5 m (9 x 9 pixels), the gaps between trees counting as 0.
   - id: canopy_height
-    op: core/focal_mean@1
+    op: core/focal@1
     inputs: [height]
-    params: { radius: 4 }
+    params: { stat: mean, radius: 4 }
   # m3 of canopy per hectare.
   - id: trv
     op: core/expr@1

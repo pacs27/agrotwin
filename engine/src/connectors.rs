@@ -31,6 +31,8 @@
 //!   SoilGrids 2.0 over a span of depths, with no time (see [`crate::soilgrids`]).
 //! - `pnoa/ortho@1`: a colour band (red, green, blue; 0 to 255) of the PNOA orthophoto, Spain's
 //!   latest aerial photograph at 25 cm, from the IGN's WMS, with no time (see [`crate::pnoa`]).
+//! - `pnoa/ortho@2`: the same, of the flight of a `date` (that year's, or the latest before it)
+//!   from the IGN's WMS of past flights.
 //!
 //! They share their params: where (`boundary`, a GeoJSON polygon of the field, or `crs` and
 //! `bbox`), at what pixel size (`resolution`, 10 m by default; 30 m for Landsat and the DEM) and
@@ -63,12 +65,13 @@ pub const OPS: &[&str] = &[
     "hls/v2@1",
     "pnoa/lidar@1",
     "pnoa/ortho@1",
+    "pnoa/ortho@2",
     "soil/rosetta@1",
     "soilgrids/texture@1",
 ];
 
 pub fn is_connector(op: &str) -> bool {
-    OPS.contains(&op)
+    OPS.contains(&op) || crate::outputs::is_outputs(op)
 }
 
 /// The params every connector reads, in the order `describe` lists them.
@@ -232,6 +235,13 @@ pub fn register(registry: &mut Registry) {
         registry
             .register(Arc::new(crate::pnoa::ortho(
                 crate::pnoa::WMS,
+                fetch.clone(),
+            )))
+            .expect("built-in connector");
+        registry
+            .register(Arc::new(crate::pnoa::ortho2(
+                crate::pnoa::WMS,
+                crate::pnoa::HISTORIC_WMS,
                 fetch.clone(),
             )))
             .expect("built-in connector");
@@ -438,7 +448,7 @@ pub(crate) fn resolve_relative(graph: &mut crate::ir::Graph, now: i64) {
         if !is_connector(&node.op) {
             continue;
         }
-        for key in ["start", "end"] {
+        for key in ["start", "end", "date"] {
             let when = node
                 .params
                 .get(key)

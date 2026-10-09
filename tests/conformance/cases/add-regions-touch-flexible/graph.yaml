@@ -1,0 +1,5 @@
+# How pixels join is a word, trimmed and lowercased.
+ir: agrotwin/1
+nodes:
+  - { id: classes, op: core/input@1, params: { units: "1" } }
+  - { id: tops, op: core/regions@1, inputs: [classes], params: { touch: " Corners " } }

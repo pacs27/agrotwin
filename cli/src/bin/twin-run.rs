@@ -76,6 +76,7 @@ fn usage() -> ! {
 }
 
 fn main() {
+    agrotwin_hydraulics::install();
     let mut args = std::env::args().skip(1);
     let Some(path) = args.next() else { usage() };
     let mut options = Options::default();

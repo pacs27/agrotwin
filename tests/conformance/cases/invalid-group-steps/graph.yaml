@@ -1,0 +1,11 @@
+# A group's steps need the step whose result it gives.
+ir: agrotwin/1
+nodes:
+  - { id: a, op: core/input@1, params: { units: "1" } }
+  - id: scaled
+    op: core/group@1
+    inputs: [a]
+    steps:
+      inputs: [x]
+      nodes:
+        - { id: out, op: core/mul@1, inputs: [x, x] }

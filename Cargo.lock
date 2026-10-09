@@ -3,11 +3,20 @@
 version = 4
 
 [[package]]
+name = "agrotwin-cli"
+version = "0.0.0"
+dependencies = [
+ "agrotwin-engine",
+ "agrotwin-hydraulics",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "agrotwin-engine"
 version = "0.0.0"
 dependencies = [
  "agrotwin-gdal",
- "epanet",
  "geos",
  "ort",
  "serde",
@@ -24,10 +33,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "agrotwin-hydraulics"
+version = "0.0.0"
+dependencies = [
+ "agrotwin-engine",
+ "epanet",
+ "serde_json",
+]
+
+[[package]]
 name = "agrotwin-python"
 version = "0.0.0"
 dependencies = [
  "agrotwin-engine",
+ "agrotwin-hydraulics",
  "pyo3",
  "serde_json",
 ]

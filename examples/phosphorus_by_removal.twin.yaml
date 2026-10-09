@@ -32,9 +32,9 @@ nodes:
     inputs: [ndvi]
     params: { stat: p50 }
   - id: smooth
-    op: core/focal_mean@1
+    op: core/focal@1
     inputs: [june]
-    params: { radius: 1 }
+    params: { stat: mean, radius: 1 }
   # Zone 1 is where the wheat grew least, zone 3 where it grew most.
   - id: zones
     op: core/management_zones@1

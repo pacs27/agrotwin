@@ -1,0 +1,8 @@
+add: true
+specs:
+  then: {kind: source, variable: image_green, units: "1", crs: "EPSG:32630", resolution: 0.25m}
+  year_ago: {kind: source, variable: image_green, units: "1", crs: "EPSG:32630", resolution: 0.25m}
+  latest: {kind: source, variable: image_green, units: "1", crs: "EPSG:32630", resolution: 0.25m}
+normalized:
+  then: {product: green, date: "2022-07-01T00:00:00Z"}
+  year_ago: {date: now-P1Y}

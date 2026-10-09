@@ -322,6 +322,7 @@ mod tests {
             op: op.to_string(),
             inputs: vec![],
             params: params.as_object().cloned().unwrap_or_default(),
+            steps: None,
         }
     }
 

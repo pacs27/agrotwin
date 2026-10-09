@@ -6,7 +6,7 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
 
     GET  /api/describe            ops, ports, params, catalog, units, triggers
     POST /api/add      {graph}    the spec of every node and the twin's triggers, endpoints and scenarios
-                                  canonical, or the first error
+                                  canonical, and each group described as an op, or the first error
     POST /api/units    {like}     the units a layer in `like` converts to (of describe's choices)
     POST /api/plan     {graph}    the steps the engine would run, without reading data
     POST /api/run      {graph, want?, inputs?, scenario?}  values of the wanted layers, at every time
@@ -21,6 +21,13 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
     POST /api/dump     {graph}    a graph as canonical `.twin.yaml` text
     POST /api/split    {graph, node}
                                   the graph with flow node `node` split into its steps
+    POST /api/group    {graph, nodes, title?, output?}
+                                  the graph with `nodes` put in one group (`core/group@1`)
+    POST /api/groups   {graph}    each group described as an op, also when the graph has an error
+    POST /api/enter    {graph, node}
+                                  `{graph, inside}`: the graph with group `node` opened in place
+    POST /api/leave    {graph, inside, nodes}
+                                  the graph with `nodes` put back in the group `inside` opened
     GET  /api/twin                the twin file the server was started with, as a graph
     PUT  /api/twin     {graph}    writes that file, canonically
     GET  /api/twins               the `.twin.yaml` files in the twin file's folder (the workspace
@@ -31,6 +38,8 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
                                   stays open; `olive grove` names `olive grove.twin.yaml`
     POST /api/twins/new  {name}   opens a new, empty twin `name` of that folder, written by the
                                   first `PUT /api/twin`
+    POST /api/twins/reveal        shows the twin file's folder in the file manager (Finder,
+                                  Explorer, xdg-open); only on a loopback address
     POST /api/twins/example {name}
                                   opens example `name` (`GET /api/twins` lists them under
                                   `examples`, each with what it is `about`) as a new twin of that
@@ -236,6 +245,9 @@ class Server(ThreadingHTTPServer):
         self.favourites_file = Path(favourites) if favourites is not None else None
         # Example twins to start from (`examples/`); they are read, never written.
         self.examples = Path(examples) if examples is not None else None
+        # The file an example opened as goes to on its first save; until then it is not a twin
+        # of the folder, and `GET /api/twins` leaves it out.
+        self._example_copy: Path | None = None
         # The triggers last ticked and what they remember between ticks; new triggers start over.
         self._ticks: tuple[list, list] = ([], [])
         self._tick_lock = threading.Lock()
@@ -301,6 +313,7 @@ class Server(ThreadingHTTPServer):
             "triggers": twin.get("triggers", []),
             "endpoints": twin.get("endpoints", []),
             "scenarios": twin.get("scenarios", {}),
+            "groups": _native.groups(graph, self.plugins),
         }
 
     def plan(self, body) -> dict:
@@ -378,6 +391,21 @@ class Server(ThreadingHTTPServer):
     def split(self, body) -> dict:
         return _native.split(_field(body, "graph"), _field(body, "node"), self.plugins)
 
+    def group(self, body) -> dict:
+        return _native.group(
+            _field(body, "graph"), _field(body, "nodes"), body.get("title"), body.get("output")
+        )
+
+    def groups(self, body) -> dict:
+        return _native.groups(_field(body, "graph"), self.plugins)
+
+    def enter(self, body) -> dict:
+        graph, inside = _native.enter(_field(body, "graph"), _field(body, "node"), self.plugins)
+        return {"graph": graph, "inside": inside}
+
+    def leave(self, body) -> dict:
+        return _native.leave(_field(body, "graph"), _field(body, "inside"), _field(body, "nodes"))
+
     def load(self, body) -> dict:
         return _native.loads(_field(body, "text"))
 
@@ -400,13 +428,17 @@ class Server(ThreadingHTTPServer):
         path = self._twin_file()
         text = _native.dump(self._pinned(_field(body, "graph")), self.plugins)
         path.write_text(text)
+        if path == self._example_copy:
+            self._example_copy = None
         return {"text": text, "stamp": path.stat().st_mtime_ns}
 
     def twins(self, _body) -> dict:
         path = self._twin_file()
         folder = path.parent
-        # The one open is listed before its first save writes it.
-        files = {p.name for p in folder.glob("*.twin.yaml") if p.is_file()} | {path.name}
+        # The one open is listed before its first save writes it, unless it is an example.
+        files = {p.name for p in folder.glob("*.twin.yaml") if p.is_file()}
+        if path != self._example_copy:
+            files.add(path.name)
         files = sorted(files)
         home = Path.home()
         shown = f"~/{folder.relative_to(home)}" if folder.is_relative_to(home) else str(folder)
@@ -416,6 +448,31 @@ class Server(ThreadingHTTPServer):
             "current": path.name,
             "examples": [{"name": p.name, "about": _about(p)} for p in self._examples()],
         }
+
+    def reveal_twins(self, _body) -> dict:
+        """Shows the twin file's folder in the file manager of this computer, which is the
+        user's only when the server listens on a loopback address."""
+        if not _loopback(self.server_address[0]):
+            raise BadRequest(
+                "the folder is on the computer serving agrotwin, not on yours",
+                "open it there, or serve on 127.0.0.1",
+                HTTPStatus.FORBIDDEN,
+            )
+        folder = self._twin_file().parent
+        folder.mkdir(parents=True, exist_ok=True)
+        if sys.platform == "darwin":
+            args = ["open", str(folder)]
+        elif sys.platform == "win32":
+            args = ["explorer", str(folder)]
+        else:
+            args = ["xdg-open", str(folder)]
+        try:
+            subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            raise BadRequest(
+                f"could not open {folder}: {e}", f"open {folder} in your file manager"
+            ) from e
+        return {"folder": str(folder)}
 
     def _examples(self) -> list[Path]:
         if self.examples is None or not self.examples.is_dir():
@@ -444,6 +501,7 @@ class Server(ThreadingHTTPServer):
         with self._tick_lock:
             self.twin = path
             self._ticks = ([], [])
+        self._example_copy = path
         return {"graph": graph, **self.twins(None)}
 
     def open_twin(self, body) -> dict:
@@ -713,6 +771,10 @@ _ROUTES = {
     ("POST", "/api/load"): Server.load,
     ("POST", "/api/dump"): Server.dump,
     ("POST", "/api/split"): Server.split,
+    ("POST", "/api/group"): Server.group,
+    ("POST", "/api/groups"): Server.groups,
+    ("POST", "/api/enter"): Server.enter,
+    ("POST", "/api/leave"): Server.leave,
     ("GET", "/api/twin"): Server.get_twin,
     ("PUT", "/api/twin"): Server.put_twin,
     ("GET", "/api/twin/stamp"): Server.twin_stamp,
@@ -723,6 +785,7 @@ _ROUTES = {
     ("POST", "/api/twins/rename"): Server.rename_twin,
     ("POST", "/api/twins/new"): Server.new_twin,
     ("POST", "/api/twins/example"): Server.open_example,
+    ("POST", "/api/twins/reveal"): Server.reveal_twins,
     ("POST", "/api/console"): Server.console_start,
     ("POST", "/api/console/input"): Server.console_input,
     ("POST", "/api/tick"): Server.tick,

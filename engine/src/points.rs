@@ -17,7 +17,7 @@ use crate::grid::Grid;
 pub type Point = [f64; 2];
 
 /// Most points a spec may list.
-pub(crate) const MAX_POINTS: usize = 100_000;
+pub const MAX_POINTS: usize = 100_000;
 
 /// Reads the locations of a points layer: a list of `[x, y]` pairs, a list of `{x, y}` objects, or
 /// a GeoJSON `MultiPoint` geometry. Returns the canonical list of pairs or why it cannot be read.
@@ -284,22 +284,28 @@ pub fn clean(points: &[Point], values: &[f64], how: Cleaning) -> Vec<f64> {
         }
     }
     if how.outliers {
-        let mut left: Vec<f64> = out.iter().copied().filter(|v| !v.is_nan()).collect();
-        if !left.is_empty() {
-            left.sort_by(f64::total_cmp);
-            let (q1, q3) = (
-                crate::stats::percentile(&left, 25.0),
-                crate::stats::percentile(&left, 75.0),
-            );
-            let (lo, hi) = (q1 - 1.5 * (q3 - q1), q3 + 1.5 * (q3 - q1));
-            for v in out.iter_mut() {
-                if *v < lo || *v > hi {
-                    *v = f64::NAN;
-                }
-            }
-        }
+        out = outliers(&out, 1.5);
     }
     out
+}
+
+/// `core/outliers@1`: `values` with those outside Tukey's fences, `k` interquartile ranges
+/// below the first quartile or above the third (1.5 is Tukey's), set to NaN.
+pub fn outliers(values: &[f64], k: f64) -> Vec<f64> {
+    let mut left: Vec<f64> = values.iter().copied().filter(|v| !v.is_nan()).collect();
+    if left.is_empty() {
+        return values.to_vec();
+    }
+    left.sort_by(f64::total_cmp);
+    let (q1, q3) = (
+        crate::stats::percentile(&left, 25.0),
+        crate::stats::percentile(&left, 75.0),
+    );
+    let (lo, hi) = (q1 - k * (q3 - q1), q3 + k * (q3 - q1));
+    values
+        .iter()
+        .map(|&v| if v < lo || v > hi { f64::NAN } else { v })
+        .collect()
 }
 
 /// The convex hull of `points`, counter-clockwise, without repeated or collinear vertices

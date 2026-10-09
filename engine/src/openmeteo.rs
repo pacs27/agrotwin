@@ -87,6 +87,20 @@ pub(crate) fn about(op: &str) -> Option<(&'static str, &'static str, &'static st
         .map(|v| (v.summary, v.title, v.help))
 }
 
+/// The outputs of `openmeteo/daily@1`: one per variable, each that of `openmeteo/<name>@1`.
+pub(crate) fn outputs() -> Vec<crate::outputs::Output> {
+    VARIABLES
+        .iter()
+        .map(|v| crate::outputs::Output {
+            name: v.name,
+            title: v.title,
+            help: v.help,
+            units: v.units,
+            variable: v.variable,
+        })
+        .collect()
+}
+
 /// Seconds since the epoch at the start of today (UTC).
 pub fn today() -> i64 {
     let now = std::time::SystemTime::now()

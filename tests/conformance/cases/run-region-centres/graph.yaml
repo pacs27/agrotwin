@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: classes, op: core/input@1 }
+  - { id: fields, op: core/regions@1, inputs: [classes], params: { value: 1 } }
+  - { id: centres, op: core/region_centres@1, inputs: [fields] }

@@ -50,4 +50,4 @@ nodes:
     op: core/aggregate@1
     inputs: [vigour, zones]
     params: { dim: space, to: zones, stat: p75 }
-  - { id: target, op: core/on@2, inputs: [zone_target, zones] }
+  - { id: target, op: core/zones_to_map@1, inputs: [zone_target, zones] }

@@ -187,6 +187,18 @@ fn product_of<T>(
 
 pub const ORTHO_OP: &str = "pnoa/ortho@1";
 
+/// The orthophoto of a date: `@1` with `date`.
+pub const ORTHO2_OP: &str = "pnoa/ortho@2";
+
+/// The params of `pnoa/ortho@2`: those of `@1`, and the date of the photograph.
+pub const ORTHO2_PARAMS: &[&str] = &["boundary", "crs", "resolution", "bbox", "date", "product"];
+
+/// The IGN's WMS of the PNOA orthophotos of past years.
+pub const HISTORIC_WMS: &str = "https://www.ign.es/wms/pnoa-historico";
+
+/// Its layer that answers which flights were made over a point.
+const FLIGHTS_LAYER: &str = "infoVuelos";
+
 /// The IGN's INSPIRE WMS of the PNOA orthophotos.
 pub const WMS: &str = "https://www.ign.es/wms-inspire/pnoa-ma";
 
@@ -266,11 +278,67 @@ impl Band {
 /// The `GetMap` request of the orthophoto over `bbox` (`[xmin, ymin, xmax, ymax]` in
 /// [`SERVICE_CRS`], whose axes WMS 1.3.0 reads easting first) as a `width` x `height` GeoTIFF.
 pub fn map_url(endpoint: &str, bbox: [f64; 4], width: usize, height: usize) -> String {
+    layer_url(endpoint, ORTHO_LAYER, bbox, width, height)
+}
+
+/// [`map_url`] of `layer`.
+fn layer_url(endpoint: &str, layer: &str, bbox: [f64; 4], width: usize, height: usize) -> String {
     format!(
-        "{endpoint}?service=WMS&version=1.3.0&request=GetMap&layers={ORTHO_LAYER}&styles=\
+        "{endpoint}?service=WMS&version=1.3.0&request=GetMap&layers={layer}&styles=\
          &crs={SERVICE_CRS}&bbox={},{},{},{}&width={width}&height={height}&format=image/tiff",
         bbox[0], bbox[1], bbox[2], bbox[3]
     )
+}
+
+/// The `GetFeatureInfo` request of the flights made over the point (`lon`, `lat`).
+pub fn flights_url(endpoint: &str, lon: f64, lat: f64) -> String {
+    let d = 0.0005;
+    format!(
+        "{endpoint}?service=WMS&version=1.3.0&request=GetFeatureInfo&layers={FLIGHTS_LAYER}\
+         &query_layers={FLIGHTS_LAYER}&styles=&crs=CRS:84&bbox={:.6},{:.6},{:.6},{:.6}\
+         &width=101&height=101&i=50&j=50&info_format=text/html&feature_count=100",
+        lon - d,
+        lat - d,
+        lon + d,
+        lat + d
+    )
+}
+
+/// The years of the PNOA flights an `infoVuelos` answer lists (`PNOA 2019`), oldest first.
+pub fn flight_years(answer: &str) -> Vec<i32> {
+    let mut years: Vec<i32> = answer
+        .match_indices("PNOA ")
+        .filter_map(|(at, _)| {
+            let digits = answer.get(at + 5..at + 9)?;
+            let next = answer[at + 9..].chars().next();
+            if next.is_some_and(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            digits.parse().ok()
+        })
+        .collect();
+    years.sort_unstable();
+    years.dedup();
+    years
+}
+
+/// The flight of `year`'s photograph: that year's, or the latest before it.
+pub fn flight_of(years: &[i32], year: i32) -> Result<i32, PluginError> {
+    years
+        .iter()
+        .rev()
+        .find(|y| **y <= year)
+        .copied()
+        .ok_or_else(|| match years.first() {
+            Some(first) => PluginError::new(
+                format!("no PNOA flight over the field in {year} or before (the first is {first})"),
+                format!("give a `date` in {first} or later"),
+            ),
+            None => PluginError::new(
+                "the IGN lists no PNOA flight over the field",
+                "draw a field in Spain, with its coordinates as longitude, latitude",
+            ),
+        })
 }
 
 /// The pixel size to ask the orthophoto at for `bbox`: its own, or coarser when the image would
@@ -442,6 +510,8 @@ fn service_bbox(area: &Area, window: Window) -> Result<([f64; 6], [f64; 4]), Plu
 pub struct Ortho {
     manifest: Manifest,
     endpoint: String,
+    /// The WMS of past flights, for `@2`.
+    historic: Option<String>,
     fetch: Arc<dyn Fetch>,
     /// The answers of the last few minutes by URL: the three bands of a tile ask once.
     images: Memo<Vec<u8>>,
@@ -458,15 +528,54 @@ pub fn ortho(endpoint: &str, fetch: Arc<dyn Fetch>) -> Ortho {
             requires: vec![],
         },
         endpoint: endpoint.trim_end_matches('/').to_string(),
+        historic: None,
         fetch,
         images: Memo::new(Duration::from_secs(300)),
     }
 }
 
 #[cfg(feature = "gdal")]
+/// `pnoa/ortho@2`: the latest orthophoto from the WMS at `endpoint` ([`WMS`]), that of a date
+/// from the one at `historic` ([`HISTORIC_WMS`]).
+pub fn ortho2(endpoint: &str, historic: &str, fetch: Arc<dyn Fetch>) -> Ortho {
+    let mut op = ortho(endpoint, fetch);
+    op.manifest.op = ORTHO2_OP.to_string();
+    op.manifest.params = ORTHO2_PARAMS.iter().map(|p| p.to_string()).collect();
+    op.historic = Some(historic.trim_end_matches('/').to_string());
+    op
+}
+
+#[cfg(feature = "gdal")]
 impl Ortho {
-    /// `band` of the orthophoto over `bbox` (in [`SERVICE_CRS`]) onto `grid`.
-    fn read(&self, band: Band, bbox: [f64; 4], grid: &mut Image) -> Result<(), PluginError> {
+    /// The flight a node's `date` asks for (`None` for the latest photograph): the year of the
+    /// date, or the latest flight over the middle of `area` before it.
+    fn flight(&self, params: &Params, area: &Area) -> Result<Option<i32>, PluginError> {
+        let (Some(historic), Some(text)) =
+            (&self.historic, params.get("date").and_then(Value::as_str))
+        else {
+            return Ok(None);
+        };
+        let at = crate::time::When::parse(text)
+            .map_err(|detail| {
+                PluginError::new(detail, "write `date` as a date, e.g. `2022-06-01`")
+            })?
+            .at(crate::time::now());
+        let year: i32 = crate::time::format_time(at)[..4].parse().unwrap_or(0);
+        let [w, s, e, n] = area.lonlat;
+        let url = flights_url(historic, (w + e) / 2.0, (s + n) / 2.0);
+        let answer = self.images.get_or(&url, || self.fetch.get(&url))?;
+        flight_of(&flight_years(&String::from_utf8_lossy(&answer)), year).map(Some)
+    }
+
+    /// `band` of the orthophoto (of `flight`, or the latest) over `bbox` (in [`SERVICE_CRS`])
+    /// onto `grid`.
+    fn read(
+        &self,
+        band: Band,
+        flight: Option<i32>,
+        bbox: [f64; 4],
+        grid: &mut Image,
+    ) -> Result<(), PluginError> {
         let step = ortho_step(bbox);
         let method = if grid.geo_transform[1] > step {
             Resample::Average
@@ -476,14 +585,25 @@ impl Ortho {
         let problem = |e: agrotwin_gdal::Error| PluginError::new(e.detail, e.fix);
         // GDAL's `vrt://` connection picks one band of a file.
         let pick = |path: &str| format!("vrt://{path}?bands={}", band.index());
-        if !self.endpoint.starts_with("http") {
-            let path = format!("{}/ortho.tif", self.endpoint);
+        let (endpoint, layer, file) = match (flight, &self.historic) {
+            (Some(year), Some(historic)) => {
+                let layer = format!("PNOA{year}");
+                (historic.as_str(), layer.clone(), format!("{layer}.tif"))
+            }
+            _ => (
+                self.endpoint.as_str(),
+                ORTHO_LAYER.to_string(),
+                "ortho.tif".to_string(),
+            ),
+        };
+        if !endpoint.starts_with("http") {
+            let path = format!("{endpoint}/{file}");
             return warp_from(&pick(&path), grid, method).map_err(problem);
         }
         let bbox = widened(bbox, step);
         let width = ((bbox[2] - bbox[0]) / step).round() as usize;
         let height = ((bbox[3] - bbox[1]) / step).round() as usize;
-        let url = map_url(&self.endpoint, bbox, width, height);
+        let url = layer_url(endpoint, &layer, bbox, width, height);
         let bytes = self
             .images
             .get_or(&url, || ortho_tiff(self.fetch.get(&url)?))?;
@@ -522,9 +642,12 @@ impl Operator for Ortho {
     }
 
     fn fingerprint(&self) -> Option<String> {
-        // The `product` param is in the node's key already. A newer flight changes the
-        // photograph under the same request: the cache keeps the one it saw first.
-        Some(format!("{} pnoa-ortho/1", self.endpoint))
+        // The `product` and `date` params are in the node's key already. A newer flight changes
+        // the latest photograph under the same request: the cache keeps the one it saw first.
+        Some(match &self.historic {
+            Some(historic) => format!("{} {historic} pnoa-ortho/2", self.endpoint),
+            None => format!("{} pnoa-ortho/1", self.endpoint),
+        })
     }
 
     fn compute(
@@ -535,6 +658,7 @@ impl Operator for Ortho {
     ) -> Result<Vec<f64>, PluginError> {
         let area = Area::of_at(params, ORTHO_RESOLUTION).map_err(failed)?;
         let band = Band::of(params).map_err(failed)?;
+        let flight = self.flight(params, &area)?;
         let (geo_transform, bbox) = service_bbox(&area, window)?;
         let mut grid = Image {
             width: window.width,
@@ -543,7 +667,7 @@ impl Operator for Ortho {
             geo_transform,
             projection_wkt: area.crs.clone(),
         };
-        self.read(band, bbox, &mut grid)?;
+        self.read(band, flight, bbox, &mut grid)?;
         let mut out = grid.data;
         area.mask(&mut out, window);
         Ok(out)
@@ -599,6 +723,29 @@ mod tests {
             assert_eq!(Band::of_word(word), Some(want), "{word}");
         }
         assert_eq!(Band::of_word("nir"), None);
+    }
+
+    #[test]
+    fn a_date_takes_the_flight_of_its_year_or_the_latest_before() {
+        let answer = "<td>Vuelos PNOA</td><td>SIGPAC</td><td>1997-2003</td>\
+                      <td>PNOA 2005</td><td>PNOA 2019</td><td>PNOA 2022</td><td>PNOA 20221</td>";
+        let years = flight_years(answer);
+        assert_eq!(years, vec![2005, 2019, 2022]);
+        assert_eq!(flight_of(&years, 2022).unwrap(), 2022);
+        assert_eq!(flight_of(&years, 2021).unwrap(), 2019);
+        assert_eq!(flight_of(&years, 2030).unwrap(), 2022);
+        let e = flight_of(&years, 2004).unwrap_err();
+        assert!(e.to_string().contains("the first is 2005"), "{e}");
+        assert!(flight_of(&[], 2022).is_err());
+        let url = flights_url(HISTORIC_WMS, -4.345, 37.656);
+        assert!(
+            url.contains("layers=infoVuelos&query_layers=infoVuelos"),
+            "{url}"
+        );
+        assert!(
+            url.contains("bbox=-4.345500,37.655500,-4.344500,37.656500"),
+            "{url}"
+        );
     }
 
     #[test]

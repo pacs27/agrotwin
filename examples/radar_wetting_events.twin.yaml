@@ -28,9 +28,9 @@ nodes:
     inputs: [vv_db, field]
     params: { dim: space, to: zones, stat: mean }
   - id: smooth
-    op: core/focal_mean@1
+    op: core/focal@1
     inputs: [vv_db]
-    params: { radius: 2 }
+    params: { stat: mean, radius: 2 }
   # 1 at the passes where the soil of a pixel turned wetter or drier.
   - id: soil_changed
     op: core/changed@1

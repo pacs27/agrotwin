@@ -1,0 +1,3 @@
+add: true
+specs:
+  inside: {kind: pointwise, units: kg/ha, crs: "EPSG:25830"}

@@ -10,6 +10,13 @@ import { editParam } from "../edit";
 import { attachMap, reshape, select, endDrawing, setTime, stopDrawing, type State } from "../store";
 
 /** What can be done to the selected polygon, one icon each. */
+/** What to click while drawing each kind of shape. */
+const DRAW_WORDS = {
+  area: "Click the corners: from the third one it is your shape.",
+  line: "Click the corners of the line: from the second one it is your line.",
+  point: "Click each point.",
+};
+
 const EDIT_HINTS = [
   { icon: IconArrowsMove, color: "orange", text: "Drag a corner to move it" },
   { icon: IconCirclePlus, color: "teal", text: "Drag a small dot to add a corner" },
@@ -61,7 +68,7 @@ export function MapPane({ state }: { state: State }) {
           <Group gap="sm" wrap="nowrap">
             <IconPencil size={16} color="var(--mantine-color-pink-6)" />
             <Text size="sm">
-              Click the corners: from the third one it is your shape. <b>Enter</b> or a double click ends it.
+              {DRAW_WORDS[state.drawingKind]} <b>Enter</b> or a double click ends it.
             </Text>
             <Button size="compact-xs" onClick={endDrawing}>
               Done

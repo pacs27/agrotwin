@@ -2,7 +2,7 @@
 // weather node: its start or its end).
 
 import { Button, Modal, Stack, Text } from "@mantine/core";
-import { node } from "../graph";
+import { node, opKey } from "../graph";
 import { wiredFrom } from "../settings";
 import { cancelPick, wireSetting, type State } from "../store";
 
@@ -14,7 +14,7 @@ function humanize(name: string): string {
 export function PickParam({ state }: { state: State }) {
   const pick = state.pick;
   const target = pick && node(state.graph, pick.to);
-  const op = target && state.ops.get(target.op);
+  const op = target && state.ops.get(opKey(target));
   return (
     <Modal opened={!!pick} onClose={cancelPick} title={pick ? `Wire ${pick.from} into ${pick.to}` : ""} size="sm" centered>
       <Stack gap={8}>

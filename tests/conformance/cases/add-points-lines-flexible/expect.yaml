@@ -1,0 +1,18 @@
+add: true
+specs:
+  probes:
+    kind: shape
+    units: "1"
+    crs: "EPSG:4326"
+    shape: {type: MultiPoint, coordinates: [[-3.0, 37.95], [-3.0005, 37.9505]]}
+  hedge:
+    kind: shape
+    shape: {type: LineString, coordinates: [[-3.001, 37.949], [-2.999, 37.949]]}
+  around: {kind: shape, crs: "EPSG:4326"}
+  strip: {kind: shape, crs: "EPSG:4326"}
+  middle: {kind: shape, crs: "EPSG:4326"}
+normalized:
+  probes: {geometry: its MultiPoint}
+  hedge: {geometry: its LineString}
+  around: {distance: 5m}
+  strip: {distance: 3m}

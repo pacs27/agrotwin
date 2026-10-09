@@ -9,6 +9,19 @@ export interface IrNode {
   op: string;
   inputs?: string[];
   params?: Record<string, unknown>;
+  /** A group's own nodes, its inputs, params and result (`core/group@1`); the engine reads them. */
+  steps?: Record<string, unknown>;
+}
+
+/** The op of a group, a node made of nodes, its steps written in the node. */
+export const GROUP = "core/group@1";
+
+/**
+ * The key a node's description is under in the editor's ops: its op's, or for a group its own
+ * (`group:<id>`), which the engine writes after each check.
+ */
+export function opKey(n: Pick<IrNode, "id" | "op">): string {
+  return n.op === GROUP ? `group:${n.id}` : n.op;
 }
 
 /** An output the twin writes by itself; the engine reads it and writes it back canonical. */
@@ -94,7 +107,36 @@ export function pasteNode(graph: Graph, copied: IrNode): [Graph, string] {
   let id = base;
   for (let i = 2; taken.has(id); i++) id = `${base}_${i}`;
   const params = structuredClone(copied.params ?? {});
-  return [replace(graph, [...graph.nodes, { id, op: copied.op, inputs: [], params }]), id];
+  // A group is copied whole, with all its nodes inside; the copy is its own.
+  const steps = copied.steps && { steps: structuredClone(copied.steps) };
+  return [replace(graph, [...graph.nodes, { id, op: copied.op, inputs: [], params, ...steps }]), id];
+}
+
+/**
+ * Copies of several nodes added together, each under a free id: the wires among them (inputs and
+ * settings) follow the copies, the inputs from nodes left out are dropped.
+ */
+export function pasteNodes(graph: Graph, copied: IrNode[]): [Graph, string[]] {
+  const taken = new Set(graph.nodes.map((n) => n.id));
+  const ids = new Map<string, string>();
+  for (const c of copied) {
+    const base = c.id.replace(/_\d+$/, "");
+    let id = base;
+    for (let i = 2; taken.has(id); i++) id = `${base}_${i}`;
+    taken.add(id);
+    ids.set(c.id, id);
+  }
+  const added = copied.map((c) => {
+    const params = structuredClone(c.params ?? {});
+    for (const [k, v] of Object.entries(params)) {
+      const from = wiredFrom(v);
+      if (from && ids.has(from)) params[k] = { from: ids.get(from) };
+    }
+    const inputs = (c.inputs ?? []).filter((i) => ids.has(base(i))).map((i) => ids.get(base(i))! + i.slice(base(i).length));
+    const steps = c.steps && { steps: structuredClone(c.steps) };
+    return { id: ids.get(c.id)!, op: c.op, inputs, params, ...steps };
+  });
+  return [replace(graph, [...graph.nodes, ...added]), [...ids.values()]];
 }
 
 /**
@@ -108,7 +150,7 @@ export function removeNode(graph: Graph, id: string): Graph {
     dropNodeSides(graph, id),
     graph.nodes
       .filter((n) => n.id !== id)
-      .map((n) => (n.inputs?.includes(id) ? { ...n, inputs: n.inputs.filter((i) => i !== id) } : n)),
+      .map((n) => (n.inputs?.some((i) => base(i) === id) ? { ...n, inputs: n.inputs.filter((i) => base(i) !== id) } : n)),
   );
   // A node's URLs go with it, as an HTTP out wired to it would.
   if (graph.endpoints) {
@@ -128,12 +170,18 @@ export function removeNode(graph: Graph, id: string): Graph {
   return { ...out, scenarios };
 }
 
+/** The node an input names: `weather` for its output `weather.et0`, else the input itself. */
+export function base(input: string): string {
+  const dot = input.indexOf(".");
+  return dot > 0 ? input.slice(0, dot) : input;
+}
+
 /** Whether `to` is reached from `from` through inputs (so `from` → `to` would be a cycle back). */
 export function dependsOn(graph: Graph, from: string, to: string): boolean {
   const seen = new Set<string>();
   const stack = [from];
   while (stack.length) {
-    const id = stack.pop()!;
+    const id = base(stack.pop()!);
     if (id === to) return true;
     if (seen.has(id)) continue;
     seen.add(id);
@@ -198,9 +246,9 @@ export function rename(graph: Graph, from: string, to: string): Graph | string {
   const out = replace(
     renameSides(renameWires(graph, from, to), from, to),
     renameWires(graph, from, to).nodes.map((n) => {
-      const inputs = n.inputs?.map((i) => (i === from ? to : i));
+      const inputs = n.inputs?.map((i) => (base(i) === from ? to + i.slice(from.length) : i));
       let params = n.params;
-      if (n.op.startsWith("core/expr@") && n.inputs?.includes(from) && typeof params?.expr === "string") {
+      if (n.op.startsWith("core/expr@") && n.inputs?.some((i) => base(i) === from) && typeof params?.expr === "string") {
         params = { ...params, expr: params.expr.replace(word, to) };
       }
       return { ...n, id: n.id === from ? to : n.id, inputs, params };
@@ -271,7 +319,7 @@ export function shapesOf(graph: Graph, layer: string): string[] {
     const id = todo.pop()!;
     if (seen.has(id)) continue;
     seen.add(id);
-    todo.push(...(graph.nodes.find((n) => n.id === id)?.inputs ?? []));
+    todo.push(...(graph.nodes.find((n) => n.id === id)?.inputs ?? []).map(base));
   }
   return graph.nodes.filter((n) => n.op === "core/shape@1" && seen.has(n.id)).map((n) => n.id);
 }
@@ -336,7 +384,7 @@ export function showReplacement(r: Replacement | undefined): string {
  */
 export function ordered(graph: Graph): Graph {
   // A setting wired into a param comes before the node, as an input does.
-  const needs = (n: IrNode) => [...(n.inputs ?? []), ...Object.values(n.params ?? {}).map(wiredFrom).filter((w): w is string => !!w)];
+  const needs = (n: IrNode) => [...(n.inputs ?? []).map(base), ...Object.values(n.params ?? {}).map(wiredFrom).filter((w): w is string => !!w)];
   const ids = new Set(graph.nodes.map((n) => n.id));
   const done = new Set<string>();
   const out: IrNode[] = [];
@@ -368,6 +416,7 @@ export function toIr(graph: Graph): Graph {
       const out: IrNode = { id: n.id, op: n.op };
       if (n.inputs?.length) out.inputs = n.inputs;
       if (n.params && Object.keys(n.params).length) out.params = n.params;
+      if (n.steps) out.steps = n.steps;
       return out;
     }),
   };
@@ -415,13 +464,13 @@ export function layers(graph: Graph): Map<string, [number, number]> {
     const n = node(graph, id);
     if (!n || trail.has(id)) return -1;
     trail.add(id);
-    const d = Math.max(-1, ...(n.inputs ?? []).map((i) => visit(i, trail))) + 1;
+    const d = Math.max(-1, ...(n.inputs ?? []).map((i) => visit(base(i), trail))) + 1;
     trail.delete(id);
     depth.set(id, d);
     return d;
   };
   const users = new Map<string, string[]>();
-  for (const n of graph.nodes) for (const i of n.inputs ?? []) users.set(i, [...(users.get(i) ?? []), n.id]);
+  for (const n of graph.nodes) for (const i of (n.inputs ?? []).map(base)) users.set(i, [...(users.get(i) ?? []), n.id]);
   // A setting is read through the params wired from it, and sits before them as a source does.
   for (const n of graph.nodes) {
     for (const v of Object.values(n.params ?? {})) {
@@ -443,7 +492,7 @@ export function layers(graph: Graph): Map<string, [number, number]> {
   for (const c of columns) {
     const here = graph.nodes.filter((n) => col.get(n.id) === c);
     const wanted = here.map((n, k) => {
-      const rows = (n.inputs ?? []).map((i) => out.get(i)?.[1]).filter((r): r is number => r !== undefined);
+      const rows = (n.inputs ?? []).map((i) => out.get(base(i))?.[1]).filter((r): r is number => r !== undefined);
       return { id: n.id, at: rows.length ? rows.reduce((x, y) => x + y, 0) / rows.length : undefined, k };
     });
     // Nodes with no placed input keep their file order, after the others' first wanted row.
@@ -498,7 +547,7 @@ export function upstream(graph: Graph, id: string): string[] {
 
 /** The nodes no other node reads: what a twin is for, and what Run computes. */
 export function sinks(graph: Graph): string[] {
-  const read = new Set(graph.nodes.flatMap((n) => n.inputs ?? []));
+  const read = new Set(graph.nodes.flatMap((n) => (n.inputs ?? []).map(base)));
   // A setting has nothing to compute, wired or not.
   return graph.nodes.filter((n) => !read.has(n.id) && !isSetting(n.op)).map((n) => n.id);
 }
@@ -508,7 +557,7 @@ export function reads(n: IrNode): string[] {
   const wired = Object.values(n.params ?? {})
     .map(wiredFrom)
     .filter((w): w is string => !!w);
-  return [...(n.inputs ?? []), ...wired];
+  return [...(n.inputs ?? []).map(base), ...wired];
 }
 
 /**

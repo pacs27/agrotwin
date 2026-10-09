@@ -89,7 +89,7 @@ fn bad(detail: String, fix: &str) -> Error {
 }
 
 /// A length in metres from `24m`, `24 m`, `24 metres`. `Err` is the fix.
-pub(crate) fn metres(v: &Value, name: &str) -> Result<f64, String> {
+pub fn metres(v: &Value, name: &str) -> Result<f64, String> {
     let fix = format!("write `{name}` in metres: `24m`");
     let text = v.as_str().ok_or_else(|| fix.clone())?;
     match crate::graph::length_canonical(text, name) {
@@ -102,7 +102,7 @@ pub(crate) fn metres(v: &Value, name: &str) -> Result<f64, String> {
 }
 
 /// A heading in degrees clockwise from north, folded to 0..180 (a line has two directions).
-pub(crate) fn heading(v: &Value) -> Result<f64, String> {
+pub fn heading(v: &Value) -> Result<f64, String> {
     let fix = "write `heading` in degrees clockwise from north (`35`), or as `north`, `east`, `ne`, `nw` (`north-south` and `east-west` too)".to_string();
     let deg = match v {
         Value::Number(n) => n.as_f64(),

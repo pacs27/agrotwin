@@ -1,0 +1,5 @@
+# The fences are beyond the quartiles: `k` above 0.
+ir: agrotwin/1
+nodes:
+  - { id: harvest, op: core/input@1, params: { units: kg/ha, crs: 25830, points: [[500000, 4600000], [500040, 4600000]] } }
+  - { id: kept, op: core/outliers@1, inputs: [harvest], params: { k: -1 } }

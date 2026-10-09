@@ -33,8 +33,8 @@ nodes:
     op: core/aggregate@1
     inputs: [summer_peak, zones]
     params: { dim: space, to: zones, stat: p50 }
-  - { id: spring_map, op: core/on@2, inputs: [spring_zone, zones] }
-  - { id: summer_map, op: core/on@2, inputs: [summer_zone, zones] }
+  - { id: spring_map, op: core/zones_to_map@1, inputs: [spring_zone, zones] }
+  - { id: summer_map, op: core/zones_to_map@1, inputs: [summer_zone, zones] }
   - { id: green, op: core/const@1, params: { value: 0.4 } }
   # 0 not sown, 1 winter crop, 2 summer crop, 3 green all season, the same over each zone.
   - id: crops

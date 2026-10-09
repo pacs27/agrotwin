@@ -1,0 +1,5 @@
+add: true
+specs:
+  kept: {kind: global, units: kg/ha, crs: "EPSG:25830"}
+normalized:
+  kept: {k: "3.0"}

@@ -858,6 +858,7 @@ mod tests {
             op: op.into(),
             inputs: vec!["a".into()],
             params: params.as_object().unwrap().clone(),
+            steps: None,
         })
         .unwrap();
         node
@@ -902,6 +903,7 @@ mod tests {
                 op: op.into(),
                 inputs: vec!["a".into()],
                 params: params.as_object().unwrap().clone(),
+                steps: None,
             })
             .unwrap_err()
             .r#where
@@ -1066,6 +1068,7 @@ mod tests {
             op: "core/by_month@1".into(),
             inputs: vec!["a".into()],
             params: json!({"values": [1, 2, 3]}).as_object().unwrap().clone(),
+            steps: None,
         })
         .unwrap_err();
         assert_eq!(refused.r#where, "/params/values");

@@ -24,12 +24,13 @@ import {
   type Scale,
 } from "./raster";
 import { nearest } from "./series";
-import { boundsOf } from "./shapes";
+import { boundsOf, DRAWN, type ShapeKind } from "./shapes";
 import type { Graph } from "./graph";
 
 type Fc = { type: "FeatureCollection"; features: unknown[] };
 
-type Polygon = { type: "Polygon"; coordinates: number[][][] };
+/** What a drawing on the map makes: a polygon, a line, or a point or several. */
+type Drawn = { type: "Polygon" | "LineString" | "Point" | "MultiPoint"; coordinates: unknown };
 
 // MapLibre's worker, bundled by Vite next to the page.
 setWorkerUrl(worker);
@@ -80,7 +81,7 @@ export class ResultMap {
   private probe: HTMLElement;
   private styled: Promise<void>;
   private drawing:
-    | { points: number[][]; done: (p: Polygon | undefined) => void; onShape?: (p: Polygon) => void }
+    | { kind: ShapeKind; points: number[][]; done: (p: Drawn | undefined) => void; onShape?: (p: Drawn) => void }
     | undefined;
   private shapes = new Map<string, Geometry>();
   /** What the map draws as fields, by node; the one being edited is redrawn as it moves. */
@@ -147,6 +148,20 @@ export class ResultMap {
           "line-color": SHAPE_COLOR,
           "line-width": ["case", ["get", "selected"], 3.5, 2],
           "line-dasharray": [2, 1],
+        },
+      });
+      // Drawn points (a probe, a trap): a dot with the shapes' edge.
+      this.map.addLayer({
+        id: "fields-points",
+        type: "circle",
+        source: "fields",
+        filter: ["==", ["geometry-type"], "Point"],
+        paint: {
+          "circle-radius": ["case", ["get", "selected"], 7, 5],
+          "circle-color": SHAPE_COLOR,
+          "circle-opacity": 0.6,
+          "circle-stroke-color": "#fff",
+          "circle-stroke-width": 1.5,
         },
       });
       // What a count counted: a dot at each of its pixels, over the fields.
@@ -220,13 +235,14 @@ export class ResultMap {
     this.map.on("click", (e) => {
       if (this.drawing) {
         this.drawing.points.push([e.lngLat.lng, e.lngLat.lat]);
-        // From the third corner on, the polygon is already a shape: each corner updates it.
-        const p = polygonOf(this.drawing.points);
+        // Once it is one (a polygon from the third corner, a line from the second, a point from
+        // the first), it is already a shape: each click updates it.
+        const p = drawnOf(this.drawing.kind, this.drawing.points);
         if (p) this.drawing.onShape?.(p);
         return this.drawDraft();
       }
       if (this.onHandle(e.point)) return;
-      const hit = this.map.queryRenderedFeatures(e.point, { layers: ["fields-fill"] })[0];
+      const hit = this.map.queryRenderedFeatures(around(e.point), { layers: PICKED })[0];
       const id = hit?.properties?.id;
       if (typeof id === "string" && id) pick(id);
     });
@@ -238,7 +254,7 @@ export class ResultMap {
         this.map.getCanvas().style.cursor = handle === "mid" ? "copy" : "move";
         return this.hover(undefined);
       }
-      const onShape = this.map.queryRenderedFeatures(e.point, { layers: ["fields-fill"] }).length > 0;
+      const onShape = this.map.queryRenderedFeatures(around(e.point), { layers: PICKED }).length > 0;
       this.map.getCanvas().style.cursor = onShape ? "pointer" : "";
       this.hover([e.lngLat.lng, e.lngLat.lat], e.point);
     });
@@ -309,7 +325,7 @@ export class ResultMap {
     // pipes) only while its node is selected.
     const drawnBy = new Map(graph.nodes.map((n) => [n.id, n.op]));
     const drawn = [...this.shapes]
-      .filter(([id]) => drawnBy.get(id) === "core/shape@1" || id === selected)
+      .filter(([id]) => DRAWN[drawnBy.get(id) ?? ""] !== undefined || id === selected)
       .map(([id, geometry]) => ({ id, geometry }));
     for (const n of graph.nodes) {
       const b = n.params?.boundary as { type?: string; geometry?: unknown } | undefined;
@@ -534,14 +550,14 @@ export class ResultMap {
   }
 
   /**
-   * A polygon clicked on the map: Enter or a double click ends it, Escape drops it. `onShape`
-   * hears the polygon each time a corner is added once it has three.
+   * A polygon, a line or points clicked on the map: Enter or a double click ends it, Escape drops
+   * it. `onShape` hears it each time a corner is added once it is one.
    */
-  draw(onShape?: (p: Polygon) => void): Promise<Polygon | undefined> {
+  draw(kind: ShapeKind = "area", onShape?: (p: Drawn) => void): Promise<Drawn | undefined> {
     this.finish(true);
     this.map.doubleClickZoom.disable();
     this.map.getCanvas().style.cursor = "crosshair";
-    const drawing = new Promise<Polygon | undefined>((done) => (this.drawing = { points: [], done, onShape }));
+    const drawing = new Promise<Drawn | undefined>((done) => (this.drawing = { kind, points: [], done, onShape }));
     this.drawFields();
     return drawing;
   }
@@ -564,22 +580,22 @@ export class ResultMap {
     this.source("draft").setData(EMPTY as never);
     this.drawFields();
     setTimeout(() => this.map.doubleClickZoom.enable(), 0);
-    d.done(cancel ? undefined : polygonOf(d.points));
+    d.done(cancel ? undefined : drawnOf(d.kind, d.points));
   }
 
   private drawDraft(): void {
-    const pts = this.drawing!.points;
+    const { kind, points: pts } = this.drawing!;
+    const path = kind === "area" && pts.length > 2 ? [...pts, pts[0]] : pts;
     this.source("draft").setData({
       type: "FeatureCollection",
       features: [
-        { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: pts.length > 2 ? [...pts, pts[0]] : pts } },
+        ...(kind === "point" ? [] : [{ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: path } }]),
         ...pts.map((p) => ({ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: p } })),
       ],
     } as never);
   }
 }
 
-/** The polygon of the corners clicked so far, once there are three. */
 /** A point at the middle of each pixel of time `k` that is neither 0 nor nodata, with its value. */
 function marksOf(shown: Shown, k: number): Fc {
   const { raster, blocks: bs } = shown;
@@ -614,9 +630,23 @@ function dotsOf(shown: Shown, k: number): Fc {
   return { type: "FeatureCollection", features };
 }
 
-function polygonOf(points: number[][]): Polygon | undefined {
-  // A double click also clicked twice: the same place is one vertex.
-  const pts = points.filter((p, i) => i === 0 || p[0] !== points[i - 1][0] || p[1] !== points[i - 1][1]);
+/** What the corners clicked so far make: a polygon from three, a line from two, points from one. */
+function drawnOf(kind: ShapeKind, points: number[][]): Drawn | undefined {
   const round = (p: number[]) => p.map((v) => Math.round(v * 1e6) / 1e6);
-  return pts.length < 3 ? undefined : { type: "Polygon", coordinates: [[...pts, pts[0]].map(round)] };
+  // A double click also clicked twice: the same place is one corner.
+  const pts = points.filter((p, i) => i === 0 || p[0] !== points[i - 1][0] || p[1] !== points[i - 1][1]).map(round);
+  if (kind === "point") return pts.length === 1 ? { type: "Point", coordinates: pts[0] } : pts.length ? { type: "MultiPoint", coordinates: pts } : undefined;
+  if (kind === "line") return pts.length < 2 ? undefined : { type: "LineString", coordinates: pts };
+  return pts.length < 3 ? undefined : { type: "Polygon", coordinates: [[...pts, pts[0]]] };
+}
+
+/** The layers a click picks a shape on: areas, their edges and lines, and points. */
+const PICKED = ["fields-fill", "fields", "fields-points"];
+
+/** A few pixels around a point of the screen, so that a thin line or a dot is easy to hit. */
+function around(p: { x: number; y: number }): [PointLike, PointLike] {
+  return [
+    [p.x - 4, p.y - 4],
+    [p.x + 4, p.y + 4],
+  ];
 }

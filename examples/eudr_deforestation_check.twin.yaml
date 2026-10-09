@@ -16,18 +16,38 @@ nodes:
       geometry:
         type: Polygon
         coordinates: [[[-60.66, -21.66], [-60.59, -21.66], [-60.59, -21.6], [-60.66, -21.6], [-60.66, -21.66]]]
-  - id: ndvi_2020
+  # The near-infrared and red bands of the same images, as reflectance; NDVI from them below.
+  - id: ndvi_2020_nir
     op: landsat/c2l2@1
     inputs: [farm]
-    params: { start: "2020-08-01", end: "2020-09-30", cloud_max: 30, product: ndvi }
+    params: { product: nir08, start: "2020-08-01", end: "2020-09-30", cloud_max: 30 }
+  - id: ndvi_2020_red
+    op: landsat/c2l2@1
+    inputs: [farm]
+    params: { product: red, start: "2020-08-01", end: "2020-09-30", cloud_max: 30 }
+  # NDVI from the two bands, from -1 to 1.
+  - id: ndvi_2020
+    op: core/expr@1
+    inputs: [ndvi_2020_nir, ndvi_2020_red]
+    params: { expr: "(ndvi_2020_nir - ndvi_2020_red) / (ndvi_2020_nir + ndvi_2020_red)" }
   - id: before
     op: core/composite@1
     inputs: [ndvi_2020]
     params: { stat: p50 }
-  - id: ndvi_now
+  # The near-infrared and red bands of the same images, as reflectance; NDVI from them below.
+  - id: ndvi_now_nir
     op: landsat/c2l2@1
     inputs: [farm]
-    params: { start: "2025-08-01", end: "2025-09-30", cloud_max: 30, product: ndvi }
+    params: { product: nir08, start: "2025-08-01", end: "2025-09-30", cloud_max: 30 }
+  - id: ndvi_now_red
+    op: landsat/c2l2@1
+    inputs: [farm]
+    params: { product: red, start: "2025-08-01", end: "2025-09-30", cloud_max: 30 }
+  # NDVI from the two bands, from -1 to 1.
+  - id: ndvi_now
+    op: core/expr@1
+    inputs: [ndvi_now_nir, ndvi_now_red]
+    params: { expr: "(ndvi_now_nir - ndvi_now_red) / (ndvi_now_nir + ndvi_now_red)" }
   - id: after
     op: core/composite@1
     inputs: [ndvi_now]

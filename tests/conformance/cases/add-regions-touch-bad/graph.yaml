@@ -1,0 +1,5 @@
+# Pixels join by their edges or their corners, nothing else.
+ir: agrotwin/1
+nodes:
+  - { id: classes, op: core/input@1, params: { units: "1" } }
+  - { id: tops, op: core/regions@1, inputs: [classes], params: { touch: diagonal } }

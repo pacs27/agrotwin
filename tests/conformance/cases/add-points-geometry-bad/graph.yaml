@@ -1,0 +1,7 @@
+ir: agrotwin/1
+nodes:
+  # points are a Point or MultiPoint: a polygon is drawn with core/shape@1
+  - id: probes
+    op: core/points@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.949]]]}

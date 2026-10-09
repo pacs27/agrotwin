@@ -249,6 +249,7 @@ pub fn scenario(
                     op: "core/const@1".into(),
                     inputs: vec![],
                     params,
+                    steps: None,
                 }
             }
             Replacement::Layer(with) => {
@@ -258,6 +259,7 @@ pub fn scenario(
                     op: "core/convert@1".into(),
                     inputs: vec![original(with)],
                     params,
+                    steps: None,
                 }
             }
         };

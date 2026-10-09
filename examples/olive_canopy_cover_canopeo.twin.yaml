@@ -1,0 +1,54 @@
+# How much of the olive grove is canopy, on a given date? Canopeo (Patrignani & Ochsner 2015,
+# Agronomy Journal 107:2312) marks a pixel of an RGB photo as green canopy when it is greener than
+# it is red (R/G < P1) and than it is blue (B/G < P2), and green enough on the whole
+# (2G - R - B > P3, on 0 to 255 levels). On Spain's aerial photograph (the PNOA orthophoto, 25 cm
+# pixels) each olive is a patch of such pixels on paler soil; the share of them inside the plot
+# is the canopy cover. The photograph is that of the `date` set at the top: the PNOA flight over
+# the plot of that year, or the latest before it (one every two or three years, 50 cm before
+# 2019). A rainfed olive parcel of 5.2 ha near Baena (Córdoba), as declared for the CAP (SIGPAC).
+# Select `canopy` to see the crowns on the map, `cover` for the % of the plot under them.
+#
+# Olive leaves are a dull, greyish green: with Canopeo's own thresholds (0.95, 0.95, 20) only the
+# middle of each crown is counted (10 % of the plot in 2022), so they are loosened to 1.0, 1.0 and
+# 10, which take each crown whole and leave its shadow out: 19 % in the 2022 flight, 18 % in the
+# 2019 one. Each flight is a different photograph (light, season; 50 cm pixels and duller colours
+# before 2019, where the same thresholds find almost nothing): tune them to your grove and
+# photograph, raising `p1` and `p2` or lowering `p3` when crowns are missed, the other way when
+# soil or grass is counted.
+#
+#   just editor examples/olive_canopy_cover_canopeo.twin.yaml
+ir: agrotwin/1
+
+nodes:
+  # The date of the photograph: change it and the twin takes that year's flight.
+  - { id: date, op: core/date@1, params: { value: "2022-07-01" } }
+  # The field: draw your own with "Draw on map", or load a GeoJSON with "Load file".
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-4.347063, 37.656114], [-4.346848, 37.656245], [-4.345647, 37.656812], [-4.345059, 37.657027], [-4.344957, 37.657099], [-4.344069, 37.656833], [-4.343691, 37.65715], [-4.343497, 37.656908], [-4.342751, 37.656204], [-4.343778, 37.654935], [-4.344667, 37.655397], [-4.344932, 37.655474], [-4.345189, 37.655655], [-4.345802, 37.655881], [-4.346254, 37.65523], [-4.346547, 37.655405], [-4.346983, 37.655915], [-4.347063, 37.656114]]] }
+  # The PNOA orthophoto of the date, its three colour bands (0 to 255).
+  - { id: red, op: pnoa/ortho@2, inputs: [plot], params: { product: red, date: { from: date } } }
+  - { id: green, op: pnoa/ortho@2, inputs: [plot], params: { product: green, date: { from: date } } }
+  - { id: blue, op: pnoa/ortho@2, inputs: [plot], params: { product: blue, date: { from: date } } }
+  # Canopeo's thresholds: the most red (`p1`) and blue (`p2`) a green pixel has for each unit of
+  # green, and how much greener than red and blue together it is at least (`p3`).
+  - { id: p1, op: core/const@1, params: { value: 1.0 } }
+  - { id: p2, op: core/const@1, params: { value: 1.0 } }
+  - { id: p3, op: core/const@1, params: { value: 10 } }
+  # 1 on green canopy, 0 elsewhere: the three tests of Canopeo, all met.
+  - id: canopy
+    op: core/expr@1
+    inputs: [red, green, blue, p1, p2, p3]
+    params: { expr: "(red / green < p1) * (blue / green < p2) * (2 * green - red - blue > p3)" }
+  # 100 % on canopy, 0 % on the rest.
+  - { id: percent, op: core/const@1, params: { value: 100, units: "%" } }
+  - id: canopy_percent
+    op: core/expr@1
+    inputs: [canopy, percent]
+    params: { expr: "canopy * percent" }
+  # The share of the plot under canopy, in %.
+  - id: cover
+    op: core/aggregate@1
+    inputs: [canopy_percent, plot]
+    params: { dim: space, to: zones, stat: mean }

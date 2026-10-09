@@ -1,0 +1,18 @@
+# A group: a node made of nodes, its steps written in the node. `x` is its input, a name its
+# steps read in place of what is connected (`a`); `factor` sets the value of `k`.
+ir: agrotwin/1
+nodes:
+  - { id: a, op: core/input@1, params: { units: mm, freq: daily } }
+  - id: scaled
+    op: core/group@1
+    inputs: [a]
+    params: { factor: 3 }
+    steps:
+      title: Scaled
+      inputs: [x]
+      params:
+        factor: { set: k.value }
+      output: out
+      nodes:
+        - { id: k, op: core/const@1, params: { value: 2 } }
+        - { id: out, op: core/mul@1, inputs: [x, k] }

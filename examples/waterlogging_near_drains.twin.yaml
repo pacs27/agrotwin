@@ -14,7 +14,11 @@ nodes:
       geometry: { type: Polygon, coordinates: [[[-5.524669, 37.39656], [-5.525179, 37.396883], [-5.525895, 37.397384], [-5.526437, 37.397837], [-5.527236, 37.398569], [-5.527951, 37.399181], [-5.526145, 37.40142], [-5.525438, 37.402355], [-5.525235, 37.402552], [-5.521408, 37.406851], [-5.521269, 37.406818], [-5.521027, 37.406682], [-5.517494, 37.40553], [-5.518192, 37.404609], [-5.524669, 37.39656]]] }
   - { id: around, op: core/buffer@1, inputs: [plot], params: { distance: 500m } }
   - { id: dem, op: copernicus/dem@1, inputs: [around] }
-  - { id: drains, op: terrain/streams@1, inputs: [dem], params: { min_area: 20000 } }
+  # The streams and drains: the area that drains through each pixel, and 1 where it is 2 ha or
+  # more.
+  - { id: upslope, op: terrain/upslope_area@1, inputs: [dem], params: { as: area } }
+  - { id: drain_area, op: core/const@1, params: { value: 20000, units: m2 } }
+  - { id: drains, op: core/expr@1, inputs: [upslope, drain_area], params: { expr: "upslope >= drain_area" } }
   - { id: above_drain, op: terrain/height_above_stream@1, inputs: [dem], params: { min_area: 20000 } }
   - { id: to_drain, op: terrain/distance_to_stream@1, inputs: [dem], params: { min_area: 20000 } }
   # 1 where the ground is less than 1 m above its drain.

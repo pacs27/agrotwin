@@ -1,9 +1,11 @@
 // The middle of the page: the node canvas over the map, split by a bar that drags.
 
-import { ActionIcon, Box, Button, Card, FileButton, Group, Paper, Stack, Tabs, Text, ThemeIcon, Title, Tooltip } from "@mantine/core";
+import { ActionIcon, Box, Button, Card, FileButton, Group, Paper, Stack, Tabs, Text, TextInput, ThemeIcon, Title, Tooltip } from "@mantine/core";
 import {
   IconArrowBackUp,
   IconArrowForwardUp,
+  IconArrowLeft,
+  IconBoxMultiple,
   IconFocusCentered,
   IconLayoutDistributeVertical,
   IconMinus,
@@ -16,7 +18,7 @@ import {
 } from "@tabler/icons-react";
 import { useEffect, useRef, useState } from "react";
 import { scenarioAt, triggerAt } from "../graph";
-import { add, arrange, debugLines, editor, history, openFile, steps, type State } from "../store";
+import { add, arrange, debugLines, editor, groupPicked, history, leaveGroup, openFile, retitleGroup, select, shown, steps, type State } from "../store";
 import { OP_DRAG } from "./drag";
 import { Chart } from "./Chart";
 import { Console } from "./Console";
@@ -40,10 +42,12 @@ function Canvas({ state }: { state: State }) {
   useEffect(() => editor.mount(root.current!), []);
   useEffect(() => {
     const replaced = state.scenario ? state.graph.scenarios?.[state.scenario] : undefined;
-    editor.render({ ...state, replaced, steps: steps(), debugLines: debugLines() });
+    editor.render({ ...state, ...shown(), replaced, steps: steps(), debugLines: debugLines() });
   });
   const inPanel = triggerAt(state.error?.where) || scenarioAt(state.error?.where);
-  const banner = state.error && !state.selected && !inPanel ? state.error : undefined;
+  // Inside a group, only an error of what it shows.
+  const hidden = state.inside.length > 0 && !!state.failed && !shown().graph.nodes.some((n) => n.id === state.failed);
+  const banner = state.error && !state.selected && !inPanel && !hidden ? state.error : undefined;
   // A palette card dragged over the canvas lights it up; dropped, its node lands there.
   const [over, setOver] = useState(false);
   const carries = (e: React.DragEvent) => e.dataTransfer.types.includes(OP_DRAG);
@@ -85,6 +89,8 @@ function Canvas({ state }: { state: State }) {
           {tool("Arrange in columns", <IconLayoutDistributeVertical size={17} />, arrange)}
         </Group>
       </Paper>
+      {state.inside.length > 0 && <Inside state={state} />}
+      {state.picked.length > 0 && <Picked state={state} />}
       {state.describe && !state.graph.nodes.length && !state.drawing && !over && <Welcome />}
       {over && <Box className="drop-hint">Drop to add it here</Box>}
       {banner && (
@@ -93,6 +99,89 @@ function Canvas({ state }: { state: State }) {
         </Box>
       )}
     </Box>
+  );
+}
+
+/** Inside a group: where the canvas is (the twin, then each group open) and the way back. */
+function Inside({ state }: { state: State }) {
+  const [naming, setNaming] = useState(false);
+  const top = state.inside.at(-1);
+  return (
+    <Paper className="canvas-inside" shadow="sm" withBorder px="xs" py={4}>
+      <Group gap="xs" wrap="nowrap">
+        <Tooltip label="Close this group: its nodes go back in it (Esc). Faded: what it reads from outside. Save writes the twin with every group closed.">
+          <Button size="compact-sm" variant="light" leftSection={<IconArrowLeft size={15} />} disabled={state.busy} onClick={() => void leaveGroup()}>
+            Back
+          </Button>
+        </Tooltip>
+        <Text size="sm" c="dimmed" className="crumbs" style={{ whiteSpace: "nowrap" }}>
+          Twin
+          {state.inside.map((l, i) => (
+            <span key={l.id}>
+              {" › "}
+              {i === state.inside.length - 1 && naming ? null : (
+                <Tooltip label="Double-click to rename this group" openDelay={400}>
+                  <b className="crumb-name" onDoubleClick={() => setNaming(i === state.inside.length - 1)}>
+                    {l.title}
+                  </b>
+                </Tooltip>
+              )}
+            </span>
+          ))}
+        </Text>
+        {naming && top && <GroupName id={top.id} title={top.title} done={() => setNaming(false)} />}
+      </Group>
+    </Paper>
+  );
+}
+
+/** The open group's name, typed in place: Enter or leaving the box renames it, Esc does not. */
+function GroupName({ id, title, done }: { id: string; title: string; done: () => void }) {
+  const [draft, setDraft] = useState(title);
+  const kept = useRef(false);
+  const end = () => {
+    if (!kept.current && draft.trim() !== title) retitleGroup(id, draft);
+    done();
+  };
+  return (
+    <TextInput
+      size="xs"
+      w={180}
+      autoFocus
+      spellCheck={false}
+      aria-label="Group name"
+      value={draft}
+      onFocus={(e) => e.currentTarget.select()}
+      onChange={(e) => setDraft(e.currentTarget.value)}
+      onBlur={end}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") kept.current = true;
+        if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
+      }}
+    />
+  );
+}
+
+/** The nodes picked with Shift+click, and what to do with them. */
+function Picked({ state }: { state: State }) {
+  const mod = navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+";
+  const n = state.picked.length;
+  return (
+    <Paper className="canvas-picked" shadow="sm" withBorder px="xs" py={4}>
+      <Group gap="xs" wrap="nowrap">
+        <Text size="sm">
+          {n} node{n === 1 ? "" : "s"} picked
+        </Text>
+        <Tooltip label={`Put them in one node made of them; double-click it to open it (${mod}G)`}>
+          <Button size="compact-sm" leftSection={<IconBoxMultiple size={15} />} disabled={state.busy} onClick={() => void groupPicked()}>
+            Group
+          </Button>
+        </Tooltip>
+        <Button size="compact-sm" variant="subtle" color="gray" onClick={() => select(undefined)}>
+          Clear
+        </Button>
+      </Group>
+    </Paper>
   );
 }
 

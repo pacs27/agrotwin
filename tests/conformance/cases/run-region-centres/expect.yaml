@@ -1,0 +1,12 @@
+# One 1 per region, at its pixel nearest the mean position of its pixels (the first in reading
+# order when two are as near), 0 everywhere else. Region 1 is the two pixels at the top left
+# (both as near: the first), region 2 an L at the right (its corner pixel), region 3 one pixel.
+# The same for every tile size: a region may cross any tile.
+run: true
+inputs:
+  classes: { width: 4, height: 3, data: [1, 1, 0, 1, 0, 0, 1, 1, 1, 2, 2, 0] }
+tiles: [1, 2, 256]
+tolerance: 0
+outputs:
+  centres:
+    data: [1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0]

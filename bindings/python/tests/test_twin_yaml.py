@@ -73,7 +73,7 @@ def test_twin_fmt_prints_what_the_binding_saves(tmp_path):
     raw = tmp_path / "raw.twin.yaml"
     raw.write_text(agrotwin.dump(build().graph()).replace("P1D", "daily") + "# a comment\n")
     out = subprocess.run(
-        [cargo, "run", "--quiet", "-p", "agrotwin-engine", "--bin", "twin-fmt", "--", str(raw)],
+        [cargo, "run", "--quiet", "-p", "agrotwin-cli", "--bin", "twin-fmt", "--", str(raw)],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -125,3 +125,16 @@ def test_a_model_op_loads_when_its_model_is_registered(tmp_path):
     plugins.register_model(card.read_text(), str(weights))
     back = Twin.load(tmp_path / "om.twin.yaml", plugins=plugins)
     assert back["om"].load(inputs) == tw["om"].load(inputs)
+
+
+def test_a_layer_runs_with_the_settings_wired_into_its_params():
+    tw = Twin.load(
+        "ir: agrotwin/1\n"
+        "nodes:\n"
+        "  - {id: x, op: core/input@1, params: {units: '1'}}\n"
+        "  - {id: r, op: core/number@1, params: {value: 1}}\n"
+        "  - {id: top, op: core/focal@1, inputs: [x], params: {stat: max, radius: {from: r}}}\n"
+    )
+    assert "r" in {n["id"] for n in tw.graph(tw["top"])["nodes"]}
+    w, h, data = tw["top"].load({"x": (3, 1, [1.0, 5.0, 2.0])})
+    assert (w, h, data) == (3, 1, [5.0, 5.0, 5.0])

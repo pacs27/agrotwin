@@ -84,6 +84,10 @@ pub fn plan(graph: &Graph) -> Result<Plan, Error> {
 pub fn plan_with(graph: &Graph, plugins: std::sync::Arc<Registry>) -> Result<Plan, Error> {
     let graph = &graph::normalize_graph(graph)?;
     let specs = Session::builtin().with_plugins(plugins).add_graph(graph)?;
+    // A node of several outputs is planned as the outputs something reads.
+    let mut lowered = graph.clone();
+    crate::outputs::lower(&mut lowered, &[]);
+    let graph = &lowered;
     let index: HashMap<&str, usize> = graph
         .nodes
         .iter()
@@ -204,6 +208,7 @@ fn describe(spec: &Spec) -> String {
         Kind::Global => "global",
         Kind::Shape => "shape",
         Kind::Param => "setting",
+        Kind::Outputs => "outputs",
     };
     let mut s = format!("[{}] {kind}", spec.units);
     for (label, value) in [

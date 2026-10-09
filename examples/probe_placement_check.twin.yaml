@@ -50,7 +50,7 @@ nodes:
     op: core/aggregate@1
     inputs: [summer, inside]
     params: { dim: space, to: zones, stat: p50 }
-  - { id: typical, op: core/on@2, inputs: [grove_median, inside] }
+  - { id: typical, op: core/zones_to_map@1, inputs: [grove_median, inside] }
   - id: typical_at_probes
     op: core/sample@1
     inputs: [typical, probes]

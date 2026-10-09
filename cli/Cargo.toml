@@ -1,0 +1,23 @@
+[package]
+name = "agrotwin-cli"
+description = "agrotwin command-line tools (twin-check, twin-add, twin-run, ...) over the engine and its native plugins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+gdal = ["agrotwin-engine/gdal"]
+geos = ["agrotwin-engine/geos"]
+onnx = ["agrotwin-engine/onnx"]
+
+[dependencies]
+agrotwin-engine = { path = "../engine", version = "0.0.0" }
+agrotwin-hydraulics = { path = "../plugins/hydraulics", version = "0.0.0" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints]
+workspace = true

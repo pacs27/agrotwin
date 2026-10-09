@@ -1,0 +1,8 @@
+ir: agrotwin/1
+nodes:
+  - id: hedge
+    op: core/lines@1
+    params:
+      geometry: {type: LineString, coordinates: [[-3.001, 37.949], [-2.999, 37.949]]}
+  # a line has no area to read data in: buffer it into one first
+  - {id: ndvi, op: sentinel2/ndvi@1, inputs: [hedge], params: {start: "2026-09-01", end: "2026-09-30"}}

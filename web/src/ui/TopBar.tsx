@@ -16,7 +16,7 @@ import {
   useComputedColorScheme,
   useMantineColorScheme,
 } from "@mantine/core";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   IconDeviceFloppy,
   IconDownload,
@@ -27,7 +27,7 @@ import {
   IconPlayerStopFilled,
   IconSun,
 } from "@tabler/icons-react";
-import { openEmpty, runAll, save, showScenario, stop, type State } from "../store";
+import { onTwinPasted, openEmpty, openText, runAll, save, showScenario, stop, type State } from "../store";
 import { ShareMenu } from "./ShareMenu";
 import { TwinPicker } from "./TwinPicker";
 
@@ -49,6 +49,8 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
   const careful = (title: string, go: () => void) =>
     state.graph.nodes.length && state.dirty ? setPending({ title, go }) : go();
   const fresh = () => careful("Start an empty twin?", openEmpty);
+  // ⌘V of a twin copied as text opens it, asking first like Open.
+  useEffect(() => onTwinPasted((text) => careful("Open the pasted twin?", () => void openText(text, "the twin from the clipboard"))));
   const twins = state.twins;
 
   return (
@@ -80,8 +82,8 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
           }
         >
           <Button
-            variant={state.dirty ? "light" : "subtle"}
-            color={state.dirty ? "teal" : "gray"}
+            variant={state.dirty || state.copyOf ? "light" : "subtle"}
+            color={state.dirty || state.copyOf ? "teal" : "gray"}
             size="compact-sm"
             leftSection={state.twinFile ? <IconDeviceFloppy size={16} /> : <IconDownload size={16} />}
             onClick={() => void save()}
@@ -90,6 +92,13 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
           </Button>
         </Tooltip>
         <ShareMenu state={state} />
+        {state.copyOf && !state.dirty && (
+          <Tooltip label={`The example ${state.copyOf.replace(/\.twin\.yaml$/, "")}, not one of your twins: change it freely; Save keeps it in ${twins?.folder ?? "your folder"} as ${twins?.current ?? "a twin"}`}>
+            <Badge variant="dot" color="blue" size="sm" visibleFrom="sm">
+              example, not saved
+            </Badge>
+          </Tooltip>
+        )}
         {state.dirty && state.graph.nodes.length > 0 && (
           <Badge variant="dot" color="orange" size="sm" visibleFrom="sm">
             unsaved

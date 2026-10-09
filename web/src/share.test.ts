@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { shareMessage, shareName, twinFromText, whatsappLink } from "./share";
+import { isTwinText, shareMessage, shareName, twinFromText, whatsappLink } from "./share";
 
 const YAML = "twin: 1\nnodes:\n  - id: ndvi\n    op: core/ndvi@1\n";
 
@@ -23,6 +23,14 @@ describe("share", () => {
   it("takes fences with a language and no closing fence", () => {
     expect(twinFromText("look:\n```yaml\ntwin: 1\n```\nbye")).toBe("twin: 1");
     expect(twinFromText("```\ntwin: 1")).toBe("twin: 1");
+  });
+
+  it("tells a twin in the clipboard from other text", () => {
+    const twin = "ir: agrotwin/1\nnodes: []\n";
+    expect(isTwinText(twin)).toBe(true);
+    expect(isTwinText(shareMessage("ndvi.twin.yaml", twin))).toBe(true);
+    expect(isTwinText(YAML)).toBe(false);
+    expect(isTwinText('[{"id": "ndvi", "op": "core/ndvi@1"}]')).toBe(false);
   });
 
   it("writes the message into the WhatsApp link", () => {

@@ -1,0 +1,7 @@
+# With `touch: corners` pixels that share only a corner are one patch: the top-left pair and the
+# three on the right touch at a corner, so they are one region; the lone pixel bottom-left is
+# under 2 m2 and left out. The same for every tile size.
+ir: agrotwin/1
+nodes:
+  - { id: classes, op: core/input@1 }
+  - { id: fields, op: core/regions@1, inputs: [classes], params: { value: 1, min_area: 2, touch: corners } }

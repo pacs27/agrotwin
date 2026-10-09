@@ -22,7 +22,7 @@ pub(crate) fn crs_unit(crs: &str) -> Option<&'static str> {
 }
 
 /// `(size, unit)` of a canonical resolution (`10m` → `(10.0, "m")`).
-pub(crate) fn resolution_parts(resolution: &str) -> Option<(f64, &str)> {
+pub fn resolution_parts(resolution: &str) -> Option<(f64, &str)> {
     let at = resolution.find(|c: char| c.is_ascii_alphabetic())?;
     let (num, unit) = resolution.split_at(at);
     Some((num.parse().ok()?, unit))

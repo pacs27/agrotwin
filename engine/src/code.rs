@@ -119,7 +119,7 @@ pub fn check_lowered(node: &Node) -> Result<(), Error> {
             .all(|a| node.inputs.contains(a) != shapes.contains_key(a))
         && shapes
             .values()
-            .all(|g| crate::field::Boundary::read(g).is_ok());
+            .all(|g| crate::shape::Geometry::read(g).is_ok());
     if fits {
         Ok(())
     } else {
@@ -203,8 +203,11 @@ pub fn run(
     let mut masks: Vec<Vec<f64>> = Vec::new();
     if let Some(Value::Object(geometries)) = node.params.get(SHAPES) {
         for (name, geometry) in geometries {
+            // Lines and points have no inside: their mask is None, as over points.
+            let area = crate::shape::Geometry::read(geometry)
+                .is_ok_and(|(g, _)| g.dim() == crate::shape::Dim::Areas);
             let mask = match (&on_grid, spec.crs.as_deref()) {
-                (Some((b, res)), Some(crs)) => {
+                (Some((b, res)), Some(crs)) if area => {
                     let (boundary, _) = crate::field::Boundary::read(geometry)
                         .map_err(|e| fail(format!("the shape `{name}`: {e}"), "draw it again"))?;
                     let projected = boundary

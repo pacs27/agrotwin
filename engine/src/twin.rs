@@ -10,7 +10,7 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 
 use crate::graph::{self, Error};
-use crate::ir::Graph;
+use crate::ir::{Graph, Node};
 use crate::plugin::Registry;
 use crate::scenario::{self, Replacement};
 use crate::trigger;
@@ -163,7 +163,8 @@ fn requires(graph: &Graph, plugins: &Registry) -> Result<BTreeMap<String, String
 /// ([`graph::Session::add`] says how it read them). A graph that does not add yet (a draft being
 /// built) keeps them as written from the first node that does not add.
 fn flow_params(graph: &mut Graph, plugins: &Arc<Registry>) {
-    if !graph.nodes.iter().any(|n| plugins.flow(&n.op).is_some()) {
+    let is_flow = |n: &Node| matches!(crate::flow::of(n, plugins), Ok(Some(_)));
+    if !graph.nodes.iter().any(is_flow) {
         return;
     }
     let mut session = graph::Session::over(plugins.clone());
@@ -171,7 +172,7 @@ fn flow_params(graph: &mut Graph, plugins: &Arc<Registry>) {
         let Ok(added) = session.add(&node) else {
             return;
         };
-        if plugins.flow(&node.op).is_none() {
+        if !is_flow(&node) {
             continue;
         }
         if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == node.id) {

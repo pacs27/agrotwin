@@ -134,6 +134,13 @@ fn lex(text: &str) -> Result<Vec<(usize, Tok)>, ParseError> {
             while i < chars.len() && (chars[i].1.is_ascii_alphanumeric() || chars[i].1 == '_') {
                 i += 1;
             }
+            // One output of a node with several is named like the input: `weather.rain`.
+            if i + 1 < chars.len() && chars[i].1 == '.' && chars[i + 1].1.is_ascii_alphabetic() {
+                i += 1;
+                while i < chars.len() && (chars[i].1.is_ascii_alphanumeric() || chars[i].1 == '_') {
+                    i += 1;
+                }
+            }
             out.push((
                 pos,
                 Tok::Name(chars[start..i].iter().map(|(_, c)| c).collect()),
@@ -362,9 +369,14 @@ impl Expr {
         for (k, (pos, tok)) in toks.iter().enumerate() {
             let Tok::Name(name) = tok else { continue };
             let call = matches!(toks.get(k + 1), Some((_, Tok::Op("("))));
-            if let Some(new) = names.get(name).filter(|_| !call) {
+            // `weather.rain` follows its node: `trees__weather.rain`.
+            let new = names.get(name).cloned().or_else(|| {
+                let (node, output) = name.split_once('.')?;
+                Some(format!("{}.{output}", names.get(node)?))
+            });
+            if let Some(new) = new.filter(|_| !call) {
                 out.push_str(&text[from..*pos]);
-                out.push_str(new);
+                out.push_str(&new);
                 from = pos + name.len();
             }
         }

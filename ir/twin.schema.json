@@ -64,6 +64,11 @@
       "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$"
     },
     "NodeId": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "NodeRef": {
+      "description": "What an input reads: a node, or one output of a node that has several (`weather.rain`).",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)?$"
+    },
     "OpId": {
       "description": "namespace/name@version. Changing semantics means a new version, never editing @1.",
       "type": "string",
@@ -84,26 +89,27 @@
           "type": "array",
           "items": { "$ref": "#/$defs/NodeId" }
         },
-        "params": {
-          "description": "Params set from outside: each sets a param of a node, `<node>.<param>`, or the same value to several (a list of them, which take the same values).",
-          "type": "object",
-          "propertyNames": { "$ref": "#/$defs/NodeId" },
-          "additionalProperties": {
-            "type": "object",
-            "required": ["set"],
-            "additionalProperties": false,
-            "properties": {
-              "set": {
-                "oneOf": [
-                  { "$ref": "#/$defs/FlowTarget" },
-                  { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/FlowTarget" } }
-                ]
-              },
-              "summary": { "type": "string" }
-            }
-          }
-        },
+        "params": { "$ref": "#/$defs/FlowParams" },
         "output": { "$ref": "#/$defs/NodeId" }
+      }
+    },
+    "FlowParams": {
+      "description": "Params set from outside: each sets a param of a node, `<node>.<param>`, or the same value to several (a list of them, which take the same values).",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/NodeId" },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["set"],
+        "additionalProperties": false,
+        "properties": {
+          "set": {
+            "oneOf": [
+              { "$ref": "#/$defs/FlowTarget" },
+              { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/FlowTarget" } }
+            ]
+          },
+          "summary": { "type": "string" }
+        }
       }
     },
     "Node": {
@@ -113,8 +119,24 @@
       "properties": {
         "id": { "$ref": "#/$defs/NodeId" },
         "op": { "$ref": "#/$defs/OpId" },
+        "inputs": { "type": "array", "items": { "$ref": "#/$defs/NodeRef" } },
+        "params": { "type": "object" },
+        "steps": { "$ref": "#/$defs/Steps" }
+      }
+    },
+    "Steps": {
+      "description": "The steps of a group (op core/group@1), a node made of nodes: its inputs (names its steps read, replaced by what is connected to the node, in order), the params it sets from outside, the step whose result it gives and its own nodes. A group is copied whole with its node. What it means is checked by the engine.",
+      "type": "object",
+      "required": ["output", "nodes"],
+      "additionalProperties": false,
+      "properties": {
+        "title": { "type": "string" },
+        "summary": { "type": "string" },
+        "help": { "type": "string" },
         "inputs": { "type": "array", "items": { "$ref": "#/$defs/NodeId" } },
-        "params": { "type": "object" }
+        "params": { "$ref": "#/$defs/FlowParams" },
+        "output": { "$ref": "#/$defs/NodeId" },
+        "nodes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Node" } }
       }
     },
     "Trigger": {

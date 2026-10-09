@@ -1,0 +1,9 @@
+# An input names a node, or one output of it: one dot, no more.
+ir: agrotwin/1
+nodes:
+  - id: a
+    op: core/const@1
+    params: {value: 1}
+  - id: b
+    op: core/convert@1
+    inputs: [a.b.c]

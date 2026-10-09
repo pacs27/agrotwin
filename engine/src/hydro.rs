@@ -1519,6 +1519,7 @@ pub fn docs() -> Vec<OpDoc> {
                 .collect(),
             function: None,
             steps: Vec::new(),
+            outputs: Vec::new(),
         })
         .collect()
 }
@@ -1813,6 +1814,7 @@ mod tests {
             op: "terrain/upslope_area@1".to_string(),
             inputs: vec!["dem".to_string()],
             params: serde_json::from_value(json!({"as": " SCA "})).unwrap(),
+            steps: None,
         };
         let mut changed = BTreeMap::new();
         normalize(&mut node, &mut changed);

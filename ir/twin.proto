@@ -86,8 +86,21 @@ message Inject {
 message Node {
   string id = 1;                 // unique in the graph; also the name used inside core/expr formulas
   string op = 2;                 // namespaced and versioned: "core/mul@1". Never edit @1, create @2.
-  repeated string inputs = 3;    // ids of other nodes; order is defined by the operation's manifest
+  repeated string inputs = 3;    // ids of other nodes, or `node.output` of a node with several outputs; order is defined by the operation's manifest
   google.protobuf.Struct params = 4;
+  Steps steps = 5;               // only on a group (core/group@1): the nodes it is made of
+}
+
+// The steps of a group, a node made of nodes, written in the node and copied whole with it.
+// The engine checks what they mean.
+message Steps {
+  string title = 1;
+  string summary = 2;
+  string help = 3;
+  repeated string inputs = 4;    // names the steps read, replaced by what is connected, in order
+  map<string, FlowParam> params = 5;
+  string output = 6;             // the step whose result the group gives
+  repeated Node nodes = 7;
 }
 
 enum Kind {

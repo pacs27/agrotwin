@@ -34,9 +34,9 @@ nodes:
     params: { stat: p50 }
   # Smoothed over 30 m, so the zones are patches a sprayer can follow, not single pixels.
   - id: smooth
-    op: core/focal_mean@1
+    op: core/focal@1
     inputs: [canopy]
-    params: { radius: 1 }
+    params: { stat: mean, radius: 1 }
   # Zone 1 is the thinnest canopy (and the tracks between blocks), zone 3 the densest.
   - id: zones
     op: core/management_zones@1

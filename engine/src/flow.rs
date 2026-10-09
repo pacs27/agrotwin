@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::describe;
@@ -55,8 +55,9 @@ pub const SEP: &str = "__";
 #[derive(Debug, Clone, PartialEq)]
 pub struct Port {
     pub name: String,
-    /// The port takes a shape, not a layer with values.
-    pub shape: bool,
+    /// The port takes a shape (`Some(true)`) or a layer with values (`Some(false)`); a group's
+    /// port (`None`) takes either, its steps checking what is connected.
+    pub shape: Option<bool>,
 }
 
 /// A param of the flow: the param `param` of its node `node`, and the same value to every param
@@ -93,8 +94,8 @@ pub struct Flow {
     pub inputs: Vec<Port>,
     pub params: Vec<Param>,
     pub output: String,
-    /// The kind of the result.
-    pub kind: Kind,
+    /// The kind of the result; a group's is known once its node is added.
+    pub kind: Option<Kind>,
     pub graph: Graph,
 }
 
@@ -115,6 +116,24 @@ struct Block {
     output: String,
 }
 
+/// A group's `steps:` ([`Flow::group`]).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Steps {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    help: String,
+    #[serde(default)]
+    inputs: Vec<String>,
+    #[serde(default)]
+    params: BTreeMap<String, ParamBlock>,
+    output: String,
+    nodes: Vec<Node>,
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Targets {
@@ -131,9 +150,14 @@ struct ParamBlock {
 }
 
 fn bad(at: &str, detail: impl Into<String>, fix: impl Into<String>) -> Error {
+    bad_in("/flow", at, detail, fix)
+}
+
+/// [`bad`] under `root`: `/flow` for a flow file, `/steps` for a group.
+fn bad_in(root: &str, at: &str, detail: impl Into<String>, fix: impl Into<String>) -> Error {
     Error {
         code: Code::InvalidParam,
-        r#where: format!("/flow{at}"),
+        r#where: format!("{root}{at}"),
         detail: detail.into(),
         fix: vec![fix.into()],
     }
@@ -158,6 +182,79 @@ fn op_param(op: &str, name: &str, plugins: &Registry) -> Option<(Value, Option<V
         .iter()
         .any(|p| p == name)
         .then(|| (json!({}), None, String::new()))
+}
+
+/// The params of a flow or a group (`root`: `/flow` or `/steps`): each sets params of steps
+/// `node` finds (never one of the `inputs`) that their ops read, all taking the same values.
+fn read_params<'a>(
+    root: &str,
+    params: &BTreeMap<String, ParamBlock>,
+    inputs: &[String],
+    node: impl Fn(&str) -> Option<&'a Node>,
+    plugins: &Registry,
+) -> Result<Vec<Param>, Error> {
+    let mut out = Vec::with_capacity(params.len());
+    for (name, p) in params {
+        let list: Vec<&String> = match &p.set {
+            Targets::One(s) => vec![s],
+            Targets::Many(l) => l.iter().collect(),
+        };
+        let mut targets = Vec::with_capacity(list.len());
+        for (k, set) in list.iter().enumerate() {
+            let at = match p.set {
+                Targets::One(_) => format!("/params/{name}/set"),
+                Targets::Many(_) => format!("/params/{name}/set/{k}"),
+            };
+            let fix = "write `set: <node>.<param>`, a param of a node of the flow";
+            let Some((id, param)) = set.split_once('.') else {
+                return Err(bad_in(root, &at, format!("`{set}` names no param"), fix));
+            };
+            let Some(n) = node(id).filter(|_| !inputs.iter().any(|i| i == id)) else {
+                return Err(bad_in(
+                    root,
+                    &at,
+                    format!("`{id}` is not a step of the flow"),
+                    fix,
+                ));
+            };
+            let Some(described) = op_param(&n.op, param, plugins) else {
+                return Err(bad_in(
+                    root,
+                    &at,
+                    format!("`{}` has no param `{param}`", n.op),
+                    fix,
+                ));
+            };
+            if let Some((_, _, first, _)) = targets.first() {
+                let (schema, _, _): &(Value, Option<Value>, String) = first;
+                if *schema != described.0 {
+                    return Err(bad_in(
+                        root,
+                        &at,
+                        format!("`{set}` takes other values than `{}`", list[0]),
+                        "set together only params that take the same values (the dates of one window, say)",
+                    ));
+                }
+            }
+            targets.push((id.to_string(), param.to_string(), described, n));
+        }
+        let (id, param, (schema, default, summary), n) = targets.remove(0);
+        let also = targets.into_iter().map(|(i, q, _, _)| (i, q)).collect();
+        out.push(Param {
+            name: name.clone(),
+            node: id.clone(),
+            param: param.clone(),
+            also,
+            summary: if p.summary.is_empty() {
+                summary
+            } else {
+                p.summary.clone()
+            },
+            default: n.params.get(&param).cloned().or(default),
+            schema,
+        });
+    }
+    Ok(out)
 }
 
 impl Flow {
@@ -235,7 +332,7 @@ impl Flow {
             }
             inputs.push(Port {
                 name: name.clone(),
-                shape: specs[name].kind == Kind::Shape,
+                shape: Some(specs[name].kind == Kind::Shape),
             });
         }
         if node(&block.output).is_none() || block.inputs.contains(&block.output) {
@@ -245,56 +342,7 @@ impl Flow {
                 "name the node whose result the flow gives",
             ));
         }
-        let mut params = Vec::with_capacity(block.params.len());
-        for (name, p) in &block.params {
-            let list: Vec<&String> = match &p.set {
-                Targets::One(s) => vec![s],
-                Targets::Many(l) => l.iter().collect(),
-            };
-            let mut targets = Vec::with_capacity(list.len());
-            for (k, set) in list.iter().enumerate() {
-                let at = match p.set {
-                    Targets::One(_) => format!("/params/{name}/set"),
-                    Targets::Many(_) => format!("/params/{name}/set/{k}"),
-                };
-                let fix = "write `set: <node>.<param>`, a param of a node of the flow";
-                let Some((id, param)) = set.split_once('.') else {
-                    return Err(bad(&at, format!("`{set}` names no param"), fix));
-                };
-                let Some(n) = node(id).filter(|_| !block.inputs.iter().any(|i| i == id)) else {
-                    return Err(bad(&at, format!("`{id}` is not a step of the flow"), fix));
-                };
-                let Some(described) = op_param(&n.op, param, plugins) else {
-                    return Err(bad(&at, format!("`{}` has no param `{param}`", n.op), fix));
-                };
-                if let Some((_, _, first, _)) = targets.first() {
-                    let (schema, _, _): &(Value, Option<Value>, String) = first;
-                    if *schema != described.0 {
-                        return Err(bad(
-                            &at,
-                            format!("`{set}` takes other values than `{}`", list[0]),
-                            "set together only params that take the same values (the dates of one window, say)",
-                        ));
-                    }
-                }
-                targets.push((id.to_string(), param.to_string(), described, n));
-            }
-            let (id, param, (schema, default, summary), n) = targets.remove(0);
-            let also = targets.into_iter().map(|(i, q, _, _)| (i, q)).collect();
-            params.push(Param {
-                name: name.clone(),
-                node: id.clone(),
-                param: param.clone(),
-                also,
-                summary: if p.summary.is_empty() {
-                    summary
-                } else {
-                    p.summary.clone()
-                },
-                default: n.params.get(&param).cloned().or(default),
-                schema,
-            });
-        }
+        let params = read_params("/flow", &block.params, &block.inputs, node, plugins)?;
         let title = block.title.unwrap_or_else(|| {
             let name = block.op.split(['/', '@']).nth(1).unwrap_or(&block.op);
             let words = name.replace('_', " ");
@@ -303,7 +351,7 @@ impl Flow {
                 .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
         });
         Ok(Flow {
-            kind: specs[&block.output].kind,
+            kind: Some(specs[&block.output].kind),
             op: block.op,
             title,
             summary: block.summary,
@@ -311,6 +359,129 @@ impl Flow {
             inputs,
             params,
             output: block.output,
+            graph,
+        })
+    }
+
+    /// The flow a group stands for (`core/group@1`, a node made of nodes): its steps are written
+    /// in the node (`steps: {inputs, params, output, nodes}`), so the group is copied whole with
+    /// it and needs no file. Each input is a port, a name its steps read in place of a node,
+    /// replaced by what is connected; ids are the steps' own, apart from the twin's. The steps
+    /// are checked as a graph's nodes are (unique ids, known inputs, no cycle); what they compute
+    /// is checked when the node is added, against what is connected. Errors point at `/steps/...`.
+    pub fn group(node: &Node, plugins: &Registry) -> Result<Flow, Error> {
+        let fail = |at: &str, detail: String, fix: &str| bad_in("/steps", at, detail, fix);
+        let Some(steps) = &node.steps else {
+            return Err(fail(
+                "",
+                "a group has no steps".into(),
+                "add `steps: {inputs: [<port>], output: <step>, nodes: [<step>]}`",
+            ));
+        };
+        let block: Steps = serde_json::from_value(steps.clone()).map_err(|e| {
+            fail(
+                "",
+                format!("not the steps of a group: {e}"),
+                "see ir/twin.schema.json",
+            )
+        })?;
+        for (j, name) in block.inputs.iter().enumerate() {
+            let at = format!("/inputs/{j}");
+            if block.inputs[..j].contains(name) {
+                return Err(fail(
+                    &at,
+                    format!("`{name}` is listed twice"),
+                    "list each input once",
+                ));
+            }
+            if block.nodes.iter().any(|n| &n.id == name) {
+                return Err(fail(
+                    &at,
+                    format!("`{name}` is both an input and a step"),
+                    "give the input a name no step has",
+                ));
+            }
+        }
+        // The ports stand as nodes with no inputs while the steps are checked and ordered.
+        let ports: Vec<Node> = block
+            .inputs
+            .iter()
+            .map(|name| Node {
+                id: name.clone(),
+                op: "core/input@1".into(),
+                ..Node::default()
+            })
+            .collect();
+        let n = ports.len();
+        let all = Graph {
+            nodes: ports
+                .into_iter()
+                .chain(block.nodes.iter().cloned())
+                .collect(),
+            ..Graph::default()
+        };
+        ir::check_structure(&all).map_err(|e| {
+            let at = e.r#where.strip_prefix("/nodes/").and_then(|rest| {
+                let (i, tail) = rest.split_once('/').unwrap_or((rest, ""));
+                let i: usize = i.parse().ok()?;
+                Some(format!(
+                    "/nodes/{}{}",
+                    i.checked_sub(n)?,
+                    if tail.is_empty() {
+                        String::new()
+                    } else {
+                        format!("/{tail}")
+                    }
+                ))
+            });
+            Error {
+                code: match e.code {
+                    ir::Code::DuplicateNodeId => Code::DuplicateNodeId,
+                    ir::Code::UnknownInput => Code::UnknownInput,
+                    ir::Code::Cycle | ir::Code::SchemaViolation => Code::InvalidParam,
+                },
+                r#where: format!("/steps{}", at.unwrap_or_default()),
+                detail: format!("in the group's steps: {}", e.detail),
+                fix: vec!["read only the group's inputs and its other steps".into()],
+            }
+        })?;
+        let ordered = ir::in_dependency_order(&all);
+        let graph = Graph {
+            nodes: ordered
+                .nodes
+                .into_iter()
+                .filter(|s| !block.inputs.contains(&s.id))
+                .collect(),
+            ..Graph::default()
+        };
+        let step = |id: &str| graph.nodes.iter().find(|s| s.id == id);
+        if step(&block.output).is_none() {
+            return Err(fail(
+                "/output",
+                format!("`{}` is not a step of the group", block.output),
+                "name the step whose result the group gives",
+            ));
+        }
+        let params = read_params("/steps", &block.params, &block.inputs, step, plugins)?;
+        let title = block.title.unwrap_or_else(|| {
+            let words = node.id.replace('_', " ");
+            let mut c = words.chars();
+            c.next()
+                .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+        });
+        Ok(Flow {
+            op: GROUP.into(),
+            title,
+            summary: block.summary,
+            help: block.help,
+            inputs: block
+                .inputs
+                .into_iter()
+                .map(|name| Port { name, shape: None })
+                .collect(),
+            params,
+            output: block.output,
+            kind: None,
             graph,
         })
     }
@@ -333,7 +504,9 @@ impl Flow {
             .graph
             .nodes
             .iter()
-            .map(|n| (n.id.clone(), self.inner_id(node, &n.id)))
+            .map(|n| &n.id)
+            .chain(self.inputs.iter().map(|p| &p.name))
+            .map(|id| (id.clone(), self.inner_id(node, id)))
             .collect();
         self.graph
             .nodes
@@ -342,7 +515,14 @@ impl Flow {
             .map(|inner| {
                 let mut out = inner.clone();
                 out.id = names[&inner.id].clone();
-                out.inputs = inner.inputs.iter().map(|i| names[i].clone()).collect();
+                out.inputs = inner
+                    .inputs
+                    .iter()
+                    .map(|i| match i.split_once('.') {
+                        Some((node, output)) => format!("{}.{output}", names[node]),
+                        None => names[i].clone(),
+                    })
+                    .collect();
                 for p in &self.params {
                     let Some(v) = node.params.get(&p.name) else {
                         continue;
@@ -365,15 +545,266 @@ impl Flow {
     }
 }
 
+/// The op of a group, a node made of nodes, its steps written in the node ([`Flow::group`]).
+pub const GROUP: &str = "core/group@1";
+
+/// The flow `node` stands for: a group's own steps, or the flow its op names; `None` for a node
+/// of one step. A group whose steps are wrong, or steps on a node that is not a group, is an
+/// error.
+pub fn of(node: &Node, plugins: &Registry) -> Result<Option<Arc<Flow>>, Error> {
+    if node.op == GROUP {
+        return Flow::group(node, plugins).map(|f| Some(Arc::new(f)));
+    }
+    if node.steps.is_some() {
+        return Err(bad_in(
+            "/steps",
+            "",
+            format!("`{}` is one step, and only a group has steps", node.op),
+            format!("make it a group (`op: {GROUP}`), or remove `steps:`"),
+        ));
+    }
+    Ok(plugins.flow(&node.op).cloned())
+}
+
+/// A group's `steps:` with each step's params in their one spelling ([`graph::normalize_node`]),
+/// steps inside steps too; wired params stay as written. Steps that are not a list of nodes are
+/// left as they are, for [`Flow::group`] to say what is wrong.
+pub fn normalize_steps(steps: &Value) -> Result<Value, Error> {
+    let Some(nodes) = steps.get("nodes").and_then(Value::as_array) else {
+        return Ok(steps.clone());
+    };
+    let mut out = Vec::with_capacity(nodes.len());
+    for (k, v) in nodes.iter().enumerate() {
+        let Ok(node) = serde_json::from_value::<Node>(v.clone()) else {
+            return Ok(steps.clone());
+        };
+        let (canonical, _) = graph::normalize_node(&node).map_err(|mut e| {
+            e.r#where = format!("/steps/nodes/{k}{}", e.r#where);
+            e
+        })?;
+        out.push(serde_json::to_value(canonical).expect("a node serializes"));
+    }
+    let mut steps = steps.clone();
+    steps["nodes"] = Value::Array(out);
+    Ok(steps)
+}
+
+/// `graph` with the nodes `ids` put in one group (what the editor's "Group" does): the group
+/// takes the place and the id of its result, so what read the result still reads it; its inputs
+/// are what the nodes read from outside, each a port named as that node, so the steps keep
+/// their ids, inputs and formulas as written. The result is the one node read from outside
+/// (by a node, a trigger, an endpoint, a debug or a scenario), or, when none is, the one node
+/// that no other of them reads. A setting stays outside, wired in as it was.
+pub fn group(
+    graph: &Graph,
+    ids: &[String],
+    title: Option<&str>,
+    output: Option<&str>,
+) -> Result<Graph, Error> {
+    let fail = |detail: String, fix: &str| Error {
+        code: Code::InvalidParam,
+        r#where: "/nodes".to_string(),
+        detail,
+        fix: vec![fix.to_string()],
+    };
+    if ids.is_empty() {
+        return Err(fail(
+            "no nodes to group".into(),
+            "select the nodes to put in the group",
+        ));
+    }
+    for id in ids {
+        let Some(n) = graph.nodes.iter().find(|n| &n.id == id) else {
+            return Err(fail(
+                format!("`{id}` is not a node of the graph"),
+                "name its nodes",
+            ));
+        };
+        if crate::setting::is_setting(&n.op) {
+            return Err(fail(
+                format!("`{id}` is a setting, which stays outside groups"),
+                "leave the setting out: what it is wired into still reads it",
+            ));
+        }
+    }
+    let inside = |id: &str| ids.iter().any(|i| i == id);
+    // The steps after what they read, as a graph's nodes are ordered.
+    let chosen: Vec<Node> = graph
+        .nodes
+        .iter()
+        .filter(|n| inside(&n.id))
+        .cloned()
+        .collect();
+    let order = ir::in_dependency_order(&Graph {
+        nodes: chosen
+            .iter()
+            .map(|n| Node {
+                inputs: n.inputs.iter().filter(|i| inside(i)).cloned().collect(),
+                ..n.clone()
+            })
+            .collect(),
+        ..Graph::default()
+    });
+    let steps: Vec<Node> = order
+        .nodes
+        .iter()
+        .map(|o| {
+            chosen
+                .iter()
+                .find(|n| n.id == o.id)
+                .cloned()
+                .expect("chosen")
+        })
+        .collect();
+    let mut ports: Vec<String> = Vec::new();
+    for s in &steps {
+        for i in &s.inputs {
+            if !inside(i) && !ports.contains(i) {
+                ports.push(i.clone());
+            }
+        }
+    }
+    // What else in the twin names a node: its triggers, endpoints, debug, injects and scenarios.
+    fn names(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::String(s) => out.push(s.clone()),
+            Value::Array(a) => a.iter().for_each(|x| names(x, out)),
+            Value::Object(m) => m.iter().for_each(|(k, x)| {
+                out.push(k.clone());
+                names(x, out)
+            }),
+            _ => {}
+        }
+    }
+    let mut named = Vec::new();
+    for v in graph
+        .triggers
+        .iter()
+        .chain(&graph.endpoints)
+        .chain(&graph.debug)
+        .chain(&graph.inject)
+    {
+        names(v, &mut named);
+    }
+    for replace in graph.scenarios.values() {
+        names(&Value::Object(replace.clone()), &mut named);
+    }
+    let read_outside = |id: &str| {
+        graph
+            .nodes
+            .iter()
+            .any(|n| !inside(&n.id) && n.inputs.iter().any(|i| i == id))
+            || named.iter().any(|x| x == id)
+    };
+    let outside: Vec<&str> = steps
+        .iter()
+        .map(|s| s.id.as_str())
+        .filter(|id| read_outside(id))
+        .collect();
+    if let Some(out) = output {
+        if !inside(out) {
+            return Err(fail(
+                format!("`{out}` is not one of the nodes to group"),
+                "name one of them as the group's result",
+            ));
+        }
+        if let Some(other) = outside.iter().find(|o| **o != out) {
+            return Err(fail(
+                format!("a group gives one result, `{out}`, and `{other}` is read from outside it"),
+                "leave it out of the group, or what reads it in",
+            ));
+        }
+    }
+    let output = match (output, outside.as_slice()) {
+        (Some(out), _) => out.to_string(),
+        (None, [one]) => one.to_string(),
+        (None, []) => {
+            let last: Vec<&str> = steps
+                .iter()
+                .map(|s| s.id.as_str())
+                .filter(|id| !steps.iter().any(|s| s.inputs.iter().any(|i| i == id)))
+                .collect();
+            match last.as_slice() {
+                [one] => one.to_string(),
+                _ => {
+                    return Err(fail(
+                        format!(
+                            "a group gives one result, and {} each end a branch",
+                            last.join(", ")
+                        ),
+                        "group the nodes that lead to one result",
+                    ))
+                }
+            }
+        }
+        (None, many) => {
+            return Err(fail(
+                format!(
+                    "a group gives one result, and {} are each read from outside it",
+                    many.join(", ")
+                ),
+                "leave out of the group all but one of them, and what only they read",
+            ))
+        }
+    };
+    let mut block = serde_json::Map::new();
+    if let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) {
+        block.insert("title".into(), json!(t));
+    }
+    block.insert("inputs".into(), json!(ports));
+    block.insert("output".into(), json!(output));
+    block.insert(
+        "nodes".into(),
+        serde_json::to_value(&steps).expect("nodes serialize"),
+    );
+    let node = Node {
+        id: output.clone(),
+        op: GROUP.into(),
+        inputs: ports,
+        params: serde_json::Map::new(),
+        steps: Some(Value::Object(block)),
+    };
+    let mut nodes = Vec::with_capacity(graph.nodes.len());
+    for n in &graph.nodes {
+        if n.id == output {
+            nodes.push(node.clone());
+        } else if !inside(&n.id) {
+            nodes.push(n.clone());
+        }
+    }
+    Ok(Graph {
+        nodes,
+        ..graph.clone()
+    })
+}
+
+/// Each group of `graph` (its own nodes, not those inside them) as `describe` lists an op: its
+/// title, its ports, the params it sets from outside with their schema, and its steps. A group
+/// whose steps are wrong is left out, for `graph.add` to say why.
+pub fn groups(graph: &Graph, plugins: &Registry) -> BTreeMap<String, describe::Op> {
+    graph
+        .nodes
+        .iter()
+        .filter(|n| n.op == GROUP)
+        .filter_map(|n| {
+            let flow = Flow::group(n, plugins).ok()?;
+            let mut op = describe(&flow);
+            op.sector = "groups";
+            Some((n.id.clone(), op))
+        })
+        .collect()
+}
+
 /// `graph` with every flow node replaced by the nodes it stands for, down to ops that are not
 /// flows. The graph must have passed `graph.add` with the same `plugins`.
 pub fn expand(graph: &Graph, plugins: &Registry) -> Graph {
-    if !graph.nodes.iter().any(|n| plugins.flow(&n.op).is_some()) {
+    let flow = |n: &Node| of(n, plugins).ok().flatten();
+    if !graph.nodes.iter().any(|n| flow(n).is_some()) {
         return graph.clone();
     }
     let mut nodes = Vec::with_capacity(graph.nodes.len());
     for node in &graph.nodes {
-        match plugins.flow(&node.op) {
+        match flow(node) {
             Some(flow) => {
                 let inner = Graph {
                     nodes: flow.expand(node).into_iter().map(|(_, n)| n).collect(),
@@ -400,6 +831,16 @@ pub fn split(graph: &Graph, id: &str, plugins: Arc<Registry>) -> Result<Graph, E
     Session::builtin()
         .with_plugins(plugins.clone())
         .add_graph(&graph)?;
+    split_named(&graph, id, &plugins).map(|(g, _)| g)
+}
+
+/// [`split`] of a graph already normalized that adds, with the id each step took in it, by
+/// its id inside the flow.
+fn split_named(
+    graph: &Graph,
+    id: &str,
+    plugins: &Registry,
+) -> Result<(Graph, BTreeMap<String, String>), Error> {
     let fail = |detail: String, fix: &str| Error {
         code: Code::InvalidParam,
         r#where: "/node".to_string(),
@@ -413,14 +854,16 @@ pub fn split(graph: &Graph, id: &str, plugins: Arc<Registry>) -> Result<Graph, E
         ));
     };
     let node = &graph.nodes[at];
-    let Some(flow) = plugins
-        .flow(&node.op)
-        .map(|f| f.as_ref())
-        .or_else(|| builtin().iter().find(|f| f.op == node.op))
-    else {
+    let Some(flow) = of(node, plugins)?.or_else(|| {
+        builtin()
+            .iter()
+            .find(|f| f.op == node.op)
+            .cloned()
+            .map(Arc::new)
+    }) else {
         return Err(fail(
             format!("`{id}` ({}) is one step, not a flow", node.op),
-            "split a node whose op is a flow (the Flows group of the palette)",
+            "split a group, or a node whose op is a flow (the Flows group of the palette)",
         ));
     };
     let steps = flow.expand(node);
@@ -444,6 +887,10 @@ pub fn split(graph: &Graph, id: &str, plugins: Arc<Registry>) -> Result<Graph, E
         names.insert(n.id.clone(), new);
     }
     let rename = |x: &String| names.get(x).cloned().unwrap_or_else(|| x.clone());
+    let taken: BTreeMap<String, String> = steps
+        .iter()
+        .map(|(inner, n)| (inner.clone(), rename(&n.id)))
+        .collect();
     let split: Vec<Node> = steps
         .into_iter()
         .map(|(_, mut n)| {
@@ -460,10 +907,179 @@ pub fn split(graph: &Graph, id: &str, plugins: Arc<Registry>) -> Result<Graph, E
         .collect();
     let mut nodes = graph.nodes.clone();
     nodes.splice(at..=at, split);
-    Ok(Graph {
-        nodes,
-        ..graph.clone()
-    })
+    Ok((
+        Graph {
+            nodes,
+            ..graph.clone()
+        },
+        taken,
+    ))
+}
+
+/// A group opened in the twin ([`enter`]): its node as it was, and the id each of its steps took
+/// in the twin, by its id inside the group; what [`leave`] needs to close it again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Inside {
+    pub node: Node,
+    pub names: BTreeMap<String, String>,
+}
+
+/// `graph` with group `id` opened in place, its steps as nodes of the twin to see, run and change
+/// (what the editor shows when a group is entered): the result keeps the group's id, the other
+/// steps their ids inside it unless the twin has them; settings stay wired. With the twin's nodes
+/// that are the group's steps, [`leave`] puts them back in it. The twin need not add: a group is
+/// opened to be fixed too.
+pub fn enter(graph: &Graph, id: &str, plugins: Arc<Registry>) -> Result<(Graph, Inside), Error> {
+    let graph = graph::normalize_written(graph)?;
+    let Some(node) = graph.nodes.iter().find(|n| n.id == id) else {
+        return Err(bad_in(
+            "/node",
+            "",
+            format!("`{id}` is not a node of the graph"),
+            "name one of its nodes",
+        ));
+    };
+    if node.op != GROUP {
+        return Err(bad_in(
+            "/node",
+            "",
+            format!("`{id}` ({}) is not a group", node.op),
+            "open a group; a flow from a file is split into its steps instead",
+        ));
+    }
+    // Opened even when the twin, or the group, does not add yet: that is where it is fixed.
+    let node = node.clone();
+    let (graph, names) = split_named(&graph, id, &plugins)?;
+    Ok((graph, Inside { node, names }))
+}
+
+/// `graph` with the nodes `ids` (the steps of the group opened with `inside`, and the nodes added
+/// to it since) put back in the group, under the group's id: each step takes its id inside the
+/// group again, a new one its id in the twin, and each input its name inside the group when it
+/// still reads the same node. The group keeps its title, summary and help, and the params it
+/// sets from outside whose steps are still in it, each at the value its step holds now.
+pub fn leave(graph: &Graph, inside: &Inside, ids: &[String]) -> Result<Graph, Error> {
+    let id = &inside.node.id;
+    let mut out = group(graph, ids, None, Some(id))?;
+    let at = out
+        .nodes
+        .iter()
+        .position(|n| &n.id == id)
+        .expect("the group keeps its id");
+    let old: Steps = serde_json::from_value(inside.node.steps.clone().unwrap_or_default())
+        .map_err(|e| {
+            bad_in(
+                "/steps",
+                "",
+                format!("not the steps of a group: {e}"),
+                "open the group again",
+            )
+        })?;
+    let node = &mut out.nodes[at];
+    let mut steps: Steps = serde_json::from_value(node.steps.take().expect("a group has steps"))
+        .expect("written by group");
+    // Back to the names inside the group: a step's own, an input's port.
+    let mut back: HashMap<String, String> = inside
+        .names
+        .iter()
+        .map(|(inner, outer)| (outer.clone(), inner.clone()))
+        .collect();
+    for (j, outer) in inside.node.inputs.iter().enumerate() {
+        if let Some(port) = old.inputs.get(j) {
+            back.entry(outer.clone()).or_insert_with(|| port.clone());
+        }
+    }
+    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut names: HashMap<String, String> = HashMap::new();
+    let all: Vec<String> = steps
+        .inputs
+        .iter()
+        .cloned()
+        .chain(steps.nodes.iter().map(|n| n.id.clone()))
+        .collect();
+    for outer in &all {
+        if let Some(inner) = back.get(outer).filter(|i| !used.contains(*i)) {
+            used.insert(inner.clone());
+            names.insert(outer.clone(), inner.clone());
+        }
+    }
+    for outer in &all {
+        if names.contains_key(outer) {
+            continue;
+        }
+        let mut inner = outer.clone();
+        let mut k = 2;
+        while used.contains(&inner) {
+            inner = format!("{outer}_{k}");
+            k += 1;
+        }
+        used.insert(inner.clone());
+        names.insert(outer.clone(), inner);
+    }
+    let rename = |x: &String| names.get(x).cloned().unwrap_or_else(|| x.clone());
+    steps.inputs = steps.inputs.iter().map(rename).collect();
+    steps.output = rename(&steps.output);
+    for n in steps.nodes.iter_mut() {
+        n.id = rename(&n.id);
+        n.inputs = n.inputs.iter().map(rename).collect();
+        if n.op == "core/expr@1" {
+            if let Some(Value::String(text)) = n.params.get("expr") {
+                if let Ok(text) = Expr::rename(text, &names) {
+                    n.params.insert("expr".into(), Value::String(text));
+                }
+            }
+        }
+    }
+    let mut block = serde_json::Map::new();
+    if let Some(t) = &old.title {
+        block.insert("title".into(), json!(t));
+    }
+    for (key, text) in [("summary", &old.summary), ("help", &old.help)] {
+        if !text.is_empty() {
+            block.insert(key.into(), json!(text));
+        }
+    }
+    block.insert("inputs".into(), json!(steps.inputs));
+    let step = |id: &str| steps.nodes.iter().find(|n| n.id == id);
+    let mut params = serde_json::Map::new();
+    let mut values = serde_json::Map::new();
+    let written = inside
+        .node
+        .steps
+        .as_ref()
+        .and_then(|s| s.get("params"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for (name, p) in &old.params {
+        let targets: Vec<&String> = match &p.set {
+            Targets::One(t) => vec![t],
+            Targets::Many(l) => l.iter().collect(),
+        };
+        let found: Vec<Option<&Node>> = targets
+            .iter()
+            .map(|t| t.split_once('.').and_then(|(n, _)| step(n)))
+            .collect();
+        if found.iter().any(Option::is_none) {
+            continue;
+        }
+        params.insert(name.clone(), written[name].clone());
+        let (n, q) = targets[0].split_once('.').expect("checked");
+        if let Some(v) = step(n).and_then(|s| s.params.get(q)) {
+            values.insert(name.clone(), v.clone());
+        }
+    }
+    if !params.is_empty() {
+        block.insert("params".into(), Value::Object(params));
+    }
+    block.insert("output".into(), json!(steps.output));
+    block.insert(
+        "nodes".into(),
+        serde_json::to_value(&steps.nodes).expect("nodes serialize"),
+    );
+    node.params = values;
+    node.steps = Some(Value::Object(block));
+    Ok(out)
 }
 
 /// The op of a flow as `describe` lists it: in the `flows` sector, its ports named after its
@@ -485,7 +1101,7 @@ pub fn describe(flow: &Flow) -> describe::Op {
         help: flow.help.clone(),
         function: None,
         summary: flow.summary.clone(),
-        kinds: vec![flow.kind],
+        kinds: flow.kind.into_iter().collect(),
         inputs: describe::Inputs {
             min: n,
             max: Some(n),
@@ -493,7 +1109,7 @@ pub fn describe(flow: &Flow) -> describe::Op {
             shapes: flow
                 .inputs
                 .iter()
-                .filter(|p| p.shape)
+                .filter(|p| p.shape == Some(true))
                 .map(|p| p.name.clone())
                 .collect(),
             either: Vec::new(),
@@ -524,6 +1140,7 @@ pub fn describe(flow: &Flow) -> describe::Op {
                 result: n.id == flow.output,
             })
             .collect(),
+        outputs: Vec::new(),
     }
 }
 
@@ -879,11 +1496,267 @@ nodes:
                 ]
             );
             let flow = &builtin()[0];
-            assert_eq!(flow.kind, Kind::Reduce);
-            assert!(flow.inputs[0].shape);
+            assert_eq!(flow.kind, Some(Kind::Reduce));
+            assert_eq!(flow.inputs[0].shape, Some(true));
             let mut sorted = ids.clone();
             sorted.sort_unstable();
             assert_eq!(Registry::new().flow_ids(), sorted);
         }
+    }
+
+    /// A twin with a group: `a` smoothed, then times `k`, as one node `s` that sets the factor.
+    fn grouped() -> Value {
+        json!([input(), {"id": "s", "op": "core/group@1", "inputs": ["a"], "params": {"factor": 3},
+            "steps": {"title": "Scaled", "inputs": ["x"],
+                "params": {"factor": {"set": "k.value"}},
+                "output": "out",
+                "nodes": [
+                    {"id": "k", "op": "core/const@1", "params": {"value": 2}},
+                    {"id": "smooth", "op": "core/focal@1", "inputs": ["x"], "params": {"stat": "MEAN", "radius": 1}},
+                    {"id": "out", "op": "core/expr@1", "inputs": ["smooth", "k"], "params": {"expr": "smooth * k"}}]}}])
+    }
+
+    #[test]
+    fn a_group_is_a_node_made_of_the_nodes_it_holds() {
+        let plugins = Arc::new(Registry::empty());
+        let nodes = grouped();
+        let specs = add(&plugins, nodes.clone()).unwrap();
+        assert_eq!(specs["s"].units, "1");
+        assert!(specs.contains_key("s__smooth") && !specs.contains_key("s__x"));
+        let expanded = expand(&graph(nodes.clone()), &plugins);
+        let ids: Vec<&str> = expanded.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, ["a", "s__k", "s__smooth", "s"]);
+        assert_eq!(expanded.nodes[2].inputs, ["a"]);
+        assert_eq!(expanded.nodes[3].params["expr"], json!("s__smooth * s__k"));
+        let a = Raster::new(3, 1, vec![1.0, 2.0, 6.0]).unwrap();
+        let options = || Options {
+            plugins: plugins.clone(),
+            ..Options::default()
+        };
+        let inputs = HashMap::from([("a".to_string(), a)]);
+        let out = execute(&graph(nodes.clone()), &inputs, &["s"], options()).unwrap();
+        assert_eq!(out["s"].data, [4.5, 9.0, 12.0]);
+        // Split back into its steps, the same values.
+        let flat = split(&graph(nodes), "s", plugins.clone()).unwrap();
+        let ids: Vec<&str> = flat.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, ["a", "k", "smooth", "s"]);
+        assert_eq!(flat.nodes[1].params["value"], json!(3));
+        let again = execute(&flat, &inputs, &["s"], options()).unwrap();
+        assert_eq!(again["s"].data, out["s"].data);
+    }
+
+    #[test]
+    fn a_group_is_copied_whole_and_each_copy_is_its_own() {
+        let plugins = Arc::new(Registry::empty());
+        let mut nodes = grouped();
+        let mut copy = nodes[1].clone();
+        copy["id"] = json!("t");
+        copy["steps"]["nodes"][1]["params"]["radius"] = json!(2);
+        nodes.as_array_mut().unwrap().push(copy);
+        let a = Raster::new(3, 1, vec![1.0, 2.0, 6.0]).unwrap();
+        let options = Options {
+            plugins: plugins.clone(),
+            ..Options::default()
+        };
+        let inputs = HashMap::from([("a".to_string(), a)]);
+        let out = execute(&graph(nodes), &inputs, &["s", "t"], options).unwrap();
+        assert_eq!(out["s"].data, [4.5, 9.0, 12.0]);
+        assert_eq!(out["t"].data, [9.0, 9.0, 9.0]);
+    }
+
+    #[test]
+    fn a_group_inside_a_group_expands_all_the_way() {
+        let plugins = Arc::new(Registry::empty());
+        let inner = grouped()[1].clone();
+        let nodes = json!([input(), {"id": "g", "op": "core/group@1", "inputs": ["a"],
+            "steps": {"inputs": ["y"], "output": "twice", "nodes": [
+                {"id": "s", "op": "core/group@1", "inputs": ["y"], "params": {"factor": 1}, "steps": inner["steps"]},
+                {"id": "twice", "op": "core/expr@1", "inputs": ["s"], "params": {"expr": "s * 2"}}]}}]);
+        let a = Raster::new(1, 1, vec![3.0]).unwrap();
+        let options = Options {
+            plugins: plugins.clone(),
+            ..Options::default()
+        };
+        let inputs = HashMap::from([("a".to_string(), a)]);
+        let out = execute(&graph(nodes), &inputs, &["g", "g__s__smooth"], options).unwrap();
+        assert_eq!(out["g__s__smooth"].data, [3.0]);
+        assert_eq!(out["g"].data, [6.0]);
+    }
+
+    #[test]
+    fn a_group_with_wrong_steps_says_where() {
+        let plugins = Arc::new(Registry::empty());
+        let with = |path: &[&str], v: Value| {
+            let mut nodes = grouped();
+            let mut at = &mut nodes[1]["steps"];
+            for k in path {
+                at = match k.parse::<usize>() {
+                    Ok(i) => &mut at[i],
+                    Err(_) => &mut at[*k],
+                };
+            }
+            *at = v;
+            nodes
+        };
+        let cases = [
+            (with(&["output"], json!("nope")), "/nodes/1/steps/output"),
+            (with(&["inputs"], json!(["k"])), "/nodes/1/steps/inputs/0"),
+            (
+                with(&["nodes", "1", "inputs"], json!(["zz"])),
+                "/nodes/1/steps/nodes/1/inputs/0",
+            ),
+            (
+                with(&["params", "factor", "set"], json!("k.width")),
+                "/nodes/1/steps/params/factor/set",
+            ),
+            (
+                with(&["nodes", "1", "params", "stat"], json!("median_ish")),
+                "/nodes/1/steps/nodes/1/params/stat",
+            ),
+        ];
+        for (nodes, at) in cases {
+            let e = add(&plugins, nodes).unwrap_err();
+            assert_eq!(e.r#where, at, "{e:?}");
+        }
+        // The port takes what its steps can read.
+        let mut nodes = grouped();
+        nodes[0] = json!({"id": "a", "op": "core/shape@1", "params": {"geometry": {"type": "Polygon",
+            "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 0]]]}}});
+        let e = add(&plugins, nodes).unwrap_err();
+        assert_eq!(e.r#where, "/nodes/1/inputs/0", "{e:?}");
+        assert!(
+            e.detail.starts_with("in the group `s`, step `smooth`"),
+            "{e:?}"
+        );
+        // Steps only on a group.
+        let mut nodes = grouped();
+        nodes[1]["op"] = json!("core/focal@1");
+        let e = add(&plugins, nodes).unwrap_err();
+        assert_eq!(e.r#where, "/nodes/1/steps", "{e:?}");
+    }
+
+    #[test]
+    fn group_puts_the_nodes_chosen_in_one_node_with_the_id_of_its_result() {
+        let plugins = Arc::new(Registry::empty());
+        let nodes = json!([input(),
+            {"id": "k", "op": "core/const@1", "params": {"value": 2}},
+            {"id": "smooth", "op": "core/focal@1", "inputs": ["a"], "params": {"stat": "mean", "radius": 1}},
+            {"id": "out", "op": "core/expr@1", "inputs": ["smooth", "k"], "params": {"expr": "smooth * k"}},
+            {"id": "after", "op": "core/expr@1", "inputs": ["out"], "params": {"expr": "-out"}}]);
+        let g = graph(nodes.clone());
+        let ids = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let out = group(&g, &ids(&["smooth", "out", "k"]), Some("Scaled"), None).unwrap();
+        let top: Vec<&str> = out.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(top, ["a", "out", "after"]);
+        let node = &out.nodes[1];
+        assert_eq!(
+            (node.op.as_str(), node.inputs.as_slice()),
+            (GROUP, &["a".to_string()][..])
+        );
+        let steps = node.steps.as_ref().unwrap();
+        assert_eq!(steps["title"], "Scaled");
+        assert_eq!(steps["inputs"], json!(["a"]));
+        assert_eq!(steps["output"], "out");
+        assert_eq!(steps["nodes"].as_array().unwrap().len(), 3);
+        // It computes what the nodes did.
+        let a = Raster::new(3, 1, vec![1.0, 2.0, 6.0]).unwrap();
+        let options = || Options {
+            plugins: plugins.clone(),
+            ..Options::default()
+        };
+        let inputs = HashMap::from([("a".to_string(), a)]);
+        let before = execute(&g, &inputs, &["after"], options()).unwrap();
+        let after = execute(&out, &inputs, &["after"], options()).unwrap();
+        assert_eq!(before["after"].data, after["after"].data);
+        // And splits back into them.
+        let back = split(&out, "out", plugins).unwrap();
+        let mut ids_back: Vec<&str> = back.nodes.iter().map(|n| n.id.as_str()).collect();
+        ids_back.sort();
+        assert_eq!(ids_back, ["a", "after", "k", "out", "smooth"]);
+        // One result only.
+        let e = group(&g, &ids(&["smooth", "k"]), None, None).unwrap_err();
+        assert!(e.detail.contains("k, smooth"), "{e:?}");
+        let e = group(&g, &ids(&["nope"]), None, None).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
+    }
+
+    #[test]
+    fn a_group_is_saved_with_its_steps_in_one_spelling() {
+        let plugins = Arc::new(Registry::empty());
+        let g = graph(grouped());
+        let saved = crate::twin::canonical(&g, plugins).unwrap();
+        let text = ir::dump(&saved);
+        assert!(
+            text.contains("    steps:\n      title: Scaled\n      inputs: [x]\n"),
+            "{text}"
+        );
+        assert!(text.contains("params: { radius: 1, stat: mean }"), "{text}");
+        assert_eq!(ir::load(&text).unwrap(), saved);
+    }
+
+    #[test]
+    fn a_group_entered_and_left_keeps_its_names_title_and_params() {
+        let plugins = Arc::new(Registry::empty());
+        // The twin has a `k` of its own: inside, the group's `k` shows as `s_k`.
+        let mut nodes = grouped();
+        nodes
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "k", "op": "core/const@1", "params": {"value": 7}}));
+        let (open, inside) = enter(&graph(nodes), "s", plugins.clone()).unwrap();
+        let ids: Vec<&str> = open.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, ["a", "s_k", "smooth", "s", "k"]);
+        assert_eq!(inside.names["k"], "s_k");
+        assert_eq!(inside.names["out"], "s");
+        assert_eq!(open.nodes[1].params["value"], json!(3));
+        // Inside: a step added between two, a param changed.
+        let mut changed = open.clone();
+        changed.nodes[2].params.insert("radius".into(), json!(2));
+        changed.nodes.push(Node {
+            id: "half".into(),
+            op: "core/expr@1".into(),
+            inputs: vec!["smooth".into()],
+            params: json!({"expr": "smooth / 2"}).as_object().unwrap().clone(),
+            steps: None,
+        });
+        let s = changed.nodes.iter_mut().find(|n| n.id == "s").unwrap();
+        s.inputs = vec!["half".into(), "s_k".into()];
+        s.params.insert("expr".into(), json!("half * s_k"));
+        let ids: Vec<String> = ["s_k", "smooth", "half", "s"].map(String::from).to_vec();
+        let closed = leave(&changed, &inside, &ids).unwrap();
+        let top: Vec<&str> = closed.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(top, ["a", "s", "k"]);
+        let node = &closed.nodes[1];
+        assert_eq!(node.params["factor"], json!(3));
+        let steps = node.steps.as_ref().unwrap();
+        assert_eq!(steps["title"], "Scaled");
+        assert_eq!(steps["inputs"], json!(["x"]));
+        assert_eq!(steps["output"], "out");
+        assert_eq!(steps["params"]["factor"]["set"], "k.value");
+        let inner: Vec<&str> = steps["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(inner, ["k", "smooth", "half", "out"]);
+        assert_eq!(steps["nodes"][1]["inputs"], json!(["x"]));
+        assert_eq!(steps["nodes"][3]["params"]["expr"], "half * k");
+        // It runs, the mean of the whole row (radius 2) halved, times 3.
+        let a = Raster::new(3, 1, vec![1.0, 2.0, 6.0]).unwrap();
+        let options = Options {
+            plugins: plugins.clone(),
+            ..Options::default()
+        };
+        let inputs = HashMap::from([("a".to_string(), a)]);
+        let out = execute(&closed, &inputs, &["s"], options).unwrap();
+        assert_eq!(out["s"].data, [4.5, 4.5, 4.5]);
+        // Only a group is entered, and it is entered also when the twin does not add.
+        assert!(enter(&closed, "k", plugins.clone()).is_err());
+        let mut broken = closed.clone();
+        broken.nodes[2]
+            .params
+            .insert("value".into(), json!("not a number"));
+        assert!(enter(&broken, "s", plugins).is_ok());
     }
 }

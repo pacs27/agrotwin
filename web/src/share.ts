@@ -27,6 +27,11 @@ export function twinFromText(text: string): string {
   return (end < 0 ? body : body.slice(0, end)).trim();
 }
 
+/** Whether a clipboard holds a twin (Share ▸ Copy as text, a chat message), not other text. */
+export function isTwinText(text: string): boolean {
+  return /^ir:\s*agrotwin\//m.test(twinFromText(text));
+}
+
 /** The link that opens WhatsApp (the app, or WhatsApp Web) with `text` written, to pick who gets it. */
 export function whatsappLink(text: string): string {
   return `https://wa.me/?text=${encodeURIComponent(text)}`;

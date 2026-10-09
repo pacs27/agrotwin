@@ -1,0 +1,12 @@
+# A step's own param that is wrong: the error points at the step, inside the group's node.
+ir: agrotwin/1
+nodes:
+  - { id: a, op: core/input@1, params: { units: "1" } }
+  - id: smooth
+    op: core/group@1
+    inputs: [a]
+    steps:
+      inputs: [x]
+      output: out
+      nodes:
+        - { id: out, op: core/focal@1, inputs: [x], params: { stat: mean, radius: 0 } }

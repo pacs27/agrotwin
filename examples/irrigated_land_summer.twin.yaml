@@ -10,10 +10,20 @@ nodes:
     op: core/shape@1
     params:
       geometry: { type: Polygon, coordinates: [[[-3.70, 39.06], [-3.60, 39.06], [-3.60, 39.13], [-3.70, 39.13], [-3.70, 39.06]]] }
-  - id: ndvi
+  # The near-infrared and red bands of the same images, as reflectance; NDVI from them below.
+  - id: nir
     op: sentinel2/l2a@1
     inputs: [area]
-    params: { product: ndvi, start: "2025-07-01", end: "2025-08-31", cloud_max: 10 }
+    params: { product: nir, start: "2025-07-01", end: "2025-08-31", cloud_max: 10 }
+  - id: red
+    op: sentinel2/l2a@1
+    inputs: [area]
+    params: { product: red, start: "2025-07-01", end: "2025-08-31", cloud_max: 10 }
+  # NDVI from the two bands, from -1 to 1.
+  - id: ndvi
+    op: core/expr@1
+    inputs: [nir, red]
+    params: { expr: "(nir - red) / (nir + red)" }
   - id: summer
     op: core/composite@1
     inputs: [ndvi]

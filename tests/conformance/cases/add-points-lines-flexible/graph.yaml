@@ -1,0 +1,18 @@
+ir: agrotwin/1
+nodes:
+  # two probes as a Feature, as drawing tools export them
+  - id: probes
+    op: core/points@1
+    params:
+      geometry:
+        type: Feature
+        properties: {name: probes}
+        geometry: {type: MultiPoint, coordinates: [[-3.0, 37.95], [-3.0005, 37.9505]]}
+  # one hedge written as a MultiLineString of one line
+  - id: hedge
+    op: core/lines@1
+    params:
+      geometry: {type: MultiLineString, coordinates: [[[-3.001, 37.949], [-2.999, 37.949]]]}
+  - {id: around, op: core/buffer@1, inputs: [probes], params: {distance: 5 metres}}
+  - {id: strip, op: core/buffer@1, inputs: [hedge], params: {distance: 3}}
+  - {id: middle, op: core/centroids@1, inputs: [strip]}

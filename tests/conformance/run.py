@@ -101,7 +101,7 @@ def rust_outcome(graph_file: Path, binary: str = "twin-check") -> dict:
         "run",
         "--quiet",
         "-p",
-        "agrotwin-engine",
+        "agrotwin-cli",
         "--features",
         "gdal,geos",
         "--bin",
@@ -153,7 +153,7 @@ def add_mismatch(want: dict, got: dict) -> str | None:
 def rust_run(graph_file: Path, inputs: dict, tile: int) -> dict:
     """Run a graph through the engine's `twin-run` binary with `inputs` bound and tiles of `tile`."""
     # `core/reproject@1` runs on GDAL, the shape ops on GEOS.
-    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-engine", "--features", "gdal,geos"]
+    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-cli", "--features", "gdal,geos"]
     done = subprocess.run(
         [*cmd, "--bin", "twin-run", "--", str(graph_file), "--tile", str(tile)],
         input=json.dumps(inputs),
@@ -201,7 +201,7 @@ def run_mismatch(expect: dict, graph_file: Path, impl: str = "rust") -> str | No
 
 def rust_fmt(graph_file: Path) -> str | dict:
     """The graph as the engine's `twin-fmt` writes it, or its error as `{code, where, fix}`."""
-    cmd = ["cargo", "run", "--features", "gdal,geos", "--quiet", "-p", "agrotwin-engine"]
+    cmd = ["cargo", "run", "--features", "gdal,geos", "--quiet", "-p", "agrotwin-cli"]
     out = subprocess.run(
         [*cmd, "--bin", "twin-fmt", "--", str(graph_file)],
         cwd=ROOT,
@@ -243,7 +243,7 @@ def fmt_mismatch(want: str | dict, got: str | dict) -> str | None:
 
 def rust_scenario(graph_file: Path, replace: dict) -> dict:
     """The scenario as the engine's `twin-scenario` prints it."""
-    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-engine", "--bin", "twin-scenario"]
+    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-cli", "--bin", "twin-scenario"]
     done = subprocess.run(
         [*cmd, "--", str(graph_file), json.dumps(replace)],
         capture_output=True,
@@ -279,7 +279,7 @@ def scenario_mismatch(want: dict, got: dict) -> str | None:
 
 def rust_triggers(graph_file: Path, triggers: list) -> dict:
     """The triggers as the engine's `twin-triggers` prints them."""
-    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-engine", "--bin", "twin-triggers"]
+    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-cli", "--bin", "twin-triggers"]
     done = subprocess.run(
         [*cmd, "--", str(graph_file), json.dumps(triggers)],
         capture_output=True,
@@ -315,7 +315,7 @@ def triggers_mismatch(want: dict, got: dict) -> str | None:
 
 def rust_describe() -> dict:
     """The document the engine's `twin-describe` prints."""
-    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-engine", "--bin", "twin-describe"]
+    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-cli", "--bin", "twin-describe"]
     done = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT, check=False)
     return json.loads(done.stdout) if done.returncode == 0 else {}
 

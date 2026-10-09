@@ -1,0 +1,6 @@
+add: true
+specs:
+  weather: {kind: outputs}
+  weather.rain: {kind: source, variable: rain, units: mm, freq: P1D}
+  weather.tmax: {kind: source, variable: tmax, units: Cel, freq: P1D}
+  wet: {units: mm, freq: P1D}

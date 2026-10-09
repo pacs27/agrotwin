@@ -94,6 +94,19 @@ impl Weather {
         }
     }
 
+    /// A short name in plain words, for a node's output.
+    pub fn title(self) -> &'static str {
+        match self {
+            Weather::AirTemperature => "Mean temperature",
+            Weather::Tmax => "Max temperature",
+            Weather::Tmin => "Min temperature",
+            Weather::Rain => "Rain",
+            Weather::SolarRadiation => "Solar radiation",
+            Weather::RelativeHumidity => "Relative humidity",
+            Weather::WindSpeed => "Wind speed",
+        }
+    }
+
     /// What it is, in plain words.
     pub fn about(self) -> &'static str {
         match self {

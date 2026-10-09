@@ -430,7 +430,10 @@ fn upstream<'a>(graph: &'a Graph, id: &'a str) -> std::collections::BTreeSet<&'a
         if !seen.insert(id) {
             continue;
         }
-        if let Some(n) = graph.nodes.iter().find(|n| n.id == id) {
+        // `weather.rain` is computed from what its node reads.
+        let node = crate::ir::node_of(id);
+        seen.insert(node);
+        if let Some(n) = graph.nodes.iter().find(|n| n.id == node) {
             todo.extend(n.inputs.iter().map(String::as_str));
         }
     }

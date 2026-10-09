@@ -1,0 +1,8 @@
+run: true
+inputs:
+  classes: { width: 4, height: 3, data: [1, 1, 0, 1, 0, 0, 1, 1, 1, 2, 2, 0] }
+tiles: [1, 2, 256]
+tolerance: 0
+outputs:
+  fields:
+    data: [1, 1, null, 1, null, null, 1, 1, null, null, null, null]

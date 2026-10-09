@@ -328,6 +328,58 @@ code {
   stroke: var(--accent);
   stroke-width: 2;
 }
+/* A group, a node made of nodes: a frame inside its box, like a sheet in a schematic. */
+.node .frame {
+  fill: none;
+  stroke: var(--node-line);
+  stroke-width: 1;
+  pointer-events: none;
+}
+/* Picked with Shift+click, to put in a group. */
+.node.picked .box {
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-dasharray: 5 3;
+}
+/* Inside a group, the nodes outside it that it reads. */
+.node.port-node > :not(.io-tag) {
+  opacity: 0.45;
+}
+/* Inside a group, what comes in and what goes out. */
+.io-tag rect {
+  fill: var(--mantine-color-teal-light);
+  stroke: var(--mantine-color-teal-filled);
+}
+.io-tag.out rect {
+  fill: var(--mantine-color-orange-light);
+  stroke: var(--mantine-color-orange-filled);
+}
+.io-tag text {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  fill: var(--mantine-color-text);
+}
+.node.port-node .box {
+  stroke-dasharray: 4 3;
+}
+/* A group's inputs, named where they come in. */
+.node .pin-name {
+  font-size: 10px;
+  fill: var(--mantine-color-dimmed);
+  pointer-events: none;
+}
+.canvas-inside,
+.canvas-picked {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+}
+.canvas-inside + .canvas-picked {
+  top: 54px;
+}
 .node.failed .box {
   stroke: var(--bad);
   stroke-width: 2;
@@ -654,7 +706,15 @@ code {
   font-variant-numeric: tabular-nums;
 }
 .spark-line {
-  fill: none;
+  fill: none !important;
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+}
+.spark-bars {
+  stroke: none !important;
+}
+.spark-area {
+  fill-opacity: 0.3;
   stroke-width: 1.4;
   stroke-linejoin: round;
 }
@@ -699,6 +759,16 @@ code {
   fill: none;
   stroke-width: 1.8;
   stroke-linejoin: round;
+}
+.chart .series.bars {
+  stroke: none;
+}
+.chart .series.area {
+  fill-opacity: 0.25;
+}
+.chart .slot {
+  fill: var(--text);
+  opacity: 0.07;
 }
 .chart .cursor {
   stroke: var(--text);
@@ -995,4 +1065,9 @@ code {
 .node text.op-title.setting {
   fill: #b07cd8;
   font-weight: 600;
+}
+
+/* An open group's name in the crumbs: double-click renames it. */
+.crumb-name {
+  cursor: text;
 }

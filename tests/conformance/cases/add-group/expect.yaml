@@ -1,0 +1,3 @@
+add: true
+specs:
+  scaled: {kind: pointwise, units: mm, freq: P1D}

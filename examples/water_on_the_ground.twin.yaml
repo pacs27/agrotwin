@@ -19,7 +19,10 @@ nodes:
   - { id: dem, op: copernicus/dem@1, inputs: [around] }
   - { id: wet_around, op: terrain/wetness@1, inputs: [dem] }
   - { id: runoff_around, op: terrain/upslope_area@1, inputs: [dem] }
-  - { id: ponds_around, op: terrain/ponding@1, inputs: [dem] }
+  # Where water stands, in two steps: the ground with every hollow filled up to where water
+  # spills out, minus the ground itself.
+  - { id: filled, op: terrain/fill_depressions@1, inputs: [dem] }
+  - { id: ponds_around, op: core/expr@1, inputs: [filled, dem], params: { expr: "filled - dem" } }
   - { id: erosion_around, op: terrain/erosion@1, inputs: [dem] }
   # The four maps, only inside the field.
   - { id: wetness, op: core/mask@1, inputs: [wet_around, plot] }

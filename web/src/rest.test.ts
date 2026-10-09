@@ -87,6 +87,9 @@ describe("shapes", () => {
     expect(boundsOf(square)).toEqual([-4.345, 37.655, -4.34, 37.658]);
     expect(shapeWords(square)).toBe("a polygon of 4 corners");
     expect(shapeWords({ type: "MultiPolygon", coordinates: [square.coordinates, square.coordinates] })).toBe("2 polygons");
+    expect(shapeWords({ type: "LineString", coordinates: [[0, 0], [1, 1], [2, 0]] })).toBe("a line of 3 corners");
+    expect(shapeWords({ type: "MultiPoint", coordinates: [[0, 0], [1, 1]] })).toBe("2 points");
+    expect(boundsOf({ type: "MultiPoint", coordinates: [[0, 0], [1, 2]] })).toEqual([0, 0, 1, 2]);
     expect(specWords(shape)).toBe("a shape: where, with no values");
     expect(portKey(shape)).toBe("shape");
     expect(portColor(shape)).toBe(SHAPE_COLOR);

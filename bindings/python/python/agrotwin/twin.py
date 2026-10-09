@@ -158,6 +158,16 @@ class Twin:
         (`ndvi.mask(plot)`). `.union`, `.intersection`, `.difference` and `.buffer` make new ones."""
         return self._new("core/shape@1", name=name, geometry=geometry)
 
+    def points(self, geometry: dict, name: str | None = None) -> Layer:
+        """Places as GeoJSON in WGS 84 (a Point, a MultiPoint, a Feature): a probe, a trap, a
+        well. `.buffer` grows them into areas, `.convex_hull` joins them."""
+        return self._new("core/points@1", name=name, geometry=geometry)
+
+    def lines(self, geometry: dict, name: str | None = None) -> Layer:
+        """Lines as GeoJSON in WGS 84 (a LineString, a MultiLineString, a Feature): a hedge, a
+        ditch, a pipe. `.buffer` grows them into strips."""
+        return self._new("core/lines@1", name=name, geometry=geometry)
+
     def const(self, value: float, units: str = "1", name: str | None = None, **spec) -> Layer:
         return self._new("core/const@1", name=name, value=value, units=units, **spec)
 
@@ -460,7 +470,14 @@ class Twin:
             node_id = todo.pop()
             if node_id not in keep:
                 keep.add(node_id)
-                todo.extend(self._nodes[node_id].get("inputs", []))
+                node = self._nodes[node_id]
+                todo.extend(node.get("inputs", []))
+                # Settings wired into params (`date: {from: date}`).
+                todo.extend(
+                    v["from"]
+                    for v in node.get("params", {}).values()
+                    if isinstance(v, dict) and isinstance(v.get("from"), str)
+                )
         return keep
 
     def plan(self, *layers: Layer) -> dict:
@@ -840,6 +857,18 @@ class Layer:
     def fill_holes(self) -> Layer:
         return self.twin._new("core/fill_holes@1", [self])
 
+    def centroids(self) -> Layer:
+        """The centre of each part of this shape, as points."""
+        return self.twin._new("core/centroids@1", [self])
+
+    def polygons_to_lines(self) -> Layer:
+        """The rings of this area as lines."""
+        return self.twin._new("core/polygons_to_lines@1", [self])
+
+    def lines_to_polygons(self) -> Layer:
+        """Each of these lines closed into an area."""
+        return self.twin._new("core/lines_to_polygons@1", [self])
+
     def mask(self, shape: Layer) -> Layer:
         """This map, empty outside `shape`."""
         return self.twin._new("core/mask@1", [self, shape])
@@ -852,7 +881,7 @@ class Layer:
         return self.twin._new("core/convert@1", [self], to=units)
 
     def focal_mean(self, radius: int = 1) -> Layer:
-        return self.twin._new("core/focal_mean@1", [self], radius=radius)
+        return self.focal("mean", radius)
 
     def peaks(self, radius: int = 1, min: float | None = None) -> Layer:
         """1 at each pixel that is the highest within `radius` pixels and not below `min`, 0
@@ -880,6 +909,11 @@ class Layer:
         region is a polygon with its area."""
         params = {"value": value, **({"min_area": min_area} if min_area is not None else {})}
         return self.twin._new("core/regions@1", [self], **params)
+
+    def region_centres(self) -> Layer:
+        """1 at the middle pixel of each region of this layer (numbered as `regions` numbers
+        them), 0 elsewhere: `sum` over a plot counts the regions."""
+        return self.twin._new("core/region_centres@1", [self])
 
     def persist(self, duration: str) -> Layer:
         """1 where this condition has held for at least `duration` (`"2h"`, `"P3D"`)."""
@@ -1046,6 +1080,12 @@ class Layer:
         given = (("outliers", outliers), ("headland", headland))
         params = {k: v for k, v in given if v is not None}
         return self.twin._new("core/clean@1", [self], **params)
+
+    def outliers(self, k: float | None = None) -> Layer:
+        """The values of these points or this map with the outliers set to nodata: those more
+        than `k` (1.5, Tukey's) interquartile ranges below the first quartile or above the
+        third. With `.mask(field.buffer("-15 m"))` before it, the headland goes too."""
+        return self.twin._new("core/outliers@1", [self], **({"k": k} if k is not None else {}))
 
     def at(self, points: Layer, method: str | None = None) -> Layer:
         """This grid layer read at the places of `points` (lab samples, stations), in any CRS:

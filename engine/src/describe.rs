@@ -125,6 +125,10 @@ pub struct Op {
     /// `<node>__<id>` (the result as `<node>`). Empty for an op that is not a flow.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<Step>,
+    /// The outputs of an op of several outputs ([`crate::outputs`]), each read as
+    /// `<node>.<name>`; empty for an op of one output, read as `<node>`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<crate::outputs::Output>,
 }
 
 /// A step inside a flow: its id in the flow, its op and the op's title. The step that is the
@@ -181,6 +185,21 @@ pub const SECTORS: &[(&str, &str, &str)] = &[
     ),
     ("plugins", "Plugins", "Ops added by a plugin."),
 ];
+
+/// [`SECTORS`] with the sections native plugins bring ([`crate::plugin::Native::sectors`]),
+/// each before the catch-all `plugins`.
+pub fn sectors() -> Vec<(&'static str, &'static str, &'static str)> {
+    let mut out: Vec<_> = SECTORS
+        .iter()
+        .filter(|s| s.0 != "plugins")
+        .copied()
+        .collect();
+    for native in crate::plugin::natives() {
+        out.extend(native.sectors().iter().copied());
+    }
+    out.extend(SECTORS.iter().filter(|s| s.0 == "plugins").copied());
+    out
+}
 
 /// The groups within a sector, in the order a palette lists them: key, sector, title and what
 /// the group holds. The groups of `vector` and `raster` are those of the QGIS Processing toolbox.
@@ -282,12 +301,6 @@ pub const GROUPS: &[(&str, &str, &str, &str)] = &[
         "raster",
         "Water on the ground",
         "Where water gathers, stands, runs and washes the soil away, from an elevation raster; search for more (streams, flow direction, height above stream).",
-    ),
-    (
-        "irrigation",
-        "raster",
-        "Irrigation",
-        "How the water reaches the crop: drip sectors, centre pivots and lateral moves solved with EPANET over the ground's elevation.",
     ),
     (
         "crop_growth",
@@ -567,6 +580,10 @@ const TAGS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "core/zones_to_map@1",
+        &["zones", "per zone", "paint", "join", "rasterize", "zonal"],
+    ),
+    (
         "core/on@2",
         &[
             "interpolate",
@@ -602,6 +619,18 @@ const TAGS: &[(&str, &[&str])] = &[
             "outliers",
             "filter",
             "combine",
+        ],
+    ),
+    (
+        "core/outliers@1",
+        &[
+            "outliers",
+            "extreme",
+            "yield monitor",
+            "clean",
+            "filter",
+            "IQR",
+            "Tukey",
         ],
     ),
     (
@@ -656,6 +685,27 @@ const TAGS: &[(&str, &[&str])] = &[
     ("core/envelope@1", &["bounding box", "extent", "rectangle"]),
     ("core/fill_holes@1", &["holes", "gaps", "rings"]),
     (
+        "core/points@1",
+        &[
+            "points", "places", "probe", "trap", "well", "sample", "draw", "GeoJSON",
+        ],
+    ),
+    (
+        "core/lines@1",
+        &[
+            "lines", "polyline", "hedge", "ditch", "pipe", "track", "draw", "GeoJSON",
+        ],
+    ),
+    ("core/centroids@1", &["centre", "center", "middle", "point"]),
+    (
+        "core/polygons_to_lines@1",
+        &["outline", "edge", "border", "rings"],
+    ),
+    (
+        "core/lines_to_polygons@1",
+        &["close", "area", "ring", "polygon"],
+    ),
+    (
         "core/reclassify@1",
         &["classes", "ranges", "table", "categories", "thresholds"],
     ),
@@ -709,6 +759,10 @@ const TAGS: &[(&str, &[&str])] = &[
     (
         "core/regions@1",
         &["patches", "connected", "clumps", "label", "segments"],
+    ),
+    (
+        "core/region_centres@1",
+        &["centroids", "points", "count", "middle", "regions", "trees"],
     ),
     (
         "core/fill_nodata@1",
@@ -817,6 +871,34 @@ const TAGS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "nasapower/daily@2",
+        &[
+            "weather",
+            "climate",
+            "history",
+            "rain",
+            "temperature",
+            "radiation",
+            "humidity",
+            "wind",
+            "since 1981",
+        ],
+    ),
+    (
+        "openmeteo/daily@1",
+        &[
+            "weather",
+            "rain",
+            "precipitation",
+            "temperature",
+            "frost",
+            "evapotranspiration",
+            "ET0",
+            "irrigation",
+            "forecast",
+        ],
+    ),
+    (
         "nasapower/daily@1",
         &[
             "weather",
@@ -877,6 +959,20 @@ const TAGS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "pnoa/ortho@2",
+        &[
+            "aerial",
+            "orthophoto",
+            "RGB",
+            "photo",
+            "trees",
+            "canopy cover",
+            "history",
+            "Spain",
+            "IGN",
+        ],
+    ),
+    (
         "sentinel1/rtc@1",
         &[
             "satellite",
@@ -927,12 +1023,18 @@ const QGIS: &[(&str, &str)] = &[
     ("core/simplify@1", "Simplify"),
     ("core/envelope@1", "Bounding boxes"),
     ("core/fill_holes@1", "Delete holes"),
+    ("core/points@1", "Create layer / add point features"),
+    ("core/lines@1", "Create layer / add line features"),
+    ("core/centroids@1", "Centroids"),
+    ("core/polygons_to_lines@1", "Polygons to lines"),
+    ("core/lines_to_polygons@1", "Lines to polygons"),
     ("core/union@1", "Union / Dissolve"),
     ("core/intersection@1", "Intersection / Clip"),
     ("core/difference@1", "Difference"),
     ("core/sym_difference@1", "Symmetrical difference"),
     ("core/sample@1", "Sample raster values"),
     ("core/clean@1", "Extract by expression"),
+    ("core/outliers@1", "Extract by expression"),
     ("core/expr@1", "Raster calculator"),
     ("core/add@1", "Raster calculator (a + b)"),
     ("core/mul@1", "Raster calculator (a * b)"),
@@ -946,6 +1048,7 @@ const QGIS: &[(&str, &str)] = &[
     ("core/fill_nodata@1", "Fill nodata"),
     ("core/peaks@1", "Local minima and maxima"),
     ("core/regions@1", "Sieve / Polygonize (raster to vector)"),
+    ("core/region_centres@1", "Centroids (after Polygonize)"),
     ("core/aggregate@1", "Zonal statistics"),
     ("core/composite@1", "Cell statistics"),
     ("core/management_zones@1", "K-means clustering"),
@@ -958,6 +1061,10 @@ const QGIS: &[(&str, &str)] = &[
     ("core/mask@1", "Clip raster by mask layer"),
     ("core/on@1", "IDW interpolation"),
     ("core/on@2", "IDW interpolation"),
+    (
+        "core/zones_to_map@1",
+        "Join attributes by field value + Rasterize",
+    ),
 ];
 
 /// The place (a group, or a sector with no group), title and help of each built-in op.
@@ -1018,7 +1125,9 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
     ("core/on@1", "interpolation", "Points to map",
      "A continuous map from readings at points (sensors, samples, a yield monitor), filling the gaps between them."),
     ("core/on@2", "interpolation", "Points to map",
-     "A continuous map from readings at points (sensors, samples, a yield monitor), filling the gaps between them; also a per-zone result back on the map."),
+     "A continuous map from readings at points (sensors, samples, a yield monitor), filling the gaps between them."),
+    ("core/zones_to_map@1", "raster_analysis", "Zone values to map",
+     "Paints each zone with its own number from a Summarise per zone: the mean NDVI of each management zone, or the dose of each, as a map."),
     ("core/reproject@1", "raster_projections", "Change projection",
      "The same map in another coordinate system, so that it lines up with maps made in that system."),
     ("core/sample@1", "vector_analysis", "Read map at points",
@@ -1034,9 +1143,11 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
     ("core/buffer@1", "vector_geometry", "Buffer",
      "The shape a few metres larger, or smaller with a negative distance, for example the plot without 10 m of headland."),
     ("core/mask@1", "raster_projections", "Clip by shape",
-     "Keeps a map only inside a shape; outside it, the map is empty."),
+     "Keeps a map, or points, only inside a shape; outside it, they are empty. With a field made smaller by a negative Buffer, it drops the yield readings of the headland."),
     ("core/clean@1", "vector_analysis", "Clean yield data",
      "Drops the yield monitor readings that cannot be trusted: those near the edge of the field and the extreme ones."),
+    ("core/outliers@1", "vector_analysis", "Drop outliers",
+     "Empties the values far from the rest, as a yield monitor's readings when the combine stops or a sensor sticks: those beyond the quartiles by more than 1.5 times their spread."),
     ("core/management_zones@1", "raster_analysis", "Management zones",
      "Splits the field into a few zones that behave alike, from one or more maps; zone 1 is where values are lowest."),
     ("core/sym_difference@1", "vector_overlay", "Symmetrical difference",
@@ -1049,6 +1160,16 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
      "The rectangle, north up, that holds the shape."),
     ("core/fill_holes@1", "vector_geometry", "Delete holes",
      "The shape with its holes filled in, for example the plot with its pond and its trees included."),
+    ("core/points@1", "vector_creation", "Points",
+     "Places drawn on the map or loaded from a file: a probe, a trap, a well, where a sample was taken. Grow them into areas with Buffer."),
+    ("core/lines@1", "vector_creation", "Lines",
+     "Lines drawn on the map or loaded from a file: a hedge, a ditch, a pipe, a track. Grow them into strips with Buffer."),
+    ("core/centroids@1", "vector_geometry", "Centroids",
+     "The centre of each part of a shape, as points: the middle of each plot, of each line."),
+    ("core/polygons_to_lines@1", "vector_geometry", "Polygons to lines",
+     "The edges of a shape as lines, for example the border of a plot to plant a hedge along it."),
+    ("core/lines_to_polygons@1", "vector_geometry", "Lines to polygons",
+     "Each line closed into an area, joining its last corner to its first."),
     ("code/python@1", "functions", "Python",
      "Your own Python on any data: maps come as numpy arrays, points (sensors, samples) as their values with their places, shapes (a plot, a zone) as GeoJSON and a mask over the map. numpy, math and scipy.ndimage are ready. It is saved in the twin and runs sealed off from your computer, so twins with code can be shared."),
     ("core/reclassify@1", "raster_calculator", "Reclassify",
@@ -1065,6 +1186,8 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
      "Strips for an on-farm trial over the field: as wide as you say, along the planting direction, each taking the next rate of a list (0, 80, 160, 0...). Write them as a shapefile for the monitor."),
     ("core/regions@1", "raster_analysis", "Regions",
      "Each patch of touching pixels of one class becomes a numbered region, for example each field a boundary model finds; patches smaller than an area are left out. Saved as GeoJSON, each region is a polygon with its area."),
+    ("core/region_centres@1", "raster_analysis", "Region centres",
+     "A 1 in the middle of each region and 0 elsewhere: one point per region, for example one per tree top found by a Formula and Regions; Summarise with `sum` over a plot counts them."),
     ("core/slope@1", "raster_terrain", "Slope",
      "How steep the ground is, in degrees, from a raster of elevations (0 is flat)."),
     ("core/aspect@1", "raster_terrain", "Aspect",
@@ -1236,6 +1359,7 @@ fn op(name: &str, summary: &str, kinds: &[Kind], mut inputs: Inputs, params: Vec
         params,
         function: None,
         steps: Vec::new(),
+        outputs: Vec::new(),
     }
 }
 
@@ -1454,7 +1578,7 @@ fn build() -> Vec<Op> {
                         "The statistic: {}; by default the catalog's `cell_methods` for the variable.",
                         stats::STATS_HELP
                     ),
-                    json!({"type": "string", "pattern": "^(mean|sum|min|max|count|p[1-9][0-9]?)$", "examples": ["mean", "sum", "min", "max", "count", "p10", "p50", "p90"]}),
+                    json!({"type": "string", "pattern": "^(mean|sum|min|max|count|cu|p[1-9][0-9]?)$", "examples": ["mean", "sum", "min", "max", "count", "cu", "p10", "p50", "p90"]}),
                 )
                 .reads(&[
                     (json!("median"), json!("p50")),
@@ -1666,10 +1790,17 @@ fn build() -> Vec<Op> {
         ),
         op(
             "core/on@2",
-            "Points on a grid of any CRS (`[points, template]`), or a per-zone result back on the grid of its zones (`[per_zone, zones]`, no params).",
+            "Points on a grid of any CRS (`[points, template]`), or a per-zone result back on the grid of its zones (`[per_zone, zones]`, no params; core/zones_to_map@1 does only that).",
             &[Regrid, Global],
             inputs(1, Some(2), &["points", "template"]),
             on_params(),
+        ),
+        op(
+            "core/zones_to_map@1",
+            "A per-zone result back on the grid of its zones (`[per_zone, zones]`): each pixel the value of its zone, nodata where there is no zone or the zone has no value.",
+            &[Global],
+            inputs(2, Some(2), &["per_zone", "zones"]),
+            vec![],
         ),
         op(
             "core/reproject@1",
@@ -1709,6 +1840,19 @@ fn build() -> Vec<Op> {
                 )
                 .reads(&[(json!("15 m"), json!("15m"))]),
             ],
+        ),
+        op(
+            "core/outliers@1",
+            "The values of points or a map with those beyond Tukey's fences (more than `k` interquartile ranges below the first quartile or above the third, over the whole layer) set to nodata.",
+            &[Global],
+            inputs(1, Some(1), &["values"]),
+            vec![param(
+                "k",
+                "How far beyond the quartiles a value is an outlier, in interquartile ranges: 1.5 is Tukey's, 3 drops only the far-out ones.",
+                json!({"type": "number", "exclusiveMinimum": 0, "examples": [1.5, 3]}),
+            )
+            .default(json!(1.5))
+            .reads(&[(json!("3"), json!(3.0))])],
         ),
         op(
             "core/shape@1",
@@ -1759,7 +1903,7 @@ fn build() -> Vec<Op> {
         ),
         op(
             "core/buffer@1",
-            "The shape grown by `distance` (shrunk when negative), in metres in its UTM zone (GEOS).",
+            "The shape grown by `distance` (shrunk when negative, areas only), in metres in its UTM zone (GEOS); lines and points grow into areas around them.",
             &[Shape],
             inputs(1, Some(1), &["shape"]),
             vec![param(
@@ -1772,7 +1916,7 @@ fn build() -> Vec<Op> {
         ),
         op(
             "core/mask@1",
-            "A layer on a grid with the pixels whose centre is outside a shape (`[layer, shape]`) set to nodata.",
+            "A layer on a grid with the pixels whose centre is outside a shape (`[layer, shape]`) set to nodata; points outside it are nodata too.",
             &[Pointwise],
             inputs(1, Some(2), &["layer", "shape"]),
             vec![param(
@@ -1822,7 +1966,7 @@ fn build() -> Vec<Op> {
         ),
         op(
             "core/convex_hull@1",
-            "The convex hull of a shape (GEOS).",
+            "The convex hull of a shape: areas, lines or points (GEOS).",
             &[Shape],
             inputs(1, Some(1), &["shape"]),
             vec![],
@@ -1842,7 +1986,7 @@ fn build() -> Vec<Op> {
         ),
         op(
             "core/envelope@1",
-            "The bounding box of a shape, north up in its UTM zone (GEOS).",
+            "The bounding box of a shape (areas, lines or points), north up in its UTM zone (GEOS).",
             &[Shape],
             inputs(1, Some(1), &["shape"]),
             vec![],
@@ -1852,6 +1996,73 @@ fn build() -> Vec<Op> {
             "The shape without its interior rings.",
             &[Shape],
             inputs(1, Some(1), &["shape"]),
+            vec![],
+        ),
+        op(
+            "core/points@1",
+            "Points (places with no values) given as GeoJSON in WGS 84; their geometry is in the spec.",
+            &[Shape],
+            inputs(0, Some(0), &[]),
+            vec![param(
+                "geometry",
+                "The points, a GeoJSON Point or MultiPoint in WGS 84 (`[longitude, latitude]`).",
+                json!({
+                    "type": "object",
+                    "required": ["type", "coordinates"],
+                    "properties": {
+                        "type": {"enum": ["Point", "MultiPoint"]},
+                        "coordinates": {"type": "array"},
+                    },
+                }),
+            )
+            .required()
+            .reads(&[(
+                json!({"type": "Feature", "properties": {}, "geometry": {"type": "MultiPoint", "coordinates": [[-4.81, 37.89]]}}),
+                json!({"type": "Point", "coordinates": [-4.81, 37.89]}),
+            )])],
+        ),
+        op(
+            "core/lines@1",
+            "Lines (with no values) given as GeoJSON in WGS 84; their geometry is in the spec.",
+            &[Shape],
+            inputs(0, Some(0), &[]),
+            vec![param(
+                "geometry",
+                "The lines, a GeoJSON LineString or MultiLineString in WGS 84 (`[longitude, latitude]`).",
+                json!({
+                    "type": "object",
+                    "required": ["type", "coordinates"],
+                    "properties": {
+                        "type": {"enum": ["LineString", "MultiLineString"]},
+                        "coordinates": {"type": "array"},
+                    },
+                }),
+            )
+            .required()
+            .reads(&[(
+                json!({"type": "Feature", "properties": {}, "geometry": {"type": "MultiLineString", "coordinates": [[[-4.81, 37.89], [-4.8, 37.9]]]}}),
+                json!({"type": "LineString", "coordinates": [[-4.81, 37.89], [-4.8, 37.9]]}),
+            )])],
+        ),
+        op(
+            "core/centroids@1",
+            "The centroid of each polygon, line or point of a shape, measured in its UTM zone (GEOS); points.",
+            &[Shape],
+            inputs(1, Some(1), &["shape"]),
+            vec![],
+        ),
+        op(
+            "core/polygons_to_lines@1",
+            "Every ring of an area (outer and holes) as a line.",
+            &[Shape],
+            inputs(1, Some(1), &["shape"]),
+            vec![],
+        ),
+        op(
+            "core/lines_to_polygons@1",
+            "Every line closed into a polygon (its last position joined to its first); each needs 3 corners.",
+            &[Shape],
+            inputs(1, Some(1), &["lines"]),
             vec![],
         ),
         op(
@@ -1979,7 +2190,7 @@ fn build() -> Vec<Op> {
         ),
         op(
             "core/regions@1",
-            "Each patch of edge-connected pixels equal to `value` numbered 1, 2, … in reading order of its first pixel, the patches smaller than `min_area` left out; nodata elsewhere. The layer is the catalog's `region`, whose GeoJSON is one polygon per patch (GDAL's polygonize) with its number and area in hectares.",
+            "Each patch of edge-connected pixels (or corner-connected, with `touch: corners`) equal to `value` numbered 1, 2, … in reading order of its first pixel, the patches smaller than `min_area` left out; nodata elsewhere. The layer is the catalog's `region`, whose GeoJSON is one polygon per patch (GDAL's polygonize) with its number and area in hectares.",
             &[Global],
             inputs(1, Some(1), &["classes"]),
             vec![
@@ -2000,7 +2211,21 @@ fn build() -> Vec<Op> {
                     (json!("0.05 ha"), json!("500m2")),
                     (json!("500 m²"), json!("500m2")),
                 ]),
+                param(
+                    "touch",
+                    "When two pixels are one patch: `edges` when they share a side (as GDAL's polygonize traces them), `corners` when a corner is enough (as the pixels of a diagonal line, or of a tree top).",
+                    words(&["edges", "corners"]),
+                )
+                .default(json!("edges"))
+                .reads(&[(json!(" Corners "), json!("corners"))]),
             ],
+        ),
+        op(
+            "core/region_centres@1",
+            "1 at one pixel of each region (the pixels holding one number, as `core/regions@1` numbers them): the one nearest the mean position of its pixels, so inside the region whatever its shape, the first in reading order when two are as near; 0 everywhere else.",
+            &[Global],
+            inputs(1, Some(1), &["regions"]),
+            vec![],
         ),
         op(
             "core/fill_nodata@1",
@@ -2056,6 +2281,15 @@ fn build() -> Vec<Op> {
             vec![],
         ),
     ];
+    // The headland is a negative Buffer of the field and Clip by shape, the outliers their own
+    // step.
+    if let Some(o) = ops.iter_mut().find(|o| o.op == "core/clean@1") {
+        o.replaced_by = Some("core/outliers@1");
+    }
+    // `core/focal@1` with `stat: mean` is the same window and the same mean.
+    if let Some(o) = ops.iter_mut().find(|o| o.op == "core/focal_mean@1") {
+        o.replaced_by = Some("core/focal@1");
+    }
     ops.extend(live_ops());
     ops
 }
@@ -2268,13 +2502,26 @@ fn connector(
 }
 
 fn build_connectors() -> Vec<Op> {
-    let mut ops: Vec<Op> = crate::connectors::OPS
-        .iter()
-        .filter_map(|id| {
-            let about = crate::openmeteo::about(id)?;
-            Some(connector(id, about, ("weather", "Open-Meteo"), vec![]))
+    let mut ops = vec![Op {
+        outputs: crate::outputs::of("openmeteo/daily@1").expect("several outputs"),
+        ..connector(
+            "openmeteo/daily@1",
+            (
+                "Daily weather from Open-Meteo at the field, one output per variable: `et0` (FAO-56 reference evapotranspiration, mm/d), `rain` (mm), `tmax` and `tmin` (air at 2 m, °C). Only the outputs something reads are downloaded.",
+                "Open-Meteo",
+                "Free daily weather at the field from a fine weather model, recent days and the forecast: rain, temperatures and reference evapotranspiration, each an output to connect.",
+            ),
+            ("weather", "Open-Meteo"),
+            vec![],
+        )
+    }];
+    ops.extend(crate::connectors::OPS.iter().filter_map(|id| {
+        let about = crate::openmeteo::about(id)?;
+        Some(Op {
+            replaced_by: Some("openmeteo/daily@1"),
+            ..connector(id, about, ("weather", "Open-Meteo"), vec![])
         })
-        .collect();
+    }));
     let cloud_max = || {
         param(
             "cloud_max",
@@ -2544,15 +2791,43 @@ fn build_connectors() -> Vec<Op> {
         .default(json!("red"))
         .reads(&[(json!(" G "), json!("green"))])],
     );
-    ortho
-        .params
-        .retain(|p| p.name != "start" && p.name != "end");
-    if let Some(r) = ortho.params.iter_mut().find(|p| p.name == "resolution") {
-        r.default = Some(json!(crate::pnoa::ORTHO_RESOLUTION));
+    // `@2` is `@1` with the date of the photograph.
+    let mut ortho2 = ortho.clone();
+    ortho2.op = crate::pnoa::ORTHO2_OP.to_string();
+    ortho2.summary = "A colour band of a PNOA orthophoto, Spain's aerial photographs (25 cm, 50 cm before 2019), from the IGN's WMS (no key): the latest, or with `date` the flight over the field of that year or the latest before it (one flight every two or three years, from 2004), from the IGN's WMS of past flights; the photograph's levels from 0 to 255, not reflectances. One layer with no time, that applies at every time.".to_string();
+    ortho2.help = "Spain's aerial photograph at 25 cm, the latest or that of a date: take its red, green and blue and mark the crowns or the green cover in a Formula, then and now. Free, for Spain only.".to_string();
+    ortho.replaced_by = Some(crate::pnoa::ORTHO2_OP);
+    for o in [&mut ortho, &mut ortho2] {
+        o.params.retain(|p| p.name != "end");
+        if let Some(r) = o.params.iter_mut().find(|p| p.name == "resolution") {
+            r.default = Some(json!(crate::pnoa::ORTHO_RESOLUTION));
+        }
+    }
+    ortho.params.retain(|p| p.name != "start");
+    if let Some(d) = ortho2.params.iter_mut().find(|p| p.name == "start") {
+        d.name = "date".to_string();
+        d.summary = "When the photograph is of: the PNOA flight over the field of that year, or the latest before it (a date, a Date setting wired in, or a time before the run, `now-P1Y`); without it, the latest photograph.".to_string();
+        d.required = false;
     }
     ops.push(ortho);
+    ops.push(ortho2);
     use crate::nasapower::{Weather, ALL as WEATHER};
-    ops.push(connector(
+    ops.push(Op {
+        outputs: crate::outputs::of("nasapower/daily@2").expect("several outputs"),
+        ..connector(
+            "nasapower/daily@2",
+            (
+                "Daily agro-meteorology from NASA POWER's daily point API (community AG, no key) at the centre of the field, from 1981-01-01 to a few days ago, on a coarse grid (MERRA-2 / GEOS-IT about 0.5° x 0.625°, the sun from CERES / FLASHFlux at 1°), one output per variable; only the outputs something reads are downloaded. Days not published yet are left out, fill values are nodata.",
+                "NASA POWER",
+                "Free daily weather from NASA, worldwide since 1981, on a coarse grid (~50 km): good for long histories and places without a station. Rain, temperatures, sun, humidity and wind, each an output to connect.",
+            ),
+            ("weather", "NASA POWER"),
+            vec![],
+        )
+    });
+    ops.push(Op {
+        replaced_by: Some("nasapower/daily@2"),
+        ..connector(
         "nasapower/daily@1",
         (
             "Daily agro-meteorology from NASA POWER's daily point API (community AG, no key) at the centre of the field, from 1981-01-01 to a few days ago, on a coarse grid (MERRA-2 / GEOS-IT about 0.5° x 0.625°, the sun from CERES / FLASHFlux at 1°); days not published yet are left out, fill values are nodata.",
@@ -2574,7 +2849,8 @@ fn build_connectors() -> Vec<Op> {
         )
         .default(json!("air_temperature"))
         .reads(&[(json!(" Precipitation "), json!("rain")), (json!("T2M_MAX"), json!("tmax"))])],
-    ));
+    )
+    });
     use crate::sar::{Backscatter, Orbit, ALL as RADAR, ORBITS};
     ops.push(connector(
         "sentinel1/rtc@1",
@@ -2646,15 +2922,11 @@ pub fn connector_ops() -> &'static [Op] {
     OPS.get_or_init(build_connectors)
 }
 
-/// The `terrain/*` ops ([`crate::hydro`]) and the `hydraulics/*` ops ([`crate::drip`],
-/// [`crate::machine`]).
+/// The `terrain/*` ops ([`crate::hydro`]), the crop models and the soil's texture.
 pub fn terrain_ops() -> &'static [Op] {
     static OPS: OnceLock<Vec<Op>> = OnceLock::new();
     OPS.get_or_init(|| {
         let mut ops = crate::hydro::docs();
-        ops.extend(crate::drip::docs());
-        ops.extend(crate::pipes::docs());
-        ops.extend(crate::machine::docs());
         ops.extend(crate::aquacrop::docs());
         ops.extend(crate::texture::docs());
         ops
@@ -2667,6 +2939,9 @@ fn plugin_op(registry: &Registry, id: &str) -> Option<Op> {
     }
     if let Some(op) = terrain_ops().iter().find(|o| o.op == id) {
         return Some(op.clone());
+    }
+    if let Some(op) = crate::plugin::native_doc(id) {
+        return Some(op);
     }
     let plugin = registry.get(id)?;
     let manifest = plugin.manifest();
@@ -2712,6 +2987,7 @@ fn plugin_op(registry: &Registry, id: &str) -> Option<Op> {
             .collect(),
         function: about.cloned(),
         steps: Vec::new(),
+        outputs: Vec::new(),
     })
 }
 
@@ -2826,6 +3102,7 @@ fn model_op(id: &str, manifest: &crate::plugin::Manifest, card: &crate::model::M
             .collect(),
         function: None,
         steps: Vec::new(),
+        outputs: Vec::new(),
     }
 }
 
@@ -2833,6 +3110,14 @@ fn model_op(id: &str, manifest: &crate::plugin::Manifest, card: &crate::model::M
 pub fn describe(catalog: &Catalog, plugins: &Arc<Registry>) -> Value {
     let mut ops: Vec<Op> = builtin_ops().to_vec();
     ops.extend(plugins.ids().iter().filter_map(|id| plugin_op(plugins, id)));
+    // An op of several outputs is no plugin of its own: it is there when its source's are.
+    let ns = |op: &str| op.split('/').next().unwrap_or_default().to_string();
+    ops.extend(
+        crate::outputs::OPS
+            .iter()
+            .filter(|id| plugins.ids().iter().any(|p| ns(p) == ns(id)))
+            .filter_map(|id| plugin_op(plugins, id)),
+    );
     ops.extend(
         plugins
             .flow_ids()
@@ -2858,17 +3143,19 @@ pub fn describe(catalog: &Catalog, plugins: &Arc<Registry>) -> Value {
         })
         .collect();
     let (atoms, prefixes) = units::symbols();
+    let natives = crate::plugin::natives();
     json!({
         "format": FORMAT,
         "engine": crate::version(),
         "ir": IR_VERSION,
         "catalog": catalog.version,
-        "sectors": SECTORS
+        "sectors": sectors()
             .iter()
             .map(|(key, title, summary)| json!({"key": key, "title": title, "summary": summary}))
             .collect::<Vec<_>>(),
         "groups": GROUPS
             .iter()
+            .chain(natives.iter().flat_map(|n| n.groups()))
             .map(|(key, sector, title, summary)| {
                 json!({"key": key, "sector": sector, "title": title, "summary": summary})
             })
@@ -2909,7 +3196,10 @@ mod tests {
 
     #[test]
     fn ports_and_params_are_described() {
-        assert_eq!(connector_ops().len(), crate::connectors::OPS.len());
+        assert_eq!(
+            connector_ops().len(),
+            crate::connectors::OPS.len() + crate::outputs::OPS.len()
+        );
         for (id, ..) in ABOUT {
             assert!(builtin(id).is_some(), "{id} is not a built-in op");
         }
