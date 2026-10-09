@@ -107,6 +107,11 @@ pub struct Op {
     /// favourite): a specialist step, found by name or tag, not browsed.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub search_only: bool,
+    /// Whether a palette leaves the op out, even when searched for: a whole method built in as
+    /// one node (count the trees on an orthophoto), one way among many to get its result. Twins
+    /// that use it still run; its steps are each in the palette, to chain the way the field needs.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
     /// Other words someone may look for the op by: what it is for, synonyms, the names other
     /// tools give it (`runoff`, `USLE`, `NDVI`). The palette searches them and shows them.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
@@ -801,20 +806,6 @@ const TAGS: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "soil/rosetta@1",
-        &[
-            "soil",
-            "texture",
-            "field capacity",
-            "wilting point",
-            "available water",
-            "TAW",
-            "Rosetta",
-            "van Genuchten",
-            "pedotransfer",
-        ],
-    ),
-    (
         "copernicus/dem@1",
         &[
             "elevation",
@@ -1155,7 +1146,7 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
      "Each pixel becomes the lowest, highest, mean, median, sum, spread or range of the pixels around it."),
     ("core/fill_nodata@1", "raster_analysis", "Fill nodata",
      "Fills the empty pixels (clouds, gaps) from the pixels around them, nearer ones counting more."),
-    ("core/peaks@1", "raster_analysis", "Tree tops",
+    ("core/peaks@1", "raster_analysis", "Local maxima",
      "Marks with 1 each spot that is the highest around it, for example the top of each tree in a map of vegetation height; Summarise with `sum` over a plot counts them."),
     ("core/strips@1", "prescription", "Trial strips",
      "Strips for an on-farm trial over the field: as wide as you say, along the planting direction, each taking the next rate of a list (0, 80, 160, 0...). Write them as a shapefile for the monitor."),
@@ -1326,6 +1317,7 @@ fn op(name: &str, summary: &str, kinds: &[Kind], mut inputs: Inputs, params: Vec
         qgis: QGIS.iter().find(|q| q.0 == name).map(|q| q.1),
         replaced_by: None,
         search_only: false,
+        hidden: false,
         tags: &[],
         help: help.to_string(),
         summary: summary.to_string(),
@@ -2344,7 +2336,7 @@ fn square(close: bool) -> Value {
     json!({"type": "Polygon", "coordinates": [ring]})
 }
 
-fn area_params() -> Vec<Param> {
+pub fn area_params() -> Vec<Param> {
     let mut crs = crs();
     crs.summary = "Coordinate reference system of the grid, as an EPSG code; with a `boundary`, the field's UTM zone by default.".to_string();
     let when = |name: &str, summary: &str| {
@@ -2571,65 +2563,6 @@ fn build_connectors() -> Vec<Op> {
         r.default = Some(json!(crate::terrain::RESOLUTION));
     }
     ops.push(dem);
-    let mut soil = connector(
-        crate::soil::OP,
-        (
-            "Soil from texture",
-            "The water a soil keeps for the crop, from how much sand, silt and clay it has: the total available water per metre of roots, for the soil water balance, field capacity and wilting point for soil probes. Free, no key; one soil per node.",
-        ),
-        ("soil", "Rosetta"),
-        vec![
-            param(
-                "sand",
-                "Sand in the mineral soil, %.",
-                json!({"type": "number", "minimum": 0, "maximum": 100, "examples": [40, 65, 20]}),
-            )
-            .required()
-            .reads(&[(json!("40%"), json!(40.0))]),
-            param(
-                "silt",
-                "Silt in the mineral soil, %.",
-                json!({"type": "number", "minimum": 0, "maximum": 100, "examples": [40, 20, 40]}),
-            )
-            .required(),
-            param(
-                "clay",
-                "Clay in the mineral soil, %; sand, silt and clay add up to 100.",
-                json!({"type": "number", "minimum": 0, "maximum": 100, "examples": [20, 15, 40]}),
-            )
-            .required(),
-            param(
-                "product",
-                &format!(
-                    "What to give: {}.",
-                    crate::soil::PRODUCTS
-                        .iter()
-                        .map(|p| format!("`{}` {}", p.0, p.4))
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                ),
-                words(&crate::soil::PRODUCTS.iter().map(|p| p.0).collect::<Vec<_>>()),
-            )
-            .default(json!("taw"))
-            .reads(&[(json!("Field capacity"), json!("field_capacity")), (json!("PWP"), json!("wilting_point"))]),
-            param(
-                "capacity",
-                "The suction at field capacity, kPa (33; 10 for a sandy soil).",
-                json!({"type": "number", "exclusiveMinimum": 0}),
-            )
-            .default(json!(33))
-            .reads(&[(json!("0.33 bar"), json!(33.0))]),
-            param(
-                "wilting",
-                "The suction at the wilting point, kPa.",
-                json!({"type": "number", "exclusiveMinimum": 0}),
-            )
-            .default(json!(1500))
-            .reads(&[(json!("1500 kPa"), json!(1500.0))]),
-        ],
-    );
-    soil.params.retain(|p| p.name != "start" && p.name != "end");
-    ops.push(soil);
     let mut soilgrids = connector(
         crate::soilgrids::OP,
         (
@@ -2672,7 +2605,7 @@ fn build_connectors() -> Vec<Op> {
         (
             "Rasters the IGN derives from Spain's PNOA-LiDAR point clouds, from its WCS (no key): the height of the vegetation or of the buildings above the ground (normalized surface models, 2.5 m) or the surface above sea level (5 m), whole metres; mainland Spain and the Balearic Islands. One layer with no time, that applies at every time.",
             "PNOA LiDAR",
-            "How tall the trees and buildings are, measured by the plane flights of Spain's national LiDAR, at 2.5 m: count the trees of a plot with Tree tops, or see where the canopy is. Free, for Spain only; it does not change over time.",
+            "How tall the trees and buildings are, measured by the plane flights of Spain's national LiDAR, at 2.5 m: count the trees of a plot with Local maxima, or see where the canopy is. Free, for Spain only; it does not change over time.",
         ),
         ("terrain", "PNOA LiDAR"),
         vec![param(
@@ -2701,7 +2634,7 @@ fn build_connectors() -> Vec<Op> {
         (
             "A colour band of the PNOA orthophoto, the IGN's latest aerial photograph of Spain (25 cm, 15 cm in places), from its INSPIRE WMS (no key): the photograph's levels from 0 to 255, not reflectances; mainland Spain and the islands (white elsewhere). One layer with no time, that applies at every time.",
             "PNOA orthophoto",
-            "Spain's aerial photograph at 25 cm, where each tree is a dark spot: take its red, green and blue, mark the crowns in a Formula and count them with Tree tops. Free, for Spain only.",
+            "Spain's aerial photograph at 25 cm, where each tree is a dark spot: take its red, green and blue, mark the crowns in a Formula and count them with Local maxima. Free, for Spain only.",
         ),
         ("aerial", "PNOA"),
         vec![param(
@@ -2890,6 +2823,7 @@ fn plugin_op(registry: &Registry, id: &str) -> Option<Op> {
         qgis: None,
         replaced_by: None,
         search_only: false,
+        hidden: false,
         tags: &[],
         help: about.map(|a| a.help.clone()).unwrap_or_default(),
         summary: String::new(),
@@ -3005,6 +2939,7 @@ fn model_op(id: &str, manifest: &crate::plugin::Manifest, card: &crate::model::M
         qgis: None,
         replaced_by: None,
         search_only: false,
+        hidden: false,
         tags: &[],
         summary: help.clone(),
         help,
@@ -3046,6 +2981,12 @@ pub fn describe(catalog: &Catalog, plugins: &Arc<Registry>) -> Value {
             .filter_map(|id| plugins.flow(id))
             .map(|f| crate::flow::describe(f)),
     );
+    // The flows the engine and its plugins bring are whole methods, not steps: the palette only
+    // lists single-purpose ops (and the user's own flows).
+    let bundled = Registry::new();
+    for op in ops.iter_mut().filter(|o| bundled.flow(&o.op).is_some()) {
+        op.hidden = true;
+    }
     for op in ops.iter_mut().filter(|o| o.tags.is_empty()) {
         op.tags = TAGS.iter().find(|t| t.0 == op.op).map_or(&[], |t| t.1);
     }
@@ -3124,6 +3065,28 @@ mod tests {
     use super::*;
     use crate::graph::normalize_node;
     use crate::ir::Node;
+
+    #[test]
+    fn bundled_flows_are_hidden_and_a_users_are_not() {
+        let mut registry = Registry::new();
+        let mine = crate::flow::BUILTIN[0].replace("agrotwin/count_trees@1", "mine/count_olives@1");
+        registry.add_flow(&mine).unwrap();
+        let doc = describe(&Catalog::builtin(), &Arc::new(registry));
+        let hidden = |op: &str| {
+            doc["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|o| o["op"] == op)
+                .map(|o| o["hidden"] == true)
+        };
+        if crate::flow::builtin().is_empty() {
+            return; // no GDAL, no connectors the flows use
+        }
+        assert_eq!(hidden("agrotwin/count_trees@1"), Some(true));
+        assert_eq!(hidden("mine/count_olives@1"), Some(false));
+        assert_eq!(hidden("core/peaks@1"), Some(false));
+    }
 
     #[test]
     fn every_spelling_is_read_as_the_document_says() {

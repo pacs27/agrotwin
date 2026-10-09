@@ -1575,7 +1575,6 @@ fn normalize_values(
     for native in crate::plugin::natives() {
         native.normalize(&mut out, &mut changed)?;
     }
-    crate::soil::normalize(&mut out, &mut changed)?;
     crate::soilgrids::normalize(&mut out, &mut changed)?;
     crate::aquacrop::normalize(&mut out, &mut changed)?;
     Ok((out, changed))

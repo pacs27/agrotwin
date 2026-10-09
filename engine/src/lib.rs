@@ -61,7 +61,6 @@ pub mod sentinel2;
 pub mod setting;
 pub mod shape;
 pub mod sink;
-pub mod soil;
 pub mod soilgrids;
 pub mod spectral;
 #[cfg(feature = "gdal")]

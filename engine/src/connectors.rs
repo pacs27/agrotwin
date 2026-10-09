@@ -66,12 +66,15 @@ pub const OPS: &[&str] = &[
     "pnoa/lidar@1",
     "pnoa/ortho@1",
     "pnoa/ortho@2",
-    "soil/rosetta@1",
     "soilgrids/texture@1",
 ];
 
 pub fn is_connector(op: &str) -> bool {
-    OPS.contains(&op) || crate::outputs::is_outputs(op)
+    OPS.contains(&op)
+        || crate::outputs::is_outputs(op)
+        || crate::plugin::natives()
+            .iter()
+            .any(|n| n.connectors().contains(&op))
 }
 
 /// The params every connector reads, in the order `describe` lists them.
@@ -133,7 +136,7 @@ type Slot<T> = Arc<Mutex<Option<(Instant, Arc<T>)>>>;
 
 /// Answers kept for a while, so the times of a run and its reads ask the service once, also
 /// when they are read on several threads at once (the first asks, the others wait for it).
-pub(crate) struct Memo<T> {
+pub struct Memo<T> {
     ttl: Duration,
     slots: Mutex<HashMap<String, Slot<T>>>,
 }
@@ -246,9 +249,6 @@ pub fn register(registry: &mut Registry) {
             )))
             .expect("built-in connector");
         registry
-            .register(Arc::new(crate::soil::rosetta(crate::soil::ROSETTA, fetch)))
-            .expect("built-in connector");
-        registry
             .register(Arc::new(crate::soilgrids::texture(crate::soilgrids::FILES)))
             .expect("built-in connector");
     }
@@ -267,7 +267,7 @@ fn invalid(at: &str, detail: impl Into<String>, fix: impl Into<String>) -> Error
 
 /// Where a connector reads: its grid, and the field when it has one.
 #[derive(Debug, Clone)]
-pub(crate) struct Area {
+pub struct Area {
     pub crs: String,
     pub resolution: String,
     pub size: f64,
@@ -464,6 +464,6 @@ pub(crate) fn resolve_relative(graph: &mut crate::ir::Graph, now: i64) {
 }
 
 /// A plugin error out of a `graph.add` error, for the calls that run after `add` succeeded.
-pub(crate) fn failed(e: Error) -> PluginError {
+pub fn failed(e: Error) -> PluginError {
     PluginError::new(e.detail, e.fix.join("; "))
 }

@@ -9,7 +9,6 @@ rust-version.workspace = true
 publish = false
 
 [features]
-gdal = ["agrotwin-engine/gdal"]
 geos = ["agrotwin-engine/geos"]
 onnx = ["agrotwin-engine/onnx"]
 

@@ -166,6 +166,12 @@ pub trait Native: Send + Sync {
     fn shape_members(&self) -> &[&'static str] {
         &[]
     }
+
+    /// The ops of the plugin that read a place as the engine's connectors do: no inputs, or a
+    /// shape for where to read, and the area params (`boundary`, `crs`, `bbox`).
+    fn connectors(&self) -> &[&'static str] {
+        &[]
+    }
 }
 
 static NATIVES: std::sync::RwLock<Vec<&'static dyn Native>> = std::sync::RwLock::new(Vec::new());
