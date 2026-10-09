@@ -341,6 +341,20 @@ pub trait Operator: Send + Sync {
             "return kind `pointwise` from `infer`, or implement `compute_series`",
         ))
     }
+
+    /// [`Operator::compute_series`] given also `freq`, the frequency of the steps of the first
+    /// input (`None` for steps at the instants they have), for an op that needs the length of
+    /// a step. Defaults to `compute_series`.
+    fn compute_series_every(
+        &self,
+        inputs: &[&[f64]],
+        params: &Params,
+        window: Window,
+        times: &[i64],
+        _freq: Option<&str>,
+    ) -> Result<Vec<f64>, PluginError> {
+        self.compute_series(inputs, params, window, times)
+    }
 }
 
 /// A function: an op whose code is a file the user installed on this computer (D57). A twin

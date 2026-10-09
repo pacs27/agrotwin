@@ -543,28 +543,6 @@ const TAGS: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "core/water_balance@1",
-        &[
-            "irrigation",
-            "soil water",
-            "bucket",
-            "depletion",
-            "FAO-56",
-            "when to irrigate",
-            "dose",
-        ],
-    ),
-    (
-        "core/allocate@1",
-        &[
-            "allocation",
-            "water allowance",
-            "quota",
-            "deficit irrigation",
-            "monthly budget",
-        ],
-    ),
-    (
         "core/regrid@1",
         &["resample", "resolution", "pixel size", "align", "grid"],
     ),
@@ -1117,9 +1095,6 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
      "Keeps the days of a layer from one date to another, for example the irrigation of July, or the weather of the season from sowing to harvest."),
     ("core/running_total@1", "time", "Running total",
      "At each day, the sum of every day so far, for example the water irrigated since sowing; its last day is the season's total."),
-    ("core/water_balance@1", "time", "Soil water balance",
-     "The water the crop has taken from the soil, day by day, and when and how much to irrigate: the FAO-56 root-zone balance of crop ET and rain."),
-    ("core/allocate@1", "time", "Water allocation",
     ("core/regrid@1", "raster_projections", "Change pixel size",
      "The same map with larger or smaller squares, or matched to another map so that both line up."),
     ("core/on@1", "interpolation", "Points to map",
@@ -1719,60 +1694,6 @@ fn build() -> Vec<Op> {
             &[Temporal],
             inputs(1, Some(1), &["layer"]),
             Vec::new(),
-        ),
-        op(
-            "core/water_balance@1",
-            "The FAO-56 root-zone balance over the steps of the input, the water lost at each step as a depth (crop ET minus rain, negative when rain refills the soil): the depletion below field capacity, kept between 0 (more rain drains) and `taw` (wilting point), and with `raw` irrigated back to field capacity at the step it reaches `raw`. `as: depletion` writes the depletion after that step's irrigation, `as: irrigation` the depth irrigated (0 when none); in the input's units, nodata where the input is, keeping the state.",
-            &[Temporal],
-            inputs(1, Some(1), &["loss"]),
-            vec![
-                param(
-                    "taw",
-                    "Total available water: what the root zone holds between field capacity and wilting point, in the layer's units (water per metre of soil times the root depth).",
-                    json!({"type": "number", "exclusiveMinimum": 0, "examples": [60, 120, 180]}),
-                )
-                .required()
-                .reads(&[(json!("120"), json!(120.0))]),
-                param(
-                    "raw",
-                    "Readily available water: the depletion at which the soil is irrigated, at most `taw` (about half of it for most crops, FAO-56's p).",
-                    json!({"type": "number", "exclusiveMinimum": 0, "examples": [30, 60, 90]}),
-                )
-                .reads(&[(json!("60"), json!(60.0))]),
-                param(
-                    "initial",
-                    "The depletion before the first step, from 0 (field capacity, after a rainy winter) to `taw`.",
-                    json!({"type": "number", "minimum": 0}),
-                )
-                .default(json!(0)),
-                param(
-                    "as",
-                    "What it writes: `depletion`, the water below field capacity, or `irrigation`, the depth to irrigate at each step (needs `raw`).",
-                    words(&["depletion", "irrigation"]),
-                )
-                .default(json!("depletion"))
-                .reads(&[(json!("Irrigation"), json!("irrigation"))]),
-            ],
-        ),
-        op(
-            "core/allocate@1",
-            &[Temporal],
-            inputs(1, Some(1), &["dose"]),
-            vec![
-                param(
-                    "total",
-                    "The water left of the year's allocation from the first step, in the layer's units (3000 m3/ha is 300 mm).",
-                    json!({"type": "number", "minimum": 0, "examples": [150, 300, 450]}),
-                )
-                .required()
-                .reads(&[(json!("300"), json!(300.0))]),
-                param(
-                    "shares",
-                    "A weight for each month, January first: how the allocation is spread (a deficit strategy's monthly coefficients).",
-                    json!({"type": "array", "items": {"type": "number", "minimum": 0}, "minItems": 12, "maxItems": 12, "examples": [[0, 0, 0, 1, 0.8, 1, 0.25, 0.5, 1, 0.5, 0.1, 0]]}),
-                )
-                .default(json!([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1])),
-            ],
         ),
         op(
             "core/regrid@1",

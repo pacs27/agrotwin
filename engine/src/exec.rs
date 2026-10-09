@@ -1386,8 +1386,13 @@ fn temporal_plugin(
         width,
         height,
     };
+    let freq = node
+        .inputs
+        .first()
+        .and_then(|id| specs.get(id))
+        .and_then(|s| s.freq.as_deref());
     let values = op
-        .compute_series(&slices, &node.params, window, &times)
+        .compute_series_every(&slices, &node.params, window, &times, freq)
         .map_err(|e| {
             error(
                 Code::PluginFailed,

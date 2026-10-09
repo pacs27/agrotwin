@@ -945,7 +945,6 @@ class Layer:
         back to field capacity when it reaches `raw`; `as_="irrigation"` gives the dose instead."""
         params = {"taw": taw, "as": as_}
         params |= {k: v for k, v in (("raw", raw), ("initial", initial)) if v is not None}
-        return self.twin._new("core/water_balance@1", [self], **params)
 
     def reclassify(self, table, units: str | None = None) -> Layer:
         """Classes by a table of rows `[min, max, value]` (min included, max not, None open);
