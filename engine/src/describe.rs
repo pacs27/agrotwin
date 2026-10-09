@@ -308,12 +308,6 @@ pub const GROUPS: &[(&str, &str, &str, &str)] = &[
         "Where water gathers, stands, runs and washes the soil away, from an elevation raster; search for more (streams, flow direction, height above stream).",
     ),
     (
-        "crop_growth",
-        "raster",
-        "Crop growth",
-        "Crop models that grow the crop day by day from the weather, the soil and the water it gets: its canopy, biomass and yield.",
-    ),
-    (
         "raster_projections",
         "raster",
         "Raster projections and extraction",
@@ -2776,15 +2770,10 @@ pub fn connector_ops() -> &'static [Op] {
     OPS.get_or_init(build_connectors)
 }
 
-/// The `terrain/*` ops ([`crate::hydro`]), the crop models and the soil's texture.
+/// The `terrain/*` ops ([`crate::hydro`]).
 pub fn terrain_ops() -> &'static [Op] {
     static OPS: OnceLock<Vec<Op>> = OnceLock::new();
-    OPS.get_or_init(|| {
-        let mut ops = crate::hydro::docs();
-        ops.extend(crate::aquacrop::docs());
-        ops.extend(crate::texture::docs());
-        ops
-    })
+    OPS.get_or_init(crate::hydro::docs)
 }
 
 fn plugin_op(registry: &Registry, id: &str) -> Option<Op> {

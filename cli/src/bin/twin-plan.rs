@@ -6,6 +6,7 @@ use agrotwin_engine::plan::plan_text;
 use serde_json::json;
 
 fn main() {
+    agrotwin_aquacrop::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (path, explain) = match args.as_slice() {
         [path] => (path, None),

@@ -1,7 +1,6 @@
 //! agrotwin engine. All semantics live here (invariant 2); bindings only forward.
 
 pub mod adapter;
-pub mod aquacrop;
 pub mod cache;
 pub mod catalog;
 pub mod code;
@@ -67,7 +66,6 @@ pub mod spectral;
 pub mod stac;
 pub mod stats;
 pub mod terrain;
-pub mod texture;
 pub mod time;
 pub mod trigger;
 pub mod twin;

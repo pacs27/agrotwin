@@ -3,9 +3,18 @@
 version = 4
 
 [[package]]
+name = "agrotwin-aquacrop"
+version = "0.0.0"
+dependencies = [
+ "agrotwin-engine",
+ "serde_json",
+]
+
+[[package]]
 name = "agrotwin-cli"
 version = "0.0.0"
 dependencies = [
+ "agrotwin-aquacrop",
  "agrotwin-engine",
  "serde",
  "serde_json",
@@ -43,6 +52,7 @@ dependencies = [
 name = "agrotwin-python"
 version = "0.0.0"
 dependencies = [
+ "agrotwin-aquacrop",
  "agrotwin-engine",
  "agrotwin-epanet",
  "pyo3",

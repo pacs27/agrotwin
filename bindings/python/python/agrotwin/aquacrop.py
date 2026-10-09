@@ -1,7 +1,7 @@
 """`aquacrop/season@1`, `aquacrop/season@2` and `aquacrop/fit_canopy@1`: FAO's AquaCrop crop
 model over a season, run with AquaCrop-OSPy.
 
-The engine owns the ops' words (`engine/src/aquacrop.rs`: their params, their one spelling, the
+The engine owns the ops' words (`plugins/aquacrop/src/crop.rs`: their params, their one spelling, the
 lists the editor offers); this module only runs the model. AquaCrop-OSPy (`aquacrop` on PyPI,
 Apache-2.0) is a reimplementation of FAO's AquaCrop validated against it; it is not a dependency
 of agrotwin, so the ops are always known (a twin that names them is checked) and running them
@@ -9,7 +9,7 @@ asks for `uv pip install aquacrop` when it is missing.
 
 Each pixel is one simulation from the first day of the inputs (the sowing day) to the last.
 `season@1` reads the weather alone; `season@2` also reads each pixel's soil (its texture class,
-`soil/texture_class@1`) and its maximum canopy cover (CCx, read to the whole %) when they are
+`aquacrop/texture_class@1`) and its maximum canopy cover (CCx, read to the whole %) when they are
 connected. Pixels with the same weather, soil and CCx are simulated once, and a simulation is
 kept for the next node that asks for it (the cover, the yield and the irrigation of one season
 are one simulation).
@@ -283,7 +283,7 @@ def _days(times) -> tuple[date, ...]:
 
 
 def _soil_word(code: float) -> str | None:
-    """The soil of a texture class number (`soil/texture_class@1`: 1 sand to 12 clay)."""
+    """The soil of a texture class number (`aquacrop/texture_class@1`: 1 sand to 12 clay)."""
     words = list(SOILS)[:12]
     if math.isnan(code) or code != int(code) or not 1 <= code <= 12:
         return None

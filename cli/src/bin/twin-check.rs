@@ -5,6 +5,7 @@ use agrotwin_engine::ir;
 use serde_json::json;
 
 fn main() {
+    agrotwin_aquacrop::install();
     let Some(path) = std::env::args().nth(1) else {
         eprintln!("usage: twin-check <graph.yaml>");
         std::process::exit(2);

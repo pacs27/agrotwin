@@ -1,4 +1,4 @@
-//! `soil/texture_class@1`: the soil's texture class by the USDA's texture triangle (Soil Survey
+//! `aquacrop/texture_class@1` (it was `soil/texture_class@1`): the soil's texture class by the USDA's texture triangle (Soil Survey
 //! Manual, USDA Handbook 18), pixel by pixel from its sand, silt and clay in %: what a crop
 //! model's soil is named by (AquaCrop's soils are these classes).
 //!
@@ -11,11 +11,11 @@
 
 use std::sync::Arc;
 
-use crate::describe::{Inputs, Op as OpDoc};
-use crate::graph::{unify_inputs, Code, Error, Kind, Spec};
-use crate::plugin::{Manifest, Operator, Params, PluginError, Registry, Window};
+use agrotwin_engine::describe::{Inputs, Op as OpDoc};
+use agrotwin_engine::graph::{unify_inputs, Code, Error, Kind, Spec};
+use agrotwin_engine::plugin::{Manifest, Operator, Params, PluginError, Registry, Window};
 
-pub const OP: &str = "soil/texture_class@1";
+pub const OP: &str = "aquacrop/texture_class@1";
 
 /// The variable it gives.
 pub const VARIABLE: &str = "soil_texture";
@@ -84,7 +84,7 @@ struct TextureClass {
     manifest: Manifest,
 }
 
-/// Registers `soil/texture_class@1`.
+/// Registers `aquacrop/texture_class@1`.
 pub fn register(registry: &mut Registry) {
     registry
         .register(Arc::new(TextureClass {
@@ -95,7 +95,7 @@ pub fn register(registry: &mut Registry) {
                 requires: Vec::new(),
             },
         }))
-        .expect("soil/texture_class@1 is registered once");
+        .expect("aquacrop/texture_class@1 is registered once");
 }
 
 const NAMES: [&str; 3] = ["sand", "silt", "clay"];
@@ -173,13 +173,14 @@ pub fn docs() -> Vec<OpDoc> {
         op: OP.to_string(),
         origin: "plugin",
         title: "Texture class".to_string(),
-        sector: "raster",
-        group: Some("raster_calculator"),
+        sector: crate::SECTOR,
+        group: Some("crop_growth"),
         family: None,
         also: &[],
         qgis: None,
         replaced_by: None,
         search_only: false,
+        hidden: false,
         tags: &[
             "soil",
             "texture",

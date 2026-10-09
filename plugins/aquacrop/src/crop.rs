@@ -19,7 +19,7 @@
 //! (pixels with the same weather are simulated once).
 //!
 //! `aquacrop/season@2` is `@1` that may also read, pixel by pixel, the soil's texture class
-//! (`soil/texture_class@1`, the catalog's `soil_texture`) and the crop's maximum canopy cover
+//! (`aquacrop/texture_class@1`, the catalog's `soil_texture`) and the crop's maximum canopy cover
 //! (CCx, `canopy_cover_max`, what `aquacrop/fit_canopy@1` gives): each part of the field then
 //! grows on its own soil, with its own vigour. Pixels with the same weather, soil and CCx (read
 //! to the whole %) are simulated once.
@@ -33,9 +33,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
-use crate::describe::{Inputs, Op as OpDoc, Param as ParamDoc, Spelling};
-use crate::graph::{Code, Error, Kind, Rewrite};
-use crate::ir::Node;
+use agrotwin_engine::describe::{Inputs, Op as OpDoc, Param as ParamDoc, Spelling};
+use agrotwin_engine::graph::{Code, Error, Kind, Rewrite};
+use agrotwin_engine::ir::Node;
 
 pub const OP: &str = "aquacrop/season@1";
 pub const OP2: &str = "aquacrop/season@2";
@@ -391,13 +391,14 @@ pub fn docs() -> Vec<OpDoc> {
         op: op.to_string(),
         origin: "plugin",
         title: title.to_string(),
-        sector: "raster",
+        sector: crate::SECTOR,
         group: Some("crop_growth"),
         family: None,
         also: &[],
         qgis: None,
         replaced_by: None,
         search_only: false,
+        hidden: false,
         tags: TAGS,
         help: help.to_string(),
         summary: summary.to_string(),

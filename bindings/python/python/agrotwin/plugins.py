@@ -9,7 +9,9 @@ from . import _native, aquacrop, plugin_set
 def new() -> _native.Plugins:
     """A new registry holding the binding's own ops and those of the plugins that are on
     (`plugin_set`)."""
-    plugin_set.apply()
+    on = plugin_set.apply()
     plugins = _native.Plugins()
-    aquacrop.register(plugins)
+    # The crop model runs in Python; its words are the AquaCrop plugin's.
+    if "aquacrop" in on:
+        aquacrop.register(plugins)
     return plugins

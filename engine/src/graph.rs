@@ -1576,7 +1576,6 @@ fn normalize_values(
         native.normalize(&mut out, &mut changed)?;
     }
     crate::soilgrids::normalize(&mut out, &mut changed)?;
-    crate::aquacrop::normalize(&mut out, &mut changed)?;
     Ok((out, changed))
 }
 
@@ -1664,7 +1663,7 @@ fn focal_radius(node: &Node) -> Option<usize> {
 
 /// Where and when the inputs of an op live, shared by all of them: frequency and grid.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Shared {
+pub struct Shared {
     pub freq: Option<String>,
     pub crs: Option<String>,
     pub resolution: Option<String>,
@@ -1674,7 +1673,7 @@ pub(crate) struct Shared {
 
 /// The frequency and grid all inputs share, or `Misaligned` at the first input that disagrees.
 /// An input that does not set one (a constant) takes the others'.
-pub(crate) fn unify_inputs(inputs: &[&Spec]) -> Result<Shared, Error> {
+pub fn unify_inputs(inputs: &[&Spec]) -> Result<Shared, Error> {
     let mut shared = Shared::default();
     let misaligned = |j: usize, what: &str, x: &str, y: &str| {
         let fix = if what == "frequency" {

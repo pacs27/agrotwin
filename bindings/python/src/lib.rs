@@ -1570,10 +1570,11 @@ fn write(
 /// `set_plugins`' call (the user's `plugins.yaml`).
 #[cfg(feature = "epanet")]
 const BUNDLED: &[(&str, fn())] = &[
+    ("aquacrop", agrotwin_aquacrop::install),
     ("epanet", agrotwin_epanet::install),
 ];
 #[cfg(not(feature = "epanet"))]
-const BUNDLED: &[(&str, fn())] = &[];
+const BUNDLED: &[(&str, fn())] = &[("aquacrop", agrotwin_aquacrop::install)];
 
 /// Turns the native plugins on and off: exactly `names` are installed (a plugin that needs
 /// another brings it). Registries made before are not changed; make a new `Plugins` after.

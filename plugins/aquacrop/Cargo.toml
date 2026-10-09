@@ -1,0 +1,16 @@
+[package]
+name = "agrotwin-aquacrop"
+description = "agrotwin plugin: FAO's AquaCrop crop model (its words and the soil's texture class; the model itself runs in Python)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+agrotwin-engine = { path = "../../engine", version = "0.0.0" }
+serde_json = "1"
+
+[lints]
+workspace = true

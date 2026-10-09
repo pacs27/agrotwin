@@ -38,7 +38,7 @@ nodes:
   - { id: sand, op: soilgrids/texture@1, inputs: [field], params: { product: sand, depth: 0-30cm } }
   - { id: silt, op: soilgrids/texture@1, inputs: [field], params: { product: silt, depth: 0-30cm } }
   - { id: clay, op: soilgrids/texture@1, inputs: [field], params: { product: clay, depth: 0-30cm } }
-  - { id: soil, op: soil/texture_class@1, inputs: [sand, silt, clay] }
+  - { id: soil, op: aquacrop/texture_class@1, inputs: [sand, silt, clay] }
   # The season's weather, from the sowing day on.
   - { id: tmin, op: openmeteo/tmin@1, inputs: [field], params: { start: { from: sowing }, end: { from: harvest } } }
   - { id: tmax, op: openmeteo/tmax@1, inputs: [field], params: { start: { from: sowing }, end: { from: harvest } } }

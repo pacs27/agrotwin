@@ -386,7 +386,7 @@ variables:
     cell_methods: { area: mean }
     upsample: { space: bilinear, time: constant }
   soil_texture:
-    id: agrotwin:soil_texture_class # USDA texture class, 1 sand to 12 clay (soil/texture_class@1); not in CF v95
+    id: agrotwin:soil_texture_class # USDA texture class, 1 sand to 12 clay (aquacrop/texture_class@1); not in CF v95
     units: "1"
     values: [1, 12]
     cell_methods: { area: mode }

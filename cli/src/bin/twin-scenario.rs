@@ -11,6 +11,7 @@ use agrotwin_engine::scenario::{replacements, scenario};
 use serde_json::json;
 
 fn main() {
+    agrotwin_aquacrop::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [path, replace] = args.as_slice() else {
         eprintln!("usage: twin-scenario <graph.yaml> <replacements as JSON>");

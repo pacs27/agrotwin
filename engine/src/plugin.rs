@@ -81,6 +81,13 @@ pub struct PluginInfo {
 /// is not installed gets a `fix` saying what to install, not "unknown op".
 pub const KNOWN: &[PluginInfo] = &[
     PluginInfo {
+        name: "aquacrop",
+        version: "0.0.0",
+        description: "FAO's AquaCrop crop model: the canopy, biomass and yield of a crop day by day from the weather, the soil and the water it gets, and the soil's texture class.",
+        namespaces: &["aquacrop"],
+        renamed: &[("soil/texture_class@1", "aquacrop/texture_class@1")],
+    },
+    PluginInfo {
         name: "epanet",
         version: "0.0.0",
         description: "The EPANET solver for pressurized water networks, for other plugins to lay networks over.",
@@ -437,7 +444,6 @@ impl Registry {
         let mut registry = Self::empty();
         crate::connectors::register(&mut registry);
         crate::hydro::register(&mut registry);
-        crate::texture::register(&mut registry);
         for native in natives() {
             native.register(&mut registry);
         }
