@@ -19,9 +19,10 @@
 //! | `cog` | a grid as a Cloud Optimized GeoTIFF | |
 //! | `geojson` | a grid as one point per cell, a per-zone layer as one feature per zone, a points layer as one feature per point | `property` (default: the layer id) |
 //! | `json` | the value at a point, of each zone, or a grid's statistics | `steps` (`latest`, the default: the step at `at`; `all`: every step, as `times` and the values at each) |
+//! | `csv` | a table of the layer, a header and a row per cell with data (`lon,lat,<property>` at its centre, in WGS 84), per point (`lon,lat,<property>`), per zone (`zone,<property>`) or one value (`<property>`) | `property` (the column, default: the layer id), `steps` (`latest`, the default; `all`: every step, with a `time` column first) |
 //! | `map` | a page with the layer on a map: a grid with its value under the pointer, or points; one with a `shape` lets the page draw another plot ([`crate::map_page`]) | `palette`, `min`, `max` |
 //!
-//! `tif`, `tiff` and `geotiff` are read as `cog`.
+//! `tif`, `tiff` and `geotiff` are read as `cog`; `table` as `csv`.
 //!
 //! An endpoint may let the request say where: `shape: <id>` names a `core/shape@1` node the
 //! layer is computed from, and a request that brings a shape computes the layer over it instead
@@ -46,7 +47,7 @@
 //! - `zone`: a zone number, for a per-zone layer: that zone alone.
 //! - `bbox`: `west,south,east,north` in WGS 84, for an endpoint with a `shape`: the layer over
 //!   that rectangle.
-//! - `as`: another format of the same layer (`png`, `cog`, `geojson`, `json`), with the
+//! - `as`: another format of the same layer (`png`, `cog`, `geojson`, `json`, `csv`), with the
 //!   endpoint's options that format takes: what a `map` page asks. A PNG's corners come with it
 //!   ([`Answer::corners`]).
 //!
@@ -67,7 +68,7 @@ use crate::plugin::Registry;
 use crate::sink;
 use crate::time::{format_time, When, WHEN_HELP};
 
-const FORMATS: [&str; 5] = ["png", "cog", "geojson", "json", "map"];
+const FORMATS: [&str; 6] = ["png", "cog", "geojson", "json", "csv", "map"];
 
 /// The options each format takes, and how each is written (for errors and `describe`).
 const OPTIONS: &[(&str, &[(&str, &str)])] = &[
@@ -84,6 +85,13 @@ const OPTIONS: &[(&str, &[(&str, &str)])] = &[
     (
         "json",
         &[("steps", "`latest` (the step at `at`) or `all` (every step)")],
+    ),
+    (
+        "csv",
+        &[
+            ("property", "text"),
+            ("steps", "`latest` (the step at `at`) or `all` (every step, with a `time` column)"),
+        ],
     ),
     (
         "map",
@@ -129,7 +137,7 @@ const QUERY: [(&str, &str); 5] = [
     ),
     (
         "as",
-        "another format of the same layer (`png`, `cog`, `geojson`, `json`), with the endpoint's options; what a `map` page asks",
+        "another format of the same layer (`png`, `cog`, `geojson`, `json`, `csv`), with the endpoint's options; what a `map` page asks",
     ),
 ];
 
@@ -337,6 +345,7 @@ fn endpoint(
 fn format_word(text: &str) -> String {
     match text.trim().to_ascii_lowercase().as_str() {
         "tif" | "tiff" | "geotiff" => "cog".to_string(),
+        "table" => "csv".to_string(),
         f => f.to_string(),
     }
 }
@@ -753,6 +762,10 @@ pub fn answer(
     };
     let results = execute_series(graph, inputs, &[e.layer.as_str()], options)?;
     let series = &results[&e.layer];
+    if e.format == "csv" {
+        let labels = zones.then(|| results[&format!("{}:zones", e.layer)].steps.as_slice());
+        return csv(e, spec, series, labels, &q, at);
+    }
     if e.format == "json" && e.options.get("steps").and_then(Value::as_str) == Some("all") {
         let labels = zones.then(|| &results[&format!("{}:zones", e.layer)].steps);
         let body = every_step(e, spec, series, labels.map(Vec::as_slice), &q)?;
@@ -1073,6 +1086,147 @@ fn every_step(
         }
     }
     Ok(body)
+}
+
+/// A `csv` answer: the step at `at` (every step with `steps: all`) as a table, a header row and a
+/// row per cell with data, point, zone or value; nodata is an empty field.
+fn csv(
+    e: &Endpoint,
+    spec: &Spec,
+    series: &Series,
+    labels: Option<&[Raster]>,
+    q: &Query,
+    at: i64,
+) -> Result<Answer, exec::Error> {
+    let all = e.options.get("steps").and_then(Value::as_str) == Some("all");
+    let steps: Vec<usize> = if all || series.times.is_empty() {
+        (0..series.steps.len()).collect()
+    } else {
+        match series.times.iter().rposition(|&t| t <= at) {
+            Some(k) => vec![k],
+            None => {
+                return Err(bad(
+                    format!(
+                        "`{}` has no value at or before {}: its first is at {}",
+                        e.layer,
+                        format_time(at),
+                        format_time(series.times[0])
+                    ),
+                    format!("ask for a later `at` ({WHEN_HELP})"),
+                ))
+            }
+        }
+    };
+    let timed = all && !series.times.is_empty();
+    let property = e
+        .options
+        .get("property")
+        .and_then(Value::as_str)
+        .unwrap_or(&e.layer);
+    // The place of each value, in WGS 84: points, or the centres of a grid's cells.
+    let places: Option<Vec<[f64; 2]>> = match (&spec.points, &spec.crs, &spec.bbox, &spec.resolution) {
+        _ if labels.is_some() => None,
+        (Some(points), Some(crs), _, _) => {
+            let mut xy: Vec<[f64; 2]> = points.iter().map(|p| [p[0], p[1]]).collect();
+            if epsg(crs).as_deref() != Some("EPSG:4326") {
+                to_wgs84(crs, &mut xy)?;
+            }
+            Some(xy)
+        }
+        (None, Some(crs), Some(bbox), Some(res)) => {
+            let g = Grid::new(bbox, res).map_err(|e| bad(e, "give the layer a whole-pixel bbox"))?;
+            let mut xy = Vec::with_capacity(g.width * g.height);
+            for row in 0..g.height {
+                for col in 0..g.width {
+                    xy.push([
+                        g.xmin + (col as f64 + 0.5) * g.res,
+                        g.ymax - (row as f64 + 0.5) * g.res,
+                    ]);
+                }
+            }
+            if epsg(crs).as_deref() != Some("EPSG:4326") {
+                to_wgs84(crs, &mut xy)?;
+            }
+            Some(xy)
+        }
+        _ => None,
+    };
+    let mut header: Vec<String> = Vec::new();
+    if timed {
+        header.push("time".into());
+    }
+    if labels.is_some() {
+        header.push("zone".into());
+    } else if places.is_some() {
+        header.extend(["lon".into(), "lat".into()]);
+    }
+    header.push(property.to_string());
+    let mut out = String::new();
+    out.push_str(&header.iter().map(|h| field(h)).collect::<Vec<_>>().join(","));
+    out.push_str("\r\n");
+    let mut any_zone = false;
+    for &k in &steps {
+        let time = if timed { Some(format_time(series.times[k])) } else { None };
+        let mut row = |cells: &[String]| {
+            if let Some(t) = &time {
+                out.push_str(t);
+                out.push(',');
+            }
+            out.push_str(&cells.join(","));
+            out.push_str("\r\n");
+        };
+        let data = &series.steps[k].data;
+        if let Some(labels) = labels {
+            let here = &labels[k.min(labels.len().saturating_sub(1))].data;
+            for (&l, &v) in here.iter().zip(data) {
+                if q.zone.is_some_and(|z| z != l) {
+                    continue;
+                }
+                any_zone = true;
+                row(&[zone(l).to_string(), cell(v)]);
+            }
+        } else if let Some(places) = &places {
+            // A layer the same everywhere (a constant) is computed as one value; it covers the grid.
+            let value = |i: usize| if data.len() == 1 { data[0] } else { data[i] };
+            for (i, [lon, lat]) in places.iter().enumerate() {
+                let v = value(i);
+                if v.is_nan() && spec.points.is_none() {
+                    continue;
+                }
+                row(&[lon.to_string(), lat.to_string(), cell(v)]);
+            }
+        } else {
+            for &v in data {
+                row(&[cell(v)]);
+            }
+        }
+    }
+    if let (Some(z), Some(_), false) = (q.zone, labels, any_zone) {
+        return Err(bad(
+            format!("`{}` has no zone {}", e.layer, zone(z)),
+            "ask for one of the zones the layer has",
+        ));
+    }
+    let time = if timed { None } else { steps.first().and_then(|&k| series.times.get(k).copied()) };
+    Ok(text_answer(out, "text/csv; charset=utf-8", time))
+}
+
+/// A value in a CSV row: the number, or nothing for nodata.
+fn cell(v: f64) -> String {
+    if v.is_finite() {
+        v.to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// A header field, quoted when it holds a comma, a quote or a line break (RFC 4180).
+fn field(text: &str) -> String {
+    if text.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", text.replace('"', "\"\""))
+    } else {
+        text.to_string()
+    }
 }
 
 /// What every JSON answer starts with: the layer, what it measures, in what, and when.

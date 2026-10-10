@@ -67,13 +67,14 @@ pub fn takes_shape(op: &str, j: usize) -> bool {
         _ if is_shape_op(op) => true,
         "core/mask@1" => j == 1,
         _ if crate::connectors::is_connector(op) => j == 0,
-        // A native plugin's op takes a shape on the ports its doc names in `inputs.shapes`.
+        // A native plugin's op takes a shape on the ports its doc names in `inputs.shapes` (the
+        // last port of an op with no most inputs repeats).
         _ => crate::plugin::natives().iter().any(|n| {
             n.docs().iter().any(|d| {
+                let names = &d.inputs.names;
+                let repeats = d.inputs.max.is_none() && j >= names.len();
                 d.op == op
-                    && d.inputs
-                        .names
-                        .get(j)
+                    && (if repeats { names.last() } else { names.get(j) })
                         .is_some_and(|n| d.inputs.shapes.contains(n))
             })
         }),
@@ -108,12 +109,15 @@ impl Dim {
 const ANY: &[Dim] = &[Dim::Areas, Dim::Lines, Dim::Points];
 
 /// What the shape on input `j` of `op` may be made of (when that input takes a shape).
-pub fn accepts(op: &str, _j: usize) -> &'static [Dim] {
+pub fn accepts(op: &str, j: usize) -> &'static [Dim] {
     match op {
         "core/buffer@1" | "core/convex_hull@1" | "core/envelope@1" | "core/centroids@1" => ANY,
         "core/lines_to_polygons@1" => &[Dim::Lines],
         _ if crate::code::is_code(op) => ANY,
-        _ => &[Dim::Areas],
+        _ => crate::plugin::natives()
+            .iter()
+            .find_map(|n| n.accepts(op, j))
+            .unwrap_or(&[Dim::Areas]),
     }
 }
 

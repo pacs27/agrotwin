@@ -1,6 +1,6 @@
 # Vegetation indices written as formulas from the Sentinel-2 bands: EVI (greenness in dense
 # canopies), NDRE (chlorophyll and nitrogen where NDVI saturates) and NDMI (water in the leaves),
-# over September 2026. Each Formula names its inputs by node id; change one and the map follows.
+# over September 2026. Each Raster calculator names its inputs by node id; change one and the map follows.
 # An irrigated sugar beet parcel of 8 ha near Toro (Zamora), as declared for the CAP (SIGPAC):
 # the beet under the centre pivot is green, wet and rich in chlorophyll, the corner the pivot
 # does not reach is bare.

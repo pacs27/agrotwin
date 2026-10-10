@@ -27,7 +27,10 @@ const GRAPH: &str = "ir: agrotwin/1\nnodes:\n\
     - {path: parcels.geojson, layer: ndvi_parcel, format: geojson}\n\
     - {path: ndvi/map, layer: ndvi, format: Map, options: {palette: vegetation, min: 0, max: 1}}\n\
     - {path: parcels/all, layer: ndvi_parcel, format: json, options: {steps: ' All '}}\n\
-    - {path: irrigation/all, layer: water, format: json, options: {steps: all}}\n";
+    - {path: irrigation/all, layer: water, format: json, options: {steps: all}}\n\
+    - {path: ndvi.csv, layer: ndvi, format: Table}\n\
+    - {path: ndvi/all.csv, layer: ndvi, format: csv, options: {steps: all, property: 'ndvi, mean'}}\n\
+    - {path: parcels.csv, layer: ndvi_parcel, format: csv}\n";
 
 /// Two days of NDVI, two pixels each; two parcels, one per pixel.
 fn bound() -> HashMap<String, Series> {
@@ -410,4 +413,39 @@ fn a_map_is_a_page_that_asks_the_same_url_as_other_formats() {
     assert_eq!(e.code, ExecCode::BadInput);
     let e = ask("ndvi/map", &[("as", "xlsx")], now).unwrap_err();
     assert!(e.fix.contains("png, cog, geojson, json"), "{}", e.fix);
+}
+
+#[test]
+fn a_csv_is_a_table_of_the_step_or_of_every_step() {
+    let graph = ir::load(GRAPH).unwrap();
+    let out = twin::canonical(&graph, Arc::new(Registry::new())).unwrap();
+    assert_eq!(
+        out.endpoints[8],
+        json!({"path": "ndvi.csv", "layer": "ndvi", "format": "csv"})
+    );
+    let text = |a: &Answer| String::from_utf8(a.body.clone()).unwrap();
+    // A grid: a row per cell with data, at its centre; nodata cells are left out.
+    let a = ask("ndvi.csv", &[], "2026-09-05").unwrap();
+    assert_eq!(a.content_type, "text/csv; charset=utf-8");
+    assert_eq!(text(&a), "lon,lat,ndvi\r\n0.25,0.25,0.5\r\n");
+    assert_eq!(a.time, Some(parse_time("2026-09-02").unwrap()));
+    // Every step, with its time first; a column name with a comma is quoted.
+    let a = ask("ndvi/all.csv", &[], "2026-09-05").unwrap();
+    assert_eq!(
+        text(&a),
+        "time,lon,lat,\"ndvi, mean\"\r\n\
+         2026-09-01T00:00:00Z,0.25,0.25,0.2\r\n\
+         2026-09-01T00:00:00Z,0.75,0.25,0.4\r\n\
+         2026-09-02T00:00:00Z,0.25,0.25,0.5\r\n"
+    );
+    // Per zone: a row per zone with a value (zone 2 has none that day), or the one asked for.
+    let a = ask("parcels.csv", &[], "2026-09-05").unwrap();
+    assert_eq!(text(&a), "zone,ndvi_parcel\r\n1,0.5\r\n");
+    let a = ask("parcels.csv", &[("zone", "1")], "2026-09-05").unwrap();
+    assert_eq!(text(&a), "zone,ndvi_parcel\r\n1,0.5\r\n");
+    let e = ask("parcels.csv", &[("zone", "7")], "2026-09-05").unwrap_err();
+    assert!(e.detail.contains("no zone 7"), "{}", e.detail);
+    // Any endpoint can be asked as a table.
+    let a = ask("irrigation", &[("as", "csv")], "2026-09-05").unwrap();
+    assert!(text(&a).starts_with("lon,lat,water\r\n"), "{}", text(&a));
 }

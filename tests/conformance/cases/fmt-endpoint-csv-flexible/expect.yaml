@@ -1,0 +1,16 @@
+fmt: true
+text: |
+  ir: agrotwin/1
+
+  nodes:
+    - id: ndvi
+      op: core/input@1
+      params:
+        bbox: [0.0, 0.0, 1.0, 0.5]
+        crs: "EPSG:4326"
+        freq: P1D
+        resolution: "0.5deg"
+        units: "1"
+
+  endpoints:
+    - { path: ndvi.csv, layer: ndvi, format: csv, options: { steps: all } }

@@ -83,7 +83,7 @@ pub struct Op {
     /// `builtin`; `connector` for a source built into the engine that reads public data over
     /// the network ([`crate::connectors`]); or `plugin` for an op registered at run time.
     pub origin: &'static str,
-    /// A short name in plain words (`Formula`, `Rain`).
+    /// A short name in plain words (`Raster calculator`, `Rain`).
     pub title: String,
     /// One of [`SECTORS`].
     pub sector: &'static str,
@@ -1032,19 +1032,19 @@ const QGIS: &[(&str, &str)] = &[
 
 /// The place (a group, or a sector with no group), title and help of each built-in op.
 const ABOUT: &[(&str, &str, &str, &str)] = &[
-    ("core/const@1", "mine", "Number",
+    ("core/const@1", "mine", "Create constant raster layer",
      "A fixed value for the whole field and every day: a price, a crop coefficient, a threshold."),
-    ("core/date@1", "settings", "Date",
+    ("core/date@1", "settings", "Datetime",
      "A date set once, the sowing date or the start or end of the season, wired into the params of every node that needs it (`start: {from: sowing}`): satellites, weather, crop models."),
-    ("core/number@1", "settings", "Value",
+    ("core/number@1", "settings", "Number",
      "A number set once, a threshold or a target, wired into the params of every node that needs it (`threshold: {from: refill}`)."),
-    ("core/choice@1", "settings", "Choice",
+    ("core/choice@1", "settings", "Enum",
      "A word set once, the irrigation method or the crop, wired into the params of every node that needs it (`irrigation: {from: method}`); the words it can be are those of the params it is wired into."),
-    ("core/input@1", "mine", "My data",
+    ("core/input@1", "mine", "Input layer",
      "Your own data, given when the twin runs: a map (a drone flight, a soil map) or readings at points (sensors, samples)."),
-    ("http/webhook@1", "live", "HTTP readings",
+    ("http/webhook@1", "live", "Webhook",
      "Readings posted to the running twin at a URL of yours, from a datalogger, a LoRaWAN network server or a script: `POST /probes` with `{\"device\": \"north\", \"moisture\": 0.31}`."),
-    ("mqtt/subscribe@1", "live", "MQTT readings",
+    ("mqtt/subscribe@1", "live", "MQTT subscribe",
      "Readings from an MQTT broker: soil probes, weather stations or a PLC publishing to `farm/north/moisture`."),
     ("core/focal_mean@1", "raster_analysis", "Smooth",
      "Each spot becomes the average of its neighbours, which removes noise and lone spikes."),
@@ -1052,47 +1052,47 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
      "Adds two layers spot by spot, for example rain plus irrigation. Both must measure the same thing."),
     ("core/mul@1", "raster_calculator", "Multiply",
      "Multiplies two layers spot by spot, for example a crop coefficient times ET0."),
-    ("core/convert@1", "raster_calculator", "Change units",
+    ("core/convert@1", "raster_calculator", "Convert units",
      "The same values in other units, for example mm into m3/ha."),
-    ("core/expr@1", "raster_calculator", "Formula",
+    ("core/expr@1", "raster_calculator", "Raster calculator",
      "Your own formula over the connected layers, by name: `1.44 * ndvi - 0.1`. Units are checked for you."),
-    ("core/where@1", "raster_calculator", "If / then",
+    ("core/where@1", "raster_calculator", "Conditional (if / then)",
      "Chooses between two layers spot by spot: where the condition holds the first, elsewhere the second."),
-    ("core/clip@1", "raster_calculator", "Limit",
+    ("core/clip@1", "raster_calculator", "Clamp",
      "Keeps values between a lowest and a highest one, for example a dose between 0 and 200 kg/ha."),
-    ("core/aggregate@1", "raster_analysis", "Summarise",
+    ("core/aggregate@1", "raster_analysis", "Zonal statistics",
      "One number per zone (the mean yield of each zone, the trees in a plot) or per period (weekly rain from daily rain). The zones are a map of labels, or a shape as one zone."),
-    ("core/resample@1", "time", "Fill in time",
+    ("core/resample@1", "time", "Resample time",
      "More frequent values from less frequent ones, for example daily values from weekly readings."),
-    ("core/resample@2", "time", "Fill in time",
+    ("core/resample@2", "time", "Resample time",
      "More frequent values from less frequent ones, for example daily values from weekly readings."),
-    ("core/composite@1", "time", "Composite",
+    ("core/composite@1", "time", "Cell statistics",
      "One map out of every image of a period, for example a cloud-free Sentinel-2 image of March: each pixel the median of its clear values."),
-    ("core/persist@1", "time", "Held for a while",
+    ("core/persist@1", "time", "Persistence",
      "1 where a condition has held for at least a given time, for example soil dry for two hours or NDVI low for a week."),
-    ("core/latch@1", "time", "On / off alarm",
+    ("core/latch@1", "time", "Hysteresis switch",
      "Switches on at one value and off only at another, so a reading that wavers around a threshold does not switch it on and off again: on at 0.15 m3/m3 of soil moisture, off at 0.20."),
-    ("core/changed@1", "time", "Changed",
+    ("core/changed@1", "time", "Change detection",
      "1 where the value is not the one before, or moved by at least a given amount, for example a valve opened or a sensor that jumped."),
-    ("core/by_month@1", "time", "Value by month",
+    ("core/by_month@1", "time", "Monthly values",
      "A number for each month of the year, at each step of a layer: the Kc curve of a crop, or the share of water a deficit irrigation strategy gives each month."),
-    ("core/between@1", "time", "Between dates",
+    ("core/between@1", "time", "Filter by date",
      "Keeps the days of a layer from one date to another, for example the irrigation of July, or the weather of the season from sowing to harvest."),
-    ("core/running_total@1", "time", "Running total",
+    ("core/running_total@1", "time", "Cumulative sum",
      "At each day, the sum of every day so far, for example the water irrigated since sowing; its last day is the season's total."),
-    ("core/regrid@1", "raster_projections", "Change pixel size",
+    ("core/regrid@1", "raster_projections", "Align rasters",
      "The same map with larger or smaller squares, or matched to another map so that both line up."),
-    ("core/on@1", "interpolation", "Points to map",
+    ("core/on@1", "interpolation", "IDW interpolation",
      "A continuous map from readings at points (sensors, samples, a yield monitor), filling the gaps between them."),
-    ("core/on@2", "interpolation", "Points to map",
+    ("core/on@2", "interpolation", "IDW interpolation",
      "A continuous map from readings at points (sensors, samples, a yield monitor), filling the gaps between them."),
-    ("core/zones_to_map@1", "raster_analysis", "Zone values to map",
-     "Paints each zone with its own number from a Summarise per zone: the mean NDVI of each management zone, or the dose of each, as a map."),
-    ("core/reproject@1", "raster_projections", "Change projection",
+    ("core/zones_to_map@1", "raster_analysis", "Rasterize zone values",
+     "Paints each zone with its own number from a Zonal statistics per zone: the mean NDVI of each management zone, or the dose of each, as a map."),
+    ("core/reproject@1", "raster_projections", "Warp (reproject)",
      "The same map in another coordinate system, so that it lines up with maps made in that system."),
-    ("core/sample@1", "vector_analysis", "Read map at points",
+    ("core/sample@1", "vector_analysis", "Sample raster values",
      "The value of a map at each point, for example the NDVI at each sensor."),
-    ("core/shape@1", "vector_creation", "Shape",
+    ("core/shape@1", "vector_creation", "Polygons",
      "A field or a part of it, drawn on the map or loaded from a file (SIGPAC, QGIS). Connect it to a satellite or weather node to read data only there."),
     ("core/union@1", "vector_overlay", "Union",
      "One shape out of several, for example two plots farmed together."),
@@ -1102,13 +1102,13 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
      "The first shape without the second, for example the plot without its pond (join several to cut them all out)."),
     ("core/buffer@1", "vector_geometry", "Buffer",
      "The shape a few metres larger, or smaller with a negative distance, for example the plot without 10 m of headland."),
-    ("core/mask@1", "raster_projections", "Clip by shape",
+    ("core/mask@1", "raster_projections", "Clip raster by mask layer",
      "Keeps a map, or points, only inside a shape; outside it, they are empty. With a field made smaller by a negative Buffer, it drops the yield readings of the headland."),
     ("core/clean@1", "vector_analysis", "Clean yield data",
      "Drops the yield monitor readings that cannot be trusted: those near the edge of the field and the extreme ones."),
-    ("core/outliers@1", "vector_analysis", "Drop outliers",
+    ("core/outliers@1", "vector_analysis", "Remove outliers",
      "Empties the values far from the rest, as a yield monitor's readings when the combine stops or a sensor sticks: those beyond the quartiles by more than 1.5 times their spread."),
-    ("core/management_zones@1", "raster_analysis", "Management zones",
+    ("core/management_zones@1", "raster_analysis", "K-means clustering",
      "Splits the field into a few zones that behave alike, from one or more maps; zone 1 is where values are lowest."),
     ("core/sym_difference@1", "vector_overlay", "Symmetrical difference",
      "The parts of two shapes that only one of them covers, for example where last year's and this year's plots differ."),
@@ -1116,7 +1116,7 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
      "The smallest shape with no dents that holds the whole shape, as a rubber band around it."),
     ("core/simplify@1", "vector_geometry", "Simplify",
      "The shape with fewer corners: corners closer than the tolerance to a straight line go."),
-    ("core/envelope@1", "vector_geometry", "Bounding box",
+    ("core/envelope@1", "vector_geometry", "Bounding boxes",
      "The rectangle, north up, that holds the shape."),
     ("core/fill_holes@1", "vector_geometry", "Delete holes",
      "The shape with its holes filled in, for example the plot with its pond and its trees included."),
@@ -1132,22 +1132,22 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
      "Each line closed into an area, joining its last corner to its first."),
     ("code/python@1", "functions", "Python",
      "Your own Python on any data: maps come as numpy arrays, points (sensors, samples) as their values with their places, shapes (a plot, a zone) as GeoJSON and a mask over the map. numpy, math and scipy.ndimage are ready. It is saved in the twin and runs sealed off from your computer, so twins with code can be shared."),
-    ("core/reclassify@1", "raster_calculator", "Reclassify",
+    ("core/reclassify@1", "raster_calculator", "Reclassify by table",
      "Ranges of values become classes by a table: NDVI below 0.3 is 1, from 0.3 to 0.6 is 2, above is 3."),
-    ("core/reclassify@2", "raster_calculator", "Reclassify",
+    ("core/reclassify@2", "raster_calculator", "Reclassify by table",
      "Ranges of values become classes by a table, each with its value and units: NDVI below 0.3 gets 120 kg/ha, from 0.3 to 0.6 gets 90, above gets 60. A prescription in one step."),
-    ("core/focal@1", "raster_analysis", "Neighbourhood statistics",
+    ("core/focal@1", "raster_analysis", "Focal statistics",
      "Each pixel becomes the lowest, highest, mean, median, sum, spread or range of the pixels around it."),
     ("core/fill_nodata@1", "raster_analysis", "Fill nodata",
      "Fills the empty pixels (clouds, gaps) from the pixels around them, nearer ones counting more."),
     ("core/peaks@1", "raster_analysis", "Local maxima",
-     "Marks with 1 each spot that is the highest around it, for example the top of each tree in a map of vegetation height; Summarise with `sum` over a plot counts them."),
+     "Marks with 1 each spot that is the highest around it, for example the top of each tree in a map of vegetation height; Zonal statistics with `sum` over a plot counts them."),
     ("core/strips@1", "prescription", "Trial strips",
      "Strips for an on-farm trial over the field: as wide as you say, along the planting direction, each taking the next rate of a list (0, 80, 160, 0...). Write them as a shapefile for the monitor."),
-    ("core/regions@1", "raster_analysis", "Regions",
+    ("core/regions@1", "raster_analysis", "Clump",
      "Each patch of touching pixels of one class becomes a numbered region, for example each field a boundary model finds; patches smaller than an area are left out. Saved as GeoJSON, each region is a polygon with its area."),
-    ("core/region_centres@1", "raster_analysis", "Region centres",
-     "A 1 in the middle of each region and 0 elsewhere: one point per region, for example one per tree top found by a Formula and Regions; Summarise with `sum` over a plot counts them."),
+    ("core/region_centres@1", "raster_analysis", "Clump centroids",
+     "A 1 in the middle of each region and 0 elsewhere: one point per region, for example one per tree top found by a Raster calculator and Clump; Zonal statistics with `sum` over a plot counts them."),
     ("core/slope@1", "raster_terrain", "Slope",
      "How steep the ground is, in degrees, from a raster of elevations (0 is flat)."),
     ("core/aspect@1", "raster_terrain", "Aspect",
@@ -2188,7 +2188,7 @@ fn build() -> Vec<Op> {
             vec![],
         ),
     ];
-    // The headland is a negative Buffer of the field and Clip by shape, the outliers their own
+    // The headland is a negative Buffer of the field and Clip raster by mask layer, the outliers their own
     // step.
     if let Some(o) = ops.iter_mut().find(|o| o.op == "core/clean@1") {
         o.replaced_by = Some("core/outliers@1");
@@ -2475,7 +2475,7 @@ fn build_connectors() -> Vec<Op> {
         param(
             "product",
             &format!(
-                "A band (red, nir…) to combine yourself in a Formula, or a ready index (ndvi…). Bands: {}. Indices: {}.",
+                "A band (red, nir…) to combine yourself in a Raster calculator, or a ready index (ndvi…). Bands: {}. Indices: {}.",
                 list(true),
                 list(false)
             ),
@@ -2489,7 +2489,7 @@ fn build_connectors() -> Vec<Op> {
         (
             "A band (surface reflectance) or a spectral index of Sentinel-2 L2A scenes found through STAC (Earth Search), one time per day of acquisition; clouds, their shadows and cirrus are nodata.",
             "Sentinel-2",
-            "Free satellite images of the field every few days: a band to combine yourself in a Formula, or a ready index (NDVI by default); spots under cloud are left empty.",
+            "Free satellite images of the field every few days: a band to combine yourself in a Raster calculator, or a ready index (NDVI by default); spots under cloud are left empty.",
         ),
         ("satellite", "Sentinel-2"),
         vec![
@@ -2505,8 +2505,8 @@ fn build_connectors() -> Vec<Op> {
         "landsat/c2l2@1",
         (
             "A band (surface reflectance), the surface temperature (kelvin) or a spectral index of Landsat 8 and 9 Collection 2 Level-2 scenes found through STAC (Microsoft Planetary Computer, signed URLs with a free anonymous token), one time per day of acquisition; fill, clouds, their shadows and cirrus (`qa_pixel`) are nodata.",
-            "Landsat 8/9",
-            "Free NASA/USGS satellite images of the field every 8 days or so at 30 m, with a thermal band for the temperature of the ground and the crop: a band to combine yourself in a Formula, the surface temperature, or a ready index (NDVI by default); spots under cloud are left empty.",
+            "Landsat Collection 2 Level-2",
+            "Free NASA/USGS satellite images of the field every 8 days or so at 30 m, with a thermal band for the temperature of the ground and the crop: a band to combine yourself in a Raster calculator, the surface temperature, or a ready index (NDVI by default); spots under cloud are left empty.",
         ),
         ("satellite", "Landsat"),
         vec![
@@ -2532,7 +2532,7 @@ fn build_connectors() -> Vec<Op> {
         "copernicus/dem@1",
         (
             "The elevation (m above the EGM2008 geoid), slope or aspect (degrees) of the Copernicus DEM GLO-30, a 30 m surface model of the whole Earth, from its 1° tiles found through STAC (Earth Search) on AWS open data; one layer with no time, that applies at every time.",
-            "Elevation",
+            "Copernicus DEM GLO-30",
             "How high the ground is, how steep and which way it faces, at 30 m, from a free model of the whole Earth. It does not change over time, so it combines with any date.",
         ),
         ("terrain", "Copernicus DEM"),
@@ -2561,7 +2561,7 @@ fn build_connectors() -> Vec<Op> {
         crate::soilgrids::OP,
         (
             "The sand, silt or clay of the soil, in % of the fine earth, as ISRIC's SoilGrids 2.0 maps it at 250 m over the whole world (CC BY 4.0), averaged over a span of depths. One layer with no time, that applies at every time.",
-            "Soil texture (SoilGrids)",
+            "SoilGrids 2.0",
             "How much sand, silt and clay the soil has, mapped for the whole world at 250 m by ISRIC's SoilGrids: three of these nodes (sand, silt, clay) feed Texture class, the soil of a crop model part by part of the field. A model's estimate, not a sample: where you have soil samples or a conductivity map, those are better. Free, no key.",
         ),
         ("soil", "SoilGrids"),
@@ -2598,7 +2598,7 @@ fn build_connectors() -> Vec<Op> {
         "pnoa/lidar@1",
         (
             "Rasters the IGN derives from Spain's PNOA-LiDAR point clouds, from its WCS (no key): the height of the vegetation or of the buildings above the ground (normalized surface models, 2.5 m) or the surface above sea level (5 m), whole metres; mainland Spain and the Balearic Islands. One layer with no time, that applies at every time.",
-            "PNOA LiDAR",
+            "PNOA-LiDAR",
             "How tall the trees and buildings are, measured by the plane flights of Spain's national LiDAR, at 2.5 m: count the trees of a plot with Local maxima, or see where the canopy is. Free, for Spain only; it does not change over time.",
         ),
         ("terrain", "PNOA LiDAR"),
@@ -2627,8 +2627,8 @@ fn build_connectors() -> Vec<Op> {
         "pnoa/ortho@1",
         (
             "A colour band of the PNOA orthophoto, the IGN's latest aerial photograph of Spain (25 cm, 15 cm in places), from its INSPIRE WMS (no key): the photograph's levels from 0 to 255, not reflectances; mainland Spain and the islands (white elsewhere). One layer with no time, that applies at every time.",
-            "PNOA orthophoto",
-            "Spain's aerial photograph at 25 cm, where each tree is a dark spot: take its red, green and blue, mark the crowns in a Formula and count them with Local maxima. Free, for Spain only.",
+            "PNOA orthophotos",
+            "Spain's aerial photograph at 25 cm, where each tree is a dark spot: take its red, green and blue, mark the crowns in a Raster calculator and count them with Local maxima. Free, for Spain only.",
         ),
         ("aerial", "PNOA"),
         vec![param(
@@ -2643,7 +2643,7 @@ fn build_connectors() -> Vec<Op> {
     let mut ortho2 = ortho.clone();
     ortho2.op = crate::pnoa::ORTHO2_OP.to_string();
     ortho2.summary = "A colour band of a PNOA orthophoto, Spain's aerial photographs (25 cm, 50 cm before 2019), from the IGN's WMS (no key): the latest, or with `date` the flight over the field of that year or the latest before it (one flight every two or three years, from 2004), from the IGN's WMS of past flights; the photograph's levels from 0 to 255, not reflectances. One layer with no time, that applies at every time.".to_string();
-    ortho2.help = "Spain's aerial photograph at 25 cm, the latest or that of a date: take its red, green and blue and mark the crowns or the green cover in a Formula, then and now. Free, for Spain only.".to_string();
+    ortho2.help = "Spain's aerial photograph at 25 cm, the latest or that of a date: take its red, green and blue and mark the crowns or the green cover in a Raster calculator, then and now. Free, for Spain only.".to_string();
     ortho.replaced_by = Some(crate::pnoa::ORTHO2_OP);
     for o in [&mut ortho, &mut ortho2] {
         o.params.retain(|p| p.name != "end");
@@ -2703,8 +2703,8 @@ fn build_connectors() -> Vec<Op> {
     ops.push(connector(
         "sentinel1/rtc@1",
         (
-            "Sentinel-1 radar backscatter, radiometrically terrain corrected (gamma naught, linear power, 10 m), from STAC (Microsoft Planetary Computer `sentinel-1-rtc`, signed URLs with a free anonymous token), one time per pass over the field (the slices of a pass are mosaicked; dawn and dusk passes are two times). No cloud mask: radar sees through cloud; nodata is outside the swath and in radar shadow. Decibels are `4.3429 * ln(vv)` in a Formula.",
-            "Sentinel-1 (radar)",
+            "Sentinel-1 radar backscatter, radiometrically terrain corrected (gamma naught, linear power, 10 m), from STAC (Microsoft Planetary Computer `sentinel-1-rtc`, signed URLs with a free anonymous token), one time per pass over the field (the slices of a pass are mosaicked; dawn and dusk passes are two times). No cloud mask: radar sees through cloud; nodata is outside the swath and in radar shadow. Decibels are `4.3429 * ln(vv)` in a Raster calculator.",
+            "Sentinel-1 RTC",
             "Radar images every few days that see through clouds: moisture and structure of the crop and soil, useful when optical images are cloudy.",
         ),
         ("satellite", "Sentinel-1"),
@@ -2737,7 +2737,7 @@ fn build_connectors() -> Vec<Op> {
         "hls/v2@1",
         (
             "A band (surface reflectance) or a spectral index of NASA's Harmonized Landsat Sentinel-2 v2.0 (`HLSL30` and `HLSS30`, 30 m, one grid and one set of bands for Landsat 8/9 and Sentinel-2), found through NASA's CMR-STAC (`LPCLOUD`); one time per day of each half; clouds, next to clouds and their shadows (`Fmask` bits 0-3) are nodata. Reading the scenes needs a free NASA Earthdata login: `EARTHDATA_TOKEN` in the engine's environment (a bearer token, sent to the archive only), or a `~/.netrc` entry for `urs.earthdata.nasa.gov`.",
-            "HLS (Landsat + Sentinel-2)",
+            "HLS v2.0",
             "NASA's harmonized Landsat and Sentinel-2: one image every 2–3 days at 30 m, comparable between satellites; needs a free NASA Earthdata account.",
         ),
         ("satellite", "HLS"),

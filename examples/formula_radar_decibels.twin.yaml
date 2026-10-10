@@ -1,5 +1,5 @@
 # Did the autumn rain wet the soil? Sentinel-1 radar sees through cloud: its VV echo grows with
-# soil moisture. A Formula turns it into decibels (`4.3429 * ln(vv)`), and the change from the
+# soil moisture. A Raster calculator turns it into decibels (`4.3429 * ln(vv)`), and the change from the
 # median of the dry first half of October 2025 to that of early November, after the 17 mm of
 # 1 November and the rain that followed, in dB, shows where the soil got wetter (above 0) or
 # drier: about 3.4 dB wetter over the field. Descending passes only, so every image sees the

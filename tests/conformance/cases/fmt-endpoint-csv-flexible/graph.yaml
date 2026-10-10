@@ -1,0 +1,6 @@
+# A table is written `csv`, its steps word in lower case.
+ir: agrotwin/1
+nodes:
+  - {id: ndvi, op: core/input@1, params: {units: '1', freq: P1D, crs: 'EPSG:4326', resolution: 0.5deg, bbox: [0, 0, 1, 0.5]}}
+endpoints:
+  - {path: NDVI.csv, layer: ndvi, format: Table, options: {steps: ' All '}}

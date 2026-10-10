@@ -1096,6 +1096,7 @@ pub fn describe(flow: &Flow) -> describe::Op {
         qgis: None,
         replaced_by: None,
         search_only: false,
+        hidden: false,
         tags: &[],
         help: flow.help.clone(),
         function: None,
@@ -1292,9 +1293,9 @@ nodes:
         assert_eq!(
             steps,
             [
-                ("k", "Number", false),
-                ("smooth", "Neighbourhood statistics", false),
-                ("out", "Formula", true)
+                ("k", "Create constant raster layer", false),
+                ("smooth", "Focal statistics", false),
+                ("out", "Raster calculator", true)
             ]
         );
 

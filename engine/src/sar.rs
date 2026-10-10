@@ -4,7 +4,7 @@
 //! refuses the words in every build.
 //!
 //! Backscatter is terrain-corrected gamma naught (γ⁰) in linear power, units `1`, as the archive
-//! holds it. Decibels are `10 log10(γ⁰)`, which a Formula writes as `4.3429 * ln(vv)`: a decibel is
+//! holds it. Decibels are `10 log10(γ⁰)`, which a Raster calculator writes as `4.3429 * ln(vv)`: a decibel is
 //! a logarithm, not a unit the engine converts, so no product gives it.
 
 use serde_json::Value;

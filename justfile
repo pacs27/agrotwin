@@ -67,9 +67,33 @@ web:
 # ~/.cache/agrotwin, so running a layer again reads what did not change instead of downloading it.
 # The Console tab under the map is a shell in ~/agrotwin (made with an AGENTS.md if missing), where
 # a coding assistant (`codex`, `claude`...) builds the twin with you; its field.twin.yaml is the
-# twin when no file is given.
+# twin when no file is given. The flows hub is the hosted one in cloud/hub.remote (`just
+# cloud-remote`) when there is one, else the local one in cloud/hub.local (`just cloud`).
 editor *args: web
-    uv run --project bindings/python --with "huggingface_hub>=0.24" agrotwin serve --web web/dist --cache ~/.cache/agrotwin --console ~/agrotwin {{args}}
+    for f in cloud/hub.local cloud/hub.remote; do if [ -f $f ]; then set -a; . ./$f; set +a; fi; done; uv run --project bindings/python --with "huggingface_hub>=0.24" agrotwin serve --web web/dist --cache ~/.cache/agrotwin --console ~/agrotwin {{args}}
+
+# The flows hub (`cloud/`): Supabase in Docker, where twins are kept private or public, found,
+# rated and commented on. Writes its address and public key to cloud/hub.local, which
+# `just editor` reads. Sign in with Google needs a Google client (cloud/README.md).
+cloud:
+    cd cloud && supabase start
+    cd cloud && supabase status -o env | sed -n 's/^API_URL="*\([^"]*\)"*$/AGROTWIN_CLOUD_URL=\1/p; s/^ANON_KEY="*\([^"]*\)"*$/AGROTWIN_CLOUD_KEY=\1/p' > hub.local
+    @echo "Flows hub on $(sed -n 's/^AGROTWIN_CLOUD_URL=//p' cloud/hub.local); now: just editor"
+
+# Points the editor at a hosted flows hub (a Supabase project with cloud/supabase/migrations
+# applied): its address and its publishable (public) key, written to cloud/hub.remote, which
+# `just editor` reads before cloud/hub.local. `rm cloud/hub.remote` goes back to the local one.
+cloud-remote url key:
+    printf 'AGROTWIN_CLOUD_URL=%s\nAGROTWIN_CLOUD_KEY=%s\n' "{{url}}" "{{key}}" > cloud/hub.remote
+    @echo "Flows hub on {{url}}; now: just editor"
+
+# Who may see and change what in the flows hub: the database's tests (pgTAP; needs `just cloud`).
+cloud-test:
+    cd cloud && supabase test db
+
+# Stops the flows hub; its data stays in Docker's volumes for the next `just cloud`.
+cloud-stop:
+    cd cloud && supabase stop
 
 # A wheel that installs and runs with nothing else on the computer: the editor, GDAL, PROJ and
 # GEOS inside (`dist/`). Installed with `uv tool install dist/agrotwin-*.whl`, `agrotwin app`

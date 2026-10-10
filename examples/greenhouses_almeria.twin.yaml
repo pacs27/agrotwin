@@ -1,7 +1,7 @@
 # How much of the land is under plastic? The Campo de Dalías (Almería) is the largest expanse of
 # greenhouses in the world, seen from space as a white sea. Greenhouse roofs are bright in the
 # blue light and, unlike bare soil, brighter in blue than in the short-wave infrared; crops under
-# them barely show (low NDVI). A Formula marks those pixels in a January composite of Sentinel-2,
+# them barely show (low NDVI). A Raster calculator marks those pixels in a January composite of Sentinel-2,
 # and each block of 0.5 ha or more becomes a region: about 60 % of this area around El Ejido
 # is under plastic, the town the hole in the middle.
 ir: agrotwin/1

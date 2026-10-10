@@ -781,3 +781,39 @@ def test_nodes_go_in_a_group_entered_and_left(server):
         {"graph": opened["graph"], "inside": opened["inside"], "nodes": ["k", "out"]},
     )
     assert status == 200 and closed["nodes"][1]["steps"]["title"] == "Doubled"
+
+
+def test_the_flows_hub_reads_and_writes_twins_of_the_folder(server, tmp_path, monkeypatch):
+    call(server, "/api/twin", {"graph": graph()}, method="PUT")
+    status, answer = call(server, "/api/twins/texts", {})
+    assert status == 200 and list(answer["texts"]) == ["field.twin.yaml"]
+    text = answer["texts"]["field.twin.yaml"]
+    assert text == (tmp_path / "field.twin.yaml").read_text()
+
+    # A twin from the cloud is written as the engine writes it; the one open stays open.
+    status, made = call(server, "/api/twins/write", {"name": "from cloud", "text": text})
+    assert status == 200 and made["name"] == "from cloud.twin.yaml"
+    assert made["current"] == "field.twin.yaml" and made["text"] == text
+    assert (tmp_path / "from cloud.twin.yaml").read_text() == text
+    assert call(server, "/api/twins/write", {"name": "from cloud", "text": text})[0] == 409
+    assert (
+        call(server, "/api/twins/write", {"name": "from cloud", "text": text, "replace": True})[0]
+        == 200
+    )
+    status, answer = call(server, "/api/twins/write", {"name": "bad", "text": "nodes: [{id: 3}]"})
+    assert status >= 400 and answer["error"]["fix"] and not (tmp_path / "bad.twin.yaml").exists()
+    for name in ["../up", "a/b", ".hidden"]:
+        assert call(server, "/api/twins/write", {"name": name, "text": text})[0] == 400, name
+    req = urllib.request.Request(server.url + "/api/twins/texts", data=b"{}", method="POST")
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(req)
+    assert e.value.code == 401
+
+    # Where the hub is: only when the server names it, and only its public key.
+    monkeypatch.delenv("AGROTWIN_CLOUD_URL", raising=False)
+    assert call(server, "/api/cloud") == (200, {})
+    monkeypatch.setenv("AGROTWIN_CLOUD_URL", "http://127.0.0.1:54421/")
+    monkeypatch.setenv("AGROTWIN_CLOUD_KEY", "anon")
+    assert call(server, "/api/cloud") == (200, {"url": "http://127.0.0.1:54421", "key": "anon"})
+    monkeypatch.setenv("AGROTWIN_CLOUD_URL", "file:///etc")
+    assert call(server, "/api/cloud") == (200, {})

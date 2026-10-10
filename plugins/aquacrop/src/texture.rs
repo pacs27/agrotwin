@@ -165,14 +165,14 @@ impl Operator for TextureClass {
     }
 }
 
-const HELP: &str = "The soil's texture class by the USDA texture triangle, pixel by pixel, from its sand, silt and clay in % (in that order; SoilGrids' texture gives them, or your own soil samples interpolated): 1 sand, 2 loamy sand, 3 sandy loam, 4 loam, 5 silt loam, 6 silt, 7 sandy clay loam, 8 clay loam, 9 silty clay loam, 10 sandy clay, 11 silty clay, 12 clay. The shares are scaled to add up to 100 first. Connect it to the crop model (AquaCrop) as its soil, so each part of the field grows on its own soil, or to Summarise to see how much of the field each class covers.";
+const HELP: &str = "The soil's texture class by the USDA texture triangle, pixel by pixel, from its sand, silt and clay in % (in that order; SoilGrids' texture gives them, or your own soil samples interpolated): 1 sand, 2 loamy sand, 3 sandy loam, 4 loam, 5 silt loam, 6 silt, 7 sandy clay loam, 8 clay loam, 9 silty clay loam, 10 sandy clay, 11 silty clay, 12 clay. The shares are scaled to add up to 100 first. Connect it to the crop model (AquaCrop) as its soil, so each part of the field grows on its own soil, or to Zonal statistics to see how much of the field each class covers.";
 
 /// What `describe` says of the op.
 pub fn docs() -> Vec<OpDoc> {
     vec![OpDoc {
         op: OP.to_string(),
         origin: "plugin",
-        title: "Texture class".to_string(),
+        title: "USDA soil texture class".to_string(),
         sector: crate::SECTOR,
         group: Some("crop_growth"),
         family: None,

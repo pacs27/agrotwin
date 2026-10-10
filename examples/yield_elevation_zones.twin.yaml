@@ -3,7 +3,7 @@
 # that hold from year to year. Here the yield is the crop's own measure from space: the median
 # NDVI from mid-April to mid-May, around heading, when the greener ground yields more (later the
 # crop turns yellow and the map fades). Swap it for the combine's yield map when there is one:
-# load the 10 m GeoTIFF in t/ha with "My data" and connect it in place of `vigour`. The Copernicus
+# load the 10 m GeoTIFF in t/ha with "Input layer" and connect it in place of `vigour`. The Copernicus
 # 30 m elevation is brought onto the 10 m grid, the field split into three zones by both (zone 1
 # the lowest), each zone's mean vigour and elevation, and a target per pixel from its zone. A
 # rainfed wheat parcel of 29 ha in Tierra de Campos north-west of Palencia, as declared for the

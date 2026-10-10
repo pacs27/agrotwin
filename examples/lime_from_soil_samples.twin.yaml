@@ -1,5 +1,5 @@
 # How much lime does each part of an acid field need? Ten soil samples, their pH in water given
-# when the twin runs ("My data", one value per point, in the order of `points`), spread over the
+# when the twin runs ("Input layer", one value per point, in the order of `points`), spread over the
 # field by inverse distance on the grid of a Sentinel-2 image of it. The lime to raise each spot
 # to `target_ph` is the gap times `lime_per_ph` (the tonnes of ground limestone per hectare that
 # raise this soil's pH by one unit: about 2.5 for a loam, more for a clay or a soil rich in

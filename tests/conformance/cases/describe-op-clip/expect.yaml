@@ -23,7 +23,7 @@ entry:
       type: number
     summary: Highest value.
   summary: The layer limited to `min` and/or `max`, in its units.
-  title: Limit
+  title: Clamp
   sector: raster
   group: raster_calculator
   qgis: Raster calculator (min / max)

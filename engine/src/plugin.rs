@@ -179,6 +179,12 @@ pub trait Native: Send + Sync {
     fn connectors(&self) -> &[&'static str] {
         &[]
     }
+
+    /// What the shape on input `j` of one of its ops may be made of, when not areas (a hydrant
+    /// as points, a pipe as lines); `None` for areas.
+    fn accepts(&self, _op: &str, _j: usize) -> Option<&'static [crate::shape::Dim]> {
+        None
+    }
 }
 
 static NATIVES: std::sync::RwLock<Vec<&'static dyn Native>> = std::sync::RwLock::new(Vec::new());
@@ -584,19 +590,19 @@ impl Registry {
         };
         if spec.kind == Kind::Shape {
             // A shape a plugin draws (a network's pipes) is read as a drawn one is.
+            let fix = "return `shape` as GeoJSON areas, lines or points in WGS 84";
             let Some(value) = &spec.shape else {
                 return Err(bad(
                     "a shape needs its geometry".to_string(),
-                    "return `shape` as a GeoJSON Polygon or MultiPolygon in WGS 84".to_string(),
+                    fix.to_string(),
                 ));
             };
-            let (boundary, _) = crate::field::Boundary::read(value).map_err(|why| {
-                bad(
-                    format!("its shape: {why}"),
-                    "return `shape` as a GeoJSON Polygon or MultiPolygon in WGS 84".to_string(),
-                )
-            })?;
-            let mut out = crate::shape::spec_of(&boundary);
+            let (geometry, _) = crate::shape::Geometry::read(value)
+                .map_err(|why| bad(format!("its shape: {why}"), fix.to_string()))?;
+            let mut out = Spec {
+                shape: Some(geometry.value()),
+                ..crate::shape::spec_of(&crate::field::Boundary { polygons: vec![] })
+            };
             // A network or a machine keeps how it was laid, for the steps that read it
             // (a native plugin's `shape_members`).
             let natives = natives();

@@ -44,6 +44,12 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
                                   opens example `name` (`GET /api/twins` lists them under
                                   `examples`, each with what it is `about`) as a new twin of that
                                   folder, unsaved: the first `PUT /api/twin` writes the user's copy
+    POST /api/twins/texts         the text of every twin file of that folder, by name
+    POST /api/twins/write {name, text, replace?}
+                                  writes a twin from the flows hub as `name` of that folder, as
+                                  the engine writes it (409 when it is there, unless `replace`)
+    GET  /api/cloud               the flows hub's address and public key (`AGROTWIN_CLOUD_URL`,
+                                  `AGROTWIN_CLOUD_KEY`), or `{}`
     PUT  /api/draft    {graph, file?, dirty?, selected?}
                                   what the editor shows now, saved or not (kept in memory only),
                                   so the console's assistant sees the page the user sees
@@ -555,6 +561,47 @@ class Server(ThreadingHTTPServer):
                 self.twin = new
         return {**self.twins(None), "name": new.name}
 
+    def twin_texts(self, _body) -> dict:
+        """The text of every twin file of the folder, by name: what the flows hub compares with
+        the copies kept in the cloud."""
+        folder = self._twin_file().parent
+        return {
+            "texts": {
+                p.name: p.read_text() for p in sorted(folder.glob(f"*{_TWIN}")) if p.is_file()
+            }
+        }
+
+    def write_twin(self, body) -> dict:
+        """Writes `text` (a twin from the flows hub) as `name` of the folder, as the engine writes
+        it; refused when that file is there unless `replace`. The twin open stays open. A twin
+        from the cloud is only data: the engine reads it like any file, and writing it runs
+        nothing."""
+        folder = self._twin_file().parent
+        path = folder / _twin_name(_field(body, "name"), folder)
+        text = _field(body, "text")
+        if not isinstance(text, str):
+            raise BadRequest("`text` is not a twin's text", "send the `.twin.yaml` as a string")
+        if path.exists() and body.get("replace") is not True:
+            raise BadRequest(
+                f"{path.name} is already a twin of {folder}",
+                "send `replace: true` to write over it, or another name",
+                HTTPStatus.CONFLICT,
+            )
+        canonical = _native.dump(_native.loads(text), self.plugins)
+        folder.mkdir(parents=True, exist_ok=True)
+        path.write_text(canonical)
+        return {**self.twins(None), "name": path.name, "text": canonical}
+
+    def cloud(self, _body) -> dict:
+        """Where the flows hub is (`AGROTWIN_CLOUD_URL`) and its public key
+        (`AGROTWIN_CLOUD_KEY`, the anon key every visitor uses; never the service key), or
+        `{}` when this server names none. The editor talks to it directly."""
+        url = os.environ.get("AGROTWIN_CLOUD_URL", "").strip().rstrip("/")
+        key = os.environ.get("AGROTWIN_CLOUD_KEY", "").strip()
+        if not url or not key or urlsplit(url).scheme not in ("http", "https"):
+            return {}
+        return {"url": url, "key": key}
+
     def new_twin(self, body) -> dict:
         """Makes `name`, a twin not yet in the twin file's folder, the twin file: empty until
         the first `PUT /api/twin` writes it (the engine writes no twin without nodes)."""
@@ -813,6 +860,9 @@ _ROUTES = {
     ("POST", "/api/twins/new"): Server.new_twin,
     ("POST", "/api/twins/example"): Server.open_example,
     ("POST", "/api/twins/reveal"): Server.reveal_twins,
+    ("POST", "/api/twins/texts"): Server.twin_texts,
+    ("POST", "/api/twins/write"): Server.write_twin,
+    ("GET", "/api/cloud"): Server.cloud,
     ("POST", "/api/console"): Server.console_start,
     ("POST", "/api/console/input"): Server.console_input,
     ("POST", "/api/tick"): Server.tick,

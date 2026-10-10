@@ -3,7 +3,7 @@
 # (when the spring flush of weeds is up) are weed patches; for a check now, set `start` to
 # `now-P42D` and `end` to `now`. Each patch of at least 300 m2 becomes a numbered polygon:
 # select `patches` and save it as GeoJSON or SHP for QField or the sprayer. (A drone
-# orthomosaic finds smaller patches: load it as My data and put it in place of `ndvi`.) A
+# orthomosaic finds smaller patches: load it as an Input layer and put it in place of `ndvi`.) A
 # rainfed fallow of 23 ha near Albacete, as declared for the CAP (SIGPAC); its weeds grow along
 # the headlands and the western edge.
 ir: agrotwin/1
