@@ -6,6 +6,12 @@ import { Accordion, ActionIcon, Badge, Box, CloseButton, Group, ScrollArea, Skel
 import {
   IconArrowBarRight,
   IconArrowBarToRight,
+  IconBrowser,
+  IconBraces,
+  IconMap2,
+  IconPhoto,
+  IconTable,
+  IconVectorTriangle,
   IconBell,
   IconBrain,
   IconBug,
@@ -23,7 +29,8 @@ import { useMemo, useRef, useState } from "react";
 import { opTip, sectorColor } from "../explain";
 import type { OpDoc } from "../api";
 import { hidden, opName, sections, starred, topTags } from "../palette";
-import { add, addModel, HTTP_IN, HTTP_OUT, importRaster, SIDES, toggleFavourite, type State } from "../store";
+import { OUT_CARDS } from "../graph";
+import { add, addModel, HTTP_IN, importRaster, outCard, SIDES, toggleFavourite, type State } from "../store";
 import { OP_DRAG } from "./drag";
 import { Tip } from "../tip";
 import { opIcon } from "./opIcons";
@@ -203,6 +210,16 @@ function AddModel() {
  * Where a flow starts and what it does with its layers: not ops of the engine but
  * nodes that stand for the twin's endpoints, triggers, debug and inject entries (`sides.ts`).
  */
+/** The icon of each out card, by format. */
+const OUT_ICONS: Record<string, typeof IconArrowBarToRight> = {
+  png: IconPhoto,
+  cog: IconMap2,
+  geojson: IconVectorTriangle,
+  json: IconBraces,
+  csv: IconTable,
+  map: IconBrowser,
+};
+
 const INPUTS = [
   { id: HTTP_IN, title: "HTTP in", tip: "A request brings the plot (?bbox= or a POSTed GeoJSON). Wire it to a Shape.", Icon: IconArrowBarRight, color: "#f08c00" },
   { id: "side:inject", title: SIDES["side:inject"].title, tip: SIDES["side:inject"].what, Icon: IconPlayerPlay, color: "#4c8fd6" },
@@ -210,13 +227,14 @@ const INPUTS = [
 ];
 const OUTPUTS = [
   { id: "side:debug", title: SIDES["side:debug"].title, tip: SIDES["side:debug"].what, Icon: IconBug, color: "#5a9e4b" },
-  {
-    id: HTTP_OUT,
-    title: "HTTP out",
-    tip: "A URL that answers with a step while the twin runs: an image, a map page, a GeoTIFF, GeoJSON or a value. Wire a step into it.",
-    Icon: IconArrowBarToRight,
+  // One out card per format: each answers the request of an HTTP in before it in one way.
+  ...OUT_CARDS.map((c) => ({
+    id: outCard(c.format),
+    title: c.title,
+    tip: `Answers the request of an HTTP in before it while the twin runs with ${c.what}. Wire a step into it.`,
+    Icon: OUT_ICONS[c.format] ?? IconArrowBarToRight,
     color: "#0ca678",
-  },
+  })),
   { id: "side:file", title: SIDES["side:file"].title, tip: SIDES["side:file"].what, Icon: IconFileExport, color: "#b5813a" },
   { id: "side:notify", title: SIDES["side:notify"].title, tip: SIDES["side:notify"].what, Icon: IconBell, color: "#b5813a" },
   { id: "side:modbus", title: SIDES["side:modbus"].title, tip: SIDES["side:modbus"].what, Icon: IconPlugConnected, color: "#b5813a" },

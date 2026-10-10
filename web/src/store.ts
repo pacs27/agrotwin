@@ -31,6 +31,9 @@ import {
   opKey,
   httpCards,
   isCard,
+  isPage,
+  outName,
+  OUT_CARDS,
   pair,
   unpair,
   upstreamOf,
@@ -395,6 +398,9 @@ export function select(id: string | undefined, edge?: string): void {
     const r = fresh(id);
     if (r?.raster) void showOnMap(id, r.raster);
   }
+  // And leaves it when let go (with a step of it, inside a flow node): the map shows no layer.
+  const on = map?.showing();
+  if (!id && was && on && (on === was || on.startsWith(`${was}__`))) map?.clear();
   emit();
 }
 
@@ -911,7 +917,8 @@ export async function loadField(id: string, param: string, file: File): Promise<
  */
 export async function add(op: string, client?: Point): Promise<void> {
   const place = client ? editor.dropAt(client) : undefined;
-  if (op === HTTP_IN || op === HTTP_OUT) return addCard(op === HTTP_IN ? "in" : "out", place);
+  if (op === HTTP_IN) return addCard("in", place);
+  if (op.startsWith(OUT_CARD)) return addCard("out", place, op.slice(OUT_CARD.length) || undefined);
   if (op in SIDES) return addSide(op as SideOp, place);
   const doc = state.ops.get(op);
   if (op in DRAWN) {
@@ -1175,7 +1182,9 @@ export async function sendInject(id: string): Promise<void> {
 
 /** What the palette's HTTP cards carry while dragged (not ops of the engine). */
 export const HTTP_IN = "http:card:in";
-export const HTTP_OUT = "http:card:out";
+/** An out card of one format, `http:card:out:<format>` (`OUT_CARDS`): Image out, CSV out, HTML out... */
+export const OUT_CARD = "http:card:out:";
+export const outCard = (format: string) => `${OUT_CARD}${format}`;
 
 let looseCount = 0;
 const looseId = () => `http:loose:${++looseCount}`;
@@ -1246,26 +1255,35 @@ function tryPair(id: string, graph: Graph): void {
   moveAt(outCard.id, `http:out:${i}`);
   setLoose(state.loose.filter((c) => c !== inCard && c !== outCard));
   change(setEndpoint(graph, i, done), `http:${card.kind}:${i}`);
-  status(`GET /${done.path} answers with ${done.layer} while the twin runs.`, "ok");
+  status(
+    isPage(done.format)
+      ? `GET /${done.path} is a web page with ${done.layer} on a map while the twin runs.`
+      : `GET /${done.path} answers with ${done.layer} while the twin runs.`,
+    "ok",
+  );
 }
 
 /** An HTTP card from the palette, wired to the selected step when there is one. */
-function addCard(kind: "in" | "out", place: Point | undefined): void {
+function addCard(kind: "in" | "out", place: Point | undefined, format?: string): void {
   const from = state.selected && !isCard(state.selected) ? state.selected : undefined;
   const spec = from ? state.specs[from] : undefined;
   const id = looseId();
   editor.at.set(id, place ?? editor.centre());
   const wired = kind === "in" || (spec && spec.kind !== "shape") ? from : undefined;
-  setLoose([...state.loose, { id, kind, wired }]);
+  setLoose([...state.loose, format ? { id, kind, wired, format } : { id, kind, wired }]);
   if (wired) return tryPair(id, state.graph);
   select(id);
-  status(kind === "in" ? "Wire the HTTP in's dot into where the flow starts: a Shape, and a request may bring the plot." : "Wire a step's dot into the HTTP out: it will answer with that step.");
+  status(
+    kind === "in"
+      ? "Wire the HTTP in's dot into where the flow starts: a Shape, and a request may bring the plot."
+      : `Wire a step's dot into the ${outName(format)}: it will answer with ${OUT_CARDS.find((c) => c.format === format)?.what ?? "that step"}.`,
+  );
 }
 
 /** The answer of a step at a URL at once: an HTTP in into its plot (or its source) and an HTTP out of it. */
-export function answerAt(layer: string): void {
+export function answerAt(layer: string, format = formatFor(state.specs[layer])): void {
   const shapes = shapesOf(state.graph, layer);
-  const e = pair(state.graph, shapes[0] ?? layer, layer, { format: formatFor(state.specs[layer]) });
+  const e = pair(state.graph, shapes[0] ?? layer, layer, { format });
   if (typeof e === "string") return status(e, "bad");
   const i = state.graph.endpoints?.length ?? 0;
   change(setEndpoint(state.graph, i, e), `http:out:${i}`);
@@ -1280,7 +1298,7 @@ export function wire(from: string, to: string): void {
   }
   if (card.kind === "out") {
     const spec = state.specs[from];
-    if (!spec || spec.kind === "shape") return status(`${from} is a shape: it says where. Wire a step with values into the HTTP out.`, "bad");
+    if (!spec || spec.kind === "shape") return status(`${from} is a shape: it says where. Wire a step with values into the ${outName(card.format)}.`, "bad");
   }
   const i = card.endpoint;
   if (i !== undefined) {
@@ -1289,7 +1307,11 @@ export function wire(from: string, to: string): void {
     const done =
       card.kind === "in"
         ? pair(g, to, e.layer, { path: e.path, format: e.format, options: e.options })
-        : pair(g, httpCards(g).find((c) => c.id === `http:in:${i}`)?.wired ?? from, from, { path: e.path, format: formatFor(state.specs[from]) });
+        : pair(g, httpCards(g).find((c) => c.id === `http:in:${i}`)?.wired ?? from, from, {
+            path: e.path,
+            format: e.format,
+            options: e.options,
+          });
     if (typeof done !== "string") return change(setEndpoint(g, i, done), card.id);
     const [graph, [inCard, outCard]] = unpairAt(i);
     if (card.kind === "in") inCard.wired = to;

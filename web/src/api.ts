@@ -38,7 +38,7 @@ export interface OpDoc {
   summary: string;
   kinds: string[];
   /** `shapes`: the ports that take a shape (a field), not a layer with values. */
-  /** `either`: the ports that take a shape or a layer alike (the zones of Summarise). */
+  /** `either`: the ports that take a shape or a layer alike (the zones of Zonal statistics). */
   inputs: { min: number; max: number | null; names: string[]; shapes?: string[]; either?: string[] };
   /** An op of several outputs (`openmeteo/daily@1`): each is read as `<node>.<name>`. */
   outputs?: { name: string; title: string; help: string; units: string; variable: string }[];
@@ -54,6 +54,9 @@ export interface OpDoc {
   replaced_by?: string;
   /** A specialist step: the palette lists it only when searched for, or when starred. */
   search_only?: boolean;
+  /** A whole method built in as one node (count trees): the palette leaves it out, even when
+   * searched for (twins using it still run); its steps are listed one by one. */
+  hidden?: boolean;
   /** Other words it is looked for by (`runoff`, `USLE`): searched and shown as chips. */
   tags?: string[];
   /** A flow's steps inside, in the order they run: each is drawn as `<node>__<id>`, the result
@@ -276,6 +279,13 @@ export const api = {
   openExample: (name: string) => call<TwinFiles & { graph: Graph }>("POST", "/api/twins/example", { name }),
   /** Shows the twins' folder in the file manager of the computer serving agrotwin. */
   revealTwins: () => call<{ folder: string }>("POST", "/api/twins/reveal"),
+  /** The text of every twin file of that folder, by name (the flows hub compares them with the cloud). */
+  twinTexts: () => call<{ texts: Record<string, string> }>("POST", "/api/twins/texts", {}),
+  /** Writes a twin from the flows hub as `name` of that folder, as the engine writes it. */
+  writeTwin: (name: string, text: string, replace = false) =>
+    call<TwinFiles & { name: string; text: string }>("POST", "/api/twins/write", { name, text, replace }),
+  /** Where the flows hub is and its public key, or `{}` when this server names none. */
+  cloud: () => call<{ url?: string; key?: string }>("GET", "/api/cloud"),
   /** What the editor shows now, saved or not, for the console's assistant (`agrotwin draft`). */
   putDraft: (draft: { graph: Graph; file?: string; dirty: boolean; selected?: string }) =>
     call<object>("PUT", "/api/draft", draft),

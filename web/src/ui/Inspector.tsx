@@ -41,7 +41,7 @@ import { PALETTES, portColor, stopsOf } from "../colors";
 import { shapeSlot, slots } from "../editor";
 import { newest, sectorColor, specWords } from "../explain";
 import { givesShapeOut, nextOps } from "../next";
-import { GROUP, isCard, node, opKey, paramAt, readReplacement, rename, scenarioAt, setParam, setReplacement, showReplacement, type IrNode } from "../graph";
+import { GROUP, isCard, node, opKey, OUT_CARDS, outFits, paramAt, readReplacement, rename, scenarioAt, setParam, setReplacement, showReplacement, type IrNode } from "../graph";
 import { multiline, placeholder, read, show, widgetOf } from "../params";
 import { addClasses, addNext, addSideAfter, answerAt, change, enterGroup, unwireSetting, drawField, fresh, loadField, paletteOf, remove, retitleGroup, run, select, setPalette, showStep, SIDES, splitFlow, status, type State } from "../store";
 import { CommitArea, CommitInput } from "./fields";
@@ -124,7 +124,7 @@ function NextSteps({ n, state }: { n: IrNode; state: State }) {
   const shape = givesShapeOut(state.ops.get(opKey(n)), state.specs[n.id]);
   const order = (o: OpDoc) => doc.sectors.findIndex((x) => x.key === o.sector);
   const ops = nextOps(newest(doc.ops), shape).sort((a, b) => order(a) - order(b));
-  const outs = shape ? [] : OUTPUTS;
+  const outs = shape ? [] : [...OUTPUTS, ...OUT_CARDS.filter((c) => outFits(c.format, state.specs[n.id])).map((c) => ({ key: c.format, title: c.title, what: `Answers at a URL while the twin runs with ${c.what}.`, add: (id: string) => () => answerAt(id, c.format) }))];
   if (!ops.length && !outs.length) return null;
   const sectors = doc.sectors.filter((s) => ops.some((o) => o.sector === s.key));
   return (
@@ -171,7 +171,6 @@ function NextSteps({ n, state }: { n: IrNode; state: State }) {
 /** The outputs a step's result can go to, after the steps in the next-step menu. */
 const OUTPUTS = [
   { key: "file", title: SIDES["side:file"].title, what: SIDES["side:file"].what, add: (id: string) => () => addSideAfter(id, "side:file") },
-  { key: "http", title: "HTTP out", what: "Answers at a URL while the twin runs: an image, a GeoTIFF, GeoJSON or a value.", add: (id: string) => () => answerAt(id) },
   { key: "debug", title: SIDES["side:debug"].title, what: SIDES["side:debug"].what, add: (id: string) => () => addSideAfter(id, "side:debug") },
   { key: "notify", title: SIDES["side:notify"].title, what: SIDES["side:notify"].what, add: (id: string) => () => addSideAfter(id, "side:notify") },
 ];
@@ -390,6 +389,7 @@ function ParamField({ n, p: given, op, bad, state }: { n: IrNode; p: Param; op: 
       <CodeEditor
         label={label}
         error={bad}
+        message={bad && state.error ? <EngineAlert error={state.error} /> : undefined}
         inputs={inputs}
         value={typeof value === "string" ? value : ""}
         commit={(text) => change(setParam(state.graph, n.id, p.name, text))}

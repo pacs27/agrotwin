@@ -151,6 +151,6 @@ export function TwinPanel({ state }: { state: State }) {
 
 const HOW: [string, string][] = [
   ["Each box is a step:", "data about your field, or something done with data. Lines carry data from one box to the next."],
-  ["Inputs start a flow", "(HTTP in, Inject, Schedule, live readings); outputs say what the twin does with a step: Debug shows it, HTTP out answers a URL, Write file, Notify and Modbus act when they fire."],
+  ["Inputs start a flow", "(HTTP in, Inject, Schedule, live readings); outputs say what the twin does with a step: Debug shows it, HTTP out answers a URL, HTML out is a web page with it on a map, Write file, Notify and Modbus act when they fire."],
   ["Run", "computes the steps; each box shows its result. Click one to see it on the map; the Debug tab lists what the debug nodes said."],
 ];

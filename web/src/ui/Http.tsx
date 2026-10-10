@@ -2,15 +2,17 @@
 // has while the twin runs (`agrotwin run`) and a request to try it with.
 // HTTP readings is an `http/webhook@1` node; its message is mapped by clicking the fields of an
 // example. HTTP in and HTTP out are cards on the canvas (`graph.ts`, `httpCards`): HTTP out an
-// entry of the twin's `endpoints:`, wired from the layer it answers with; HTTP in a drawn shape a
+// entry of the twin's `endpoints:`, wired from the layer it answers with as data (an image, a
+// GeoTIFF, GeoJSON or a value), HTML out one answered with a web page (`format: map`, the layer on
+// a map with its value under the pointer); HTTP in a drawn shape a
 // request may bring instead (`shape:` of those endpoints), wired into that shape. The engine
 // reads and checks them; what it wrote back canonical is shown next to what was typed.
 
 import { ActionIcon, Badge, Box, Button, Code, CopyButton, Group, Paper, Select, Stack, Text, Textarea, TextInput, Title, Tooltip, UnstyledButton } from "@mantine/core";
-import { IconCheck, IconCopy, IconExternalLink, IconPlus, IconTrash, IconX } from "@tabler/icons-react";
+import { IconBrowser, IconCheck, IconCopy, IconExternalLink, IconPlus, IconTrash, IconX } from "@tabler/icons-react";
 import { useState } from "react";
 import { boundsOf } from "../shapes";
-import { bboxOf, endpointAt, httpCards, node, setEndpoint, setParam, shapesOf, urlPath, type Endpoint, type Graph, type IrNode } from "../graph";
+import { bboxOf, endpointAt, httpCards, isPage, node, OUT_CARDS, outFits, outName, PAGE, setEndpoint, setParam, shapesOf, urlPath, type Endpoint, type Graph, type IrNode } from "../graph";
 import { read, show } from "../params";
 import { answerAt, change, remove, select, setLooseCard, type State } from "../store";
 import { CommitInput } from "./fields";
@@ -370,6 +372,8 @@ const FORMAT_WORDS: Record<string, string> = {
   cog: "GeoTIFF (COG)",
   geojson: "GeoJSON",
   json: "JSON",
+  csv: "CSV table",
+  map: "Web page",
 };
 
 /** What endpoint `i` is, how to set it, and its engine error if the error is about it. */
@@ -462,21 +466,12 @@ function OutFormat({ i, state }: { i: number; state: State }) {
     set(next);
   };
   const options = doc?.formats.find((f) => f.format === format)?.options ?? [];
+  const page = isPage(format);
   return (
     <Stack gap={10}>
-      <Select
-        label="Answer as"
-        allowDeselect={false}
-        data={(doc?.formats ?? []).map((f) => ({ value: f.format, label: FORMAT_WORDS[f.format] ?? f.format }))}
-        value={format}
-        error={bad("format", "layer")}
-        onChange={(v) => {
-          if (!v) return;
-          const next: Endpoint = { ...e, format: v };
-          delete next.options;
-          set(next);
-        }}
-      />
+      <Text size="sm" c={bad("format", "layer") ? "red" : "dimmed"}>
+        Answers with {OUT_CARDS.find((c) => c.format === format)?.what ?? FORMAT_WORDS[format] ?? format}.
+      </Text>
       {options.length > 0 && (
         <Group gap={6} grow>
           {options.map((o) =>
@@ -507,7 +502,7 @@ function OutFormat({ i, state }: { i: number; state: State }) {
         </Group>
       )}
       <Text size="xs" c="dimmed">
-        Try it (the twin must be running):
+        {page ? "Open it (the twin must be running):" : "Try it (the twin must be running):"}
       </Text>
       <UrlLine url={url} open />
       {mine && state.error && <EngineAlert error={state.error} />}
@@ -545,6 +540,18 @@ export function HttpOut({ n, state }: { n: IrNode; state: State }) {
       >
         {mine.length ? "Answer at another URL" : "Answer at a URL"}
       </Button>
+      {outFits(PAGE, spec) && (
+        <Button
+          variant="default"
+          fullWidth
+          justify="flex-start"
+          leftSection={<IconBrowser size={15} />}
+          onClick={() => answerAt(n.id, PAGE)}
+          title="Adds an HTTP in (the route) and an HTML out (the page) around this step: while the twin runs, the route is a web page with the step on a map and its value under the pointer."
+        >
+          Show on a web page
+        </Button>
+      )}
     </Stack>
   );
 }
@@ -587,7 +594,7 @@ export function CardPanel({ id, state }: { id: string; state: State }) {
       <Stack gap="md" p="md">
         <CardHead
           id={id}
-          title={card.kind === "in" ? "HTTP in" : "HTTP out"}
+          title={card.kind === "in" ? "HTTP in" : outName(e.format)}
           verb={card.kind === "in" ? (e.shape ? "GET·POST" : "GET") : undefined}
           info={
             <>
@@ -596,9 +603,9 @@ export function CardPanel({ id, state }: { id: string; state: State }) {
                   <>
                     A request to this route runs the flow and is answered by its{" "}
                     <UnstyledButton onClick={() => select(other)} style={{ textDecoration: "underline" }}>
-                      HTTP out
+                      {outName(e.format)}
                     </UnstyledButton>
-                    , with <b>{e.layer}</b>.
+                    , with <b>{e.layer}</b>{isPage(e.format) ? " on a web page" : ""}.
                   </>
                 ) : (
                   <>
@@ -606,7 +613,10 @@ export function CardPanel({ id, state }: { id: string; state: State }) {
                     <UnstyledButton onClick={() => select(other)} style={{ textDecoration: "underline" }}>
                       HTTP in
                     </UnstyledButton>{" "}
-                    (<Code>/{urlPath(e.path)}</Code>) with <b>{e.layer}</b>, as it is then.
+                    (<Code>/{urlPath(e.path)}</Code>) with <b>{e.layer}</b>, as it is then
+                    {isPage(e.format)
+                      ? ": a web page with it on a map, its value under the pointer, and with a plot the HTTP in lets a request bring, a button to draw another."
+                      : `: ${OUT_CARDS.find((c) => c.format === e.format)?.what ?? e.format}.`}
                   </>
                 )}
               </InfoLine>
@@ -623,13 +633,13 @@ export function CardPanel({ id, state }: { id: string; state: State }) {
     <Stack gap="md" p="md">
       <CardHead
         id={id}
-        title={card.kind === "in" ? "HTTP in" : "HTTP out"}
+        title={card.kind === "in" ? "HTTP in" : outName(loose.format)}
         verb={card.kind === "in" ? "GET" : undefined}
         info={
           <InfoLine>
             {card.kind === "in"
               ? "A request to its route runs the flow and is answered by the HTTP out after it. Into a Shape, a request may also bring the plot (?bbox= or a POSTed GeoJSON)."
-              : "Answers the request of the HTTP in before it in the flow with the step wired into it: an image, a GeoTIFF, GeoJSON or a value."}
+              : `Answers the request of the HTTP in before it in the flow with ${OUT_CARDS.find((c) => c.format === loose.format)?.what ?? "the step wired into it"}.`}
           </InfoLine>
         }
       />
@@ -647,7 +657,7 @@ export function CardPanel({ id, state }: { id: string; state: State }) {
       <Text size="sm" c="dimmed">
         {card.kind === "in"
           ? loose.wired
-            ? "Next: wire what the flow gives into an HTTP out."
+            ? "Next: wire what the flow gives into an out card (Image, GeoTIFF, GeoJSON, JSON, CSV or HTML out)."
             : "Wire its dot into where the flow starts."
           : loose.wired
             ? "Next: an HTTP in before it in the flow."

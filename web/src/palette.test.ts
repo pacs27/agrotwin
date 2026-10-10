@@ -63,6 +63,14 @@ describe("palette", () => {
     expect(listed).toEqual(["sentinel2/l2a@1"]);
   });
 
+  it("leaves out an op the engine hides, even when searched for", () => {
+    const flow = op("agrotwin/count_trees@1", "zones", { title: "Count trees", hidden: true });
+    const step = op("core/peaks@1", "zones", { title: "Local maxima", tags: ["trees"] });
+    const listed = (q: string) => sections({ ...doc, ops: [flow, step] }, q).flatMap((s) => s.groups.flatMap((g) => g.families.flatMap((f) => f.ops.map((o) => o.op))));
+    expect(listed("")).toEqual(["core/peaks@1"]);
+    expect(listed("trees")).toEqual(["core/peaks@1"]);
+  });
+
   it("searches titles, groups and families, and drops what is left empty", () => {
     expect(sections(doc, "landsat").map((s) => s.sector.key)).toEqual(["sources"]);
     const weather = sections(doc, "weather")[0].groups;

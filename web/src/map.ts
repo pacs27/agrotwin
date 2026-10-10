@@ -177,12 +177,14 @@ export class ResultMap {
         },
       });
       // A points layer (each dripper of a network): a dot at each point in the colour of its value.
+      // Zoomed out they blend into a surface; close in each is some 0.25 m across, so drippers
+      // 0.4 m apart stand apart.
       this.map.addLayer({
         id: "dots",
         type: "circle",
         source: "dots",
         paint: {
-          "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 1.5, 17, 3, 20, 6],
+          "circle-radius": ["interpolate", ["exponential", 2], ["zoom"], 14, 1.5, 19, 2, 20, 2.2, 22, 8],
           "circle-color": ["get", "colour"],
           "circle-opacity": this.opacity,
         },

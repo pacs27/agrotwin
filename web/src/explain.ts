@@ -112,7 +112,7 @@ export function opTip(op: OpDoc, sector: Sector | undefined): string {
     }<small>Drag it onto the canvas, or click to add it. The star keeps it in Favourites.</small>`;
 }
 
-/** The ops a palette lists: the newest version of each, in the engine's order, but none the engine says another replaced. */
+/** The ops a palette lists: the newest version of each, in the engine's order, but none the engine says another replaced or hides. */
 export function newest(ops: OpDoc[]): OpDoc[] {
   const version = (o: OpDoc) => Number(o.op.split("@")[1] ?? 0);
   const best = new Map<string, OpDoc>();
@@ -121,5 +121,5 @@ export function newest(ops: OpDoc[]): OpDoc[] {
     const was = best.get(name);
     if (!was || version(o) > version(was)) best.set(name, o);
   }
-  return ops.filter((o) => best.get(o.op.split("@")[0]) === o && !o.replaced_by);
+  return ops.filter((o) => best.get(o.op.split("@")[0]) === o && !o.replaced_by && !o.hidden);
 }

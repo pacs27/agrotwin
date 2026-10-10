@@ -1,5 +1,6 @@
-// The top bar: the brand, the twin's file (new, the twin open by name, save, share), the scenario on show and the
-// colour scheme.
+// The top bar: the brand and Home (everyone's flows), the twin's file (new, the twin open by name,
+// its sync with the cloud and whether it is public, save, share), Run, the scenario on show, the
+// colour scheme and, top right, one's agrotwin cloud account.
 
 import {
   ActionIcon,
@@ -21,6 +22,7 @@ import {
   IconDeviceFloppy,
   IconDownload,
   IconFilePlus,
+  IconHome,
   IconLayoutSidebarRight,
   IconMoon,
   IconPlug,
@@ -28,7 +30,10 @@ import {
   IconPlayerStopFilled,
   IconSun,
 } from "@tabler/icons-react";
+import { go as goTo, type HubPage } from "../route";
 import { onTwinPasted, openEmpty, openText, runAll, save, showScenario, stop, type State } from "../store";
+import { CloudAccount, CloudSync } from "./CloudBar";
+import { FlowsHub } from "./FlowsHub";
 import { PluginsDialog } from "./PluginsDialog";
 import { ShareMenu } from "./ShareMenu";
 import { TwinPicker } from "./TwinPicker";
@@ -46,6 +51,8 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
   // What waits for "lose the changes?" (New, or opening another twin), when there are some.
   const [pending, setPending] = useState<{ title: string; go: () => void } | null>(null);
   const [plugins, setPlugins] = useState(false);
+  // The flows hub is a page of its own, in the address (`?hub=explore`, route.ts).
+  const openHub = (hub: HubPage) => goTo({ hub });
   const { setColorScheme } = useMantineColorScheme();
   const scheme = useComputedColorScheme("light");
   const scenarios = Object.keys(state.graph.scenarios ?? {});
@@ -59,13 +66,18 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
   return (
     <Group h="100%" px="md" gap="sm" wrap="nowrap">
       <Burger opened={palette} onClick={togglePalette} hiddenFrom="md" size="sm" />
-      <Group gap={10} wrap="nowrap" mr="sm">
+      <Group gap={10} wrap="nowrap" mr={4}>
         <img src="/logo.svg" alt="" width={30} height={30} />
         <Text fw={700} size="lg" style={{ letterSpacing: "-0.02em" }} visibleFrom="xs">
           <span style={{ color: "#4C9A2A" }}>agro</span>
           <span style={{ color: "#1F9E89" }}>twin</span>
         </Text>
       </Group>
+      <Tooltip label="Home: everyone's flows, to find, rate and open">
+        <ActionIcon variant="subtle" color="gray" size="lg" onClick={() => openHub("explore")} aria-label="Home">
+          <IconHome size={18} />
+        </ActionIcon>
+      </Tooltip>
 
       <Divider orientation="vertical" my={14} visibleFrom="sm" />
 
@@ -76,6 +88,7 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
           </Button>
         </Tooltip>
         <TwinPicker state={state} careful={careful} />
+        <CloudSync state={state} />
         <Tooltip
           label={
             <>
@@ -160,9 +173,11 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
         <ActionIcon size="lg" hiddenFrom="md" onClick={toggleInspector} aria-label="Inspector">
           <IconLayoutSidebarRight size={18} />
         </ActionIcon>
+        <CloudAccount onHub={openHub} />
       </Group>
 
       <PluginsDialog opened={plugins} onClose={() => setPlugins(false)} />
+      <FlowsHub state={state} careful={careful} />
       <Modal opened={!!pending} onClose={() => setPending(null)} title={pending?.title} centered size="sm">
         <Text size="sm" c="dimmed">
           The changes since the last save are lost.

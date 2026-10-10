@@ -1,19 +1,24 @@
 // A Python node's code: an editor that colours Python, completes the node's inputs and what numpy,
-// scipy.ndimage and math offer (`code.ts`), and a list of them to insert with a click. The code
-// is sent when it is done (Ctrl/Cmd+Enter or leaving the editor), as the engine checks it again.
+// scipy.ndimage and math offer (`code.ts`), and a list of them to insert with a click. Ruff checks
+// it as it is typed and formats it (`pylint.ts`, `ruff.ts`); a button opens the same editor big,
+// with the list beside it. The code is sent when it is done (Ctrl/Cmd+Enter, leaving the editor or
+// closing the big one), as the engine checks it again.
 
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, type Completion, type CompletionContext } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { python } from "@codemirror/lang-python";
 import { bracketMatching, HighlightStyle, indentUnit, syntaxHighlighting } from "@codemirror/language";
 import { Compartment, EditorState } from "@codemirror/state";
+import { forceLinting, linter, lintGutter, lintKeymap } from "@codemirror/lint";
 import { EditorView, keymap, lineNumbers, placeholder as hint, tooltips } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
-import { Box, Button, Code, Group, Popover, ScrollArea, Text, TextInput, UnstyledButton, useComputedColorScheme } from "@mantine/core";
-import { IconBraces, IconSearch } from "@tabler/icons-react";
+import { ActionIcon, Box, Button, Code, Group, Kbd, Modal, Popover, ScrollArea, Text, TextInput, Tooltip, UnstyledButton, useComputedColorScheme } from "@mantine/core";
+import { IconArrowsMaximize, IconBraces, IconSearch, IconSparkles } from "@tabler/icons-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Info, InfoLine } from "./Info";
 import { completions, GRID, inputNames, LIBRARIES, starter, type Name } from "../code";
+import { syntaxErrors } from "../pylint";
+import { format, lint, ruff } from "../ruff";
 
 type Input = { id: string; shape: boolean };
 
@@ -43,6 +48,10 @@ function theme(dark: boolean) {
       ".cm-tooltip-autocomplete > ul > li[aria-selected]": { background: "var(--mantine-primary-color-filled)", color: "white" },
       ".cm-tooltip-autocomplete > ul": { maxWidth: "420px", fontFamily: "var(--mantine-font-family-monospace)" },
       ".cm-completionDetail": { opacity: 0.7, fontStyle: "normal", marginLeft: "8px", fontFamily: "var(--mantine-font-family)" },
+      ".cm-diagnostic": { fontFamily: "var(--mantine-font-family)", fontSize: "12px", padding: "4px 8px" },
+      ".cm-diagnosticSource": { opacity: 0.7, fontFamily: "var(--mantine-font-family-monospace)" },
+      ".cm-diagnosticAction": { background: "var(--mantine-primary-color-filled)", borderRadius: "4px" },
+      ".cm-lint-marker": { width: "0.8em", height: "0.8em" },
     },
     { dark },
   );
@@ -63,7 +72,7 @@ function complete(names: Name[]) {
 }
 
 /** The names to insert, by kind, searchable. */
-function Available({ inputs, onPick }: { inputs: Input[]; onPick: (n: Name) => void }) {
+function Available({ inputs, onPick, height = 340 }: { inputs: Input[]; onPick: (n: Name) => void; height?: number | string }) {
   const [q, setQ] = useState("");
   const groups = [{ title: "Inputs", names: inputNames(inputs) }, { title: "Grid", names: GRID }, ...LIBRARIES];
   const words = q.trim().toLowerCase();
@@ -73,7 +82,7 @@ function Available({ inputs, onPick }: { inputs: Input[]; onPick: (n: Name) => v
   return (
     <Box w={330}>
       <TextInput size="xs" placeholder="Search: mean, filter, mask…" leftSection={<IconSearch size={13} />} value={q} onChange={(e) => setQ(e.currentTarget.value)} mb={6} data-autofocus />
-      <ScrollArea.Autosize mah={340} type="auto">
+      <ScrollArea.Autosize mah={height} type="auto">
         {shown.map((g) => (
           <Box key={g.title} mb={6}>
             <Text size="xs" fw={600} c="dimmed" px={6} mb={2}>
@@ -99,16 +108,22 @@ function Available({ inputs, onPick }: { inputs: Input[]; onPick: (n: Name) => v
   );
 }
 
-export function CodeEditor({ value, commit, inputs, label, error }: { value: string; commit: (text: string) => void; inputs: Input[]; label: React.ReactNode; error?: boolean }) {
+export function CodeEditor({ value, commit, inputs, label, error, message }: { value: string; commit: (text: string) => void; inputs: Input[]; label: React.ReactNode; error?: boolean; message?: React.ReactNode }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView>();
   const sent = useRef(value);
   const send = useRef(commit);
   send.current = commit;
+  const ids = useRef<string[]>([]);
+  ids.current = inputs.map((i) => i.id);
   const dark = useComputedColorScheme("light") === "dark";
   const look = useMemo(() => new Compartment(), []);
   const words = useMemo(() => new Compartment(), []);
   const [open, setOpen] = useState(false);
+  const [big, setBig] = useState(false);
+  const [ready, setReady] = useState<Awaited<ReturnType<typeof ruff>> | undefined>(undefined);
+  const checker = useRef(ready);
+  checker.current = ready;
   const key = inputs.map((i) => `${i.id}:${i.shape}`).join(",");
 
   const done = () => {
@@ -119,6 +134,17 @@ export function CodeEditor({ value, commit, inputs, label, error }: { value: str
     }
   };
 
+  /** The code as Ruff formats it, in place; nothing when it cannot be read. */
+  const tidy = () => {
+    const v = view.current;
+    const r = checker.current;
+    if (!v || !r) return false;
+    const text = v.state.doc.toString();
+    const out = format(r, text, ids.current);
+    if (out !== undefined && out !== text) v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: out } });
+    return true;
+  };
+
   useEffect(() => {
     const v = new EditorView({
       parent: host.current!,
@@ -126,6 +152,7 @@ export function CodeEditor({ value, commit, inputs, label, error }: { value: str
         doc: value,
         extensions: [
           lineNumbers(),
+          lintGutter(),
           EditorView.lineWrapping,
           history(),
           bracketMatching(),
@@ -134,18 +161,38 @@ export function CodeEditor({ value, commit, inputs, label, error }: { value: str
           EditorState.tabSize.of(4),
           python(),
           syntaxHighlighting(colours),
-          // Completions float over the page, not clipped by the side panel.
+          // Completions and lint messages float over the page, not clipped by the side panel.
           tooltips({ parent: document.body }),
           words.of(autocompletion({ override: [complete(completions(inputs))], icons: false })),
+          linter((v) => (checker.current ? lint(checker.current, v.state.doc.toString(), ids.current) : syntaxErrors(v.state)), { delay: 300 }),
           look.of(theme(dark)),
           hint(starter(inputs)),
-          keymap.of([{ key: "Mod-Enter", run: () => (done(), true) }, ...closeBracketsKeymap, ...completionKeymap, ...historyKeymap, indentWithTab, ...defaultKeymap]),
+          keymap.of([
+            { key: "Mod-Enter", run: () => (done(), true) },
+            { key: "Shift-Alt-f", run: () => tidy() },
+            ...closeBracketsKeymap,
+            ...completionKeymap,
+            ...lintKeymap,
+            ...historyKeymap,
+            indentWithTab,
+            ...defaultKeymap,
+          ]),
           EditorView.domEventHandlers({ blur: () => done() }),
         ],
       }),
     });
     view.current = v;
-    return () => v.destroy();
+    let gone = false;
+    void ruff().then((r) => {
+      if (gone) return;
+      setReady(r);
+      checker.current = r;
+      forceLinting(v);
+    });
+    return () => {
+      gone = true;
+      v.destroy();
+    };
     // The editor is made once; what changes later is reconfigured below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -153,6 +200,7 @@ export function CodeEditor({ value, commit, inputs, label, error }: { value: str
   useEffect(() => view.current?.dispatch({ effects: look.reconfigure(theme(dark)) }), [dark, look]);
   useEffect(() => {
     view.current?.dispatch({ effects: words.reconfigure(autocompletion({ override: [complete(completions(inputs))], icons: false })) });
+    if (view.current) forceLinting(view.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, words]);
   // The graph's code shows again when it changes from elsewhere (undo, another load).
@@ -162,6 +210,24 @@ export function CodeEditor({ value, commit, inputs, label, error }: { value: str
     sent.current = value;
     v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: value } });
   }, [value]);
+
+  // One editor: the big one is the same view, moved into the window and back.
+  const bigHost = (el: HTMLDivElement | null) => {
+    const v = view.current;
+    if (!v || !el || v.dom.parentElement === el) return;
+    el.appendChild(v.dom);
+    v.requestMeasure();
+    v.focus();
+  };
+  const close = () => {
+    const v = view.current;
+    if (v && host.current) {
+      host.current.appendChild(v.dom);
+      v.requestMeasure();
+    }
+    setBig(false);
+    done();
+  };
 
   const insert = (n: Name) => {
     const v = view.current;
@@ -173,6 +239,21 @@ export function CodeEditor({ value, commit, inputs, label, error }: { value: str
     v.focus();
   };
 
+  const formatButton = (size: "compact-xs" | "compact-sm") => (
+    <Tooltip label={ready ? "Format the code (Shift+Alt+F)" : ready === null ? "Ruff did not load" : "Loading Ruff…"}>
+      <Button size={size} variant="subtle" leftSection={<IconSparkles size={13} />} disabled={!ready} onClick={() => tidy()}>
+        Format
+      </Button>
+    </Tooltip>
+  );
+  const help = (
+    <Info label="How to write it">
+      <InfoLine>Each input is named by the id of the node it comes from; a shape has <Code>.mask</Code> and <Code>.geojson</Code>. <Code>np</Code>, <Code>ndimage</Code> and <Code>math</Code> are ready, with no import.</InfoLine>
+      <InfoLine>Return the result. Ctrl+Space completes a name, Ctrl+Enter applies the code, Shift+Alt+F formats it.</InfoLine>
+      <InfoLine>Ruff checks the code as you type: a red line will not run, a yellow one is worth a look; hover it for why, and some offer a fix.</InfoLine>
+    </Info>
+  );
+
   return (
     <Box>
       <Group justify="space-between" mb={4} wrap="nowrap">
@@ -180,10 +261,8 @@ export function CodeEditor({ value, commit, inputs, label, error }: { value: str
           {label}
         </Text>
         <Group gap={2} wrap="nowrap">
-          <Info label="How to write it">
-            <InfoLine>Each input is named by the id of the node it comes from; a shape has <Code>.mask</Code> and <Code>.geojson</Code>. <Code>np</Code>, <Code>ndimage</Code> and <Code>math</Code> are ready, with no import.</InfoLine>
-            <InfoLine>Return the result. Ctrl+Space completes a name, Ctrl+Enter applies the code.</InfoLine>
-          </Info>
+          {help}
+          {formatButton("compact-xs")}
           <Popover opened={open} onChange={setOpen} position="bottom-end" shadow="md" withinPortal trapFocus>
             <Popover.Target>
               <Button size="compact-xs" variant="subtle" leftSection={<IconBraces size={13} />} onClick={() => setOpen((o) => !o)}>
@@ -194,9 +273,41 @@ export function CodeEditor({ value, commit, inputs, label, error }: { value: str
               <Available inputs={inputs} onPick={insert} />
             </Popover.Dropdown>
           </Popover>
+          <Tooltip label="Open a big editor">
+            <ActionIcon size="sm" variant="subtle" onClick={() => setBig(true)} aria-label="Open a big editor">
+              <IconArrowsMaximize size={14} />
+            </ActionIcon>
+          </Tooltip>
         </Group>
       </Group>
       <div ref={host} className={`code-editor${error ? " bad" : ""}`} />
+      <Modal
+        opened={big}
+        onClose={close}
+        size="90vw"
+        centered
+        trapFocus={false}
+        padding="md"
+        title={
+          <Group gap={10} wrap="nowrap">
+            <Text fw={600} component="div">
+              {label}
+            </Text>
+            {help}
+            {formatButton("compact-sm")}
+            <Text size="xs" c="dimmed">
+              <Kbd size="xs">Ctrl</Kbd>+<Kbd size="xs">Enter</Kbd> applies, <Kbd size="xs">Esc</Kbd> closes and applies
+            </Text>
+          </Group>
+        }
+      >
+        {/* The engine's error for the code, which the inspector shows behind the window. */}
+        {message && <Box mb="sm">{message}</Box>}
+        <Group align="stretch" wrap="nowrap" gap="md" h="76vh">
+          <div ref={bigHost} className={`code-editor big${error ? " bad" : ""}`} style={{ flex: 1, minWidth: 0 }} />
+          <Available inputs={inputs} onPick={insert} height="calc(76vh - 40px)" />
+        </Group>
+      </Modal>
     </Box>
   );
 }

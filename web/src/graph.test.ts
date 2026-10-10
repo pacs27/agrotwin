@@ -4,6 +4,9 @@ import {
   cardEndpoint,
   httpCards,
   isCard,
+  isPage,
+  outFits,
+  outName,
   pair,
   unpair,
   endpointAt,
@@ -286,6 +289,31 @@ describe("HTTP cards on the canvas", () => {
     expect(cardEndpoint("http:out:0")).toBe(0);
     expect(cardEndpoint("http:loose:1")).toBeUndefined();
     expect(isCard("plot")).toBe(false);
+  });
+
+  it("an out card answering with a page is an HTML out", () => {
+    const h: Graph = { ...g, endpoints: [...g.endpoints!, { path: "ndvi/map", layer: "ndvi", format: "map", shape: "plot" }] };
+    const outs = httpCards(h, [{ id: "http:loose:1", kind: "out", format: "map" }]).filter((c) => c.kind === "out");
+    expect(outs.map((c) => [c.id, isPage(c.format)])).toEqual([
+      ["http:out:0", false],
+      ["http:out:1", true],
+      ["http:loose:1", true],
+    ]);
+    expect(isPage(" Map ")).toBe(true);
+    expect(isPage(undefined)).toBe(false);
+  });
+
+  it("are named by the one format each answers in, and take only what that format holds", () => {
+    expect(["png", "cog", "geojson", "json", "csv", "map", undefined].map(outName)).toEqual([
+      "Image out", "GeoTIFF out", "GeoJSON out", "JSON out", "CSV out", "HTML out", "HTTP out",
+    ]);
+    const grid = { kind: "pointwise", resolution: "10m" };
+    const zones = { kind: "reduce", resolution: "10m" };
+    const points = { kind: "source", points: [[0, 0]] };
+    expect(["png", "map", "csv"].map((f) => outFits(f, grid))).toEqual([true, true, true]);
+    expect(["png", "map", "csv"].map((f) => outFits(f, zones))).toEqual([false, false, true]);
+    expect(["cog", "map", "geojson"].map((f) => outFits(f, points))).toEqual([false, true, true]);
+    expect(outFits("csv", { kind: "shape" })).toBe(false);
   });
 
   it("pair when the flow goes from the HTTP in to the HTTP out", () => {

@@ -591,6 +591,8 @@ export type CardId = string;
 export interface Card {
   id: CardId;
   kind: "in" | "out";
+  /** What an HTTP out answers in (`map` makes it an HTML out). */
+  format?: string;
   /** The node an HTTP in goes into, or the step wired into an HTTP out. */
   wired?: string;
   /** The endpoint of a paired card. */
@@ -608,6 +610,37 @@ export interface Loose {
 }
 
 export const isCard = (id: string | undefined): id is CardId => !!id?.startsWith("http:");
+
+/** The format of an HTML out: a web page with the step on a map (the engine's `map`). */
+export const PAGE = "map";
+
+/** Whether an out card answering in `format` is an HTML out (a page) rather than one of data. */
+export const isPage = (format: string | undefined): boolean => format?.trim().toLowerCase() === PAGE;
+
+/** The out cards, one per format the engine answers in (`endpoint.rs`): each does one thing. */
+export const OUT_CARDS: { format: string; title: string; what: string }[] = [
+  { format: "png", title: "Image out", what: "an image of the step (PNG), coloured, nodata transparent" },
+  { format: "cog", title: "GeoTIFF out", what: "the step as a GeoTIFF (COG), to open in QGIS" },
+  { format: "geojson", title: "GeoJSON out", what: "the step as GeoJSON: a point per cell, a feature per point or per zone" },
+  { format: "json", title: "JSON out", what: "the step as JSON: its value at a point, per zone, or a grid's statistics" },
+  { format: "csv", title: "CSV out", what: "the step as a table (CSV): a row per cell, point or zone, for a spreadsheet" },
+  { format: PAGE, title: "HTML out", what: "a web page with the step on a map, its value under the pointer" },
+];
+
+/** Whether a layer of `spec` can be answered in `format`: an image, a GeoTIFF and a page need a place. */
+export function outFits(format: string, spec: { kind?: string; points?: unknown; resolution?: unknown } | undefined): boolean {
+  if (!spec || spec.kind === "shape") return false;
+  const grid = !!spec.resolution && !spec.points && spec.kind !== "reduce";
+  if (format === "png" || format === "cog") return grid;
+  if (format === PAGE) return grid || !!spec.points;
+  return true;
+}
+
+/** What an out card answering in `format` is called (`HTTP out` when it has no format yet). */
+export function outName(format: string | undefined): string {
+  const f = format?.trim().toLowerCase();
+  return OUT_CARDS.find((c) => c.format === f)?.title ?? "HTTP out";
+}
 
 /** The endpoint a paired card stands for. */
 export function cardEndpoint(id: CardId): number | undefined {
@@ -640,9 +673,9 @@ function entryOf(graph: Graph, e: Endpoint): string | undefined {
 export function httpCards(graph: Graph, loose: Loose[] = []): Card[] {
   const pairs = (graph.endpoints ?? []).flatMap((e, i): Card[] => [
     { id: `http:in:${i}`, kind: "in", wired: entryOf(graph, e), endpoint: i },
-    { id: `http:out:${i}`, kind: "out", wired: e.layer || undefined, endpoint: i },
+    { id: `http:out:${i}`, kind: "out", wired: e.layer || undefined, endpoint: i, format: e.format },
   ]);
-  return [...pairs, ...loose.map((l) => ({ id: l.id, kind: l.kind, wired: l.wired }))];
+  return [...pairs, ...loose.map((l) => ({ id: l.id, kind: l.kind, wired: l.wired, format: l.format }))];
 }
 
 /** An HTTP in going into `entry` and an HTTP out of `layer`, as an endpoint; or why they do not pair. */

@@ -10,7 +10,7 @@ import { portColor, SETTING_COLOR, SHAPE_COLOR } from "./colors";
 import { nodeTip, sectorColor } from "./explain";
 import { boundsOf, givesShape, isShape, pathsOf, shapeKind, takesShape } from "./shapes";
 import { esc } from "./html";
-import { connect, disconnect, GROUP, httpCards, isCard, opKey, layers, showReplacement, urlPath, type Card, type Graph, type IrNode, type Loose, type Replacement } from "./graph";
+import { connect, disconnect, GROUP, httpCards, isCard, isPage, opKey, OUT_CARDS, outName, layers, showReplacement, urlPath, type Card, type Graph, type IrNode, type Loose, type Replacement } from "./graph";
 import { entryOf, isSide, outputWord, sideNodes, type Debug, type Inject, type LooseSide, type Side } from "./sides";
 import { isSetting, settingText, unwire, wiredParams } from "./settings";
 import type { Kind } from "./series";
@@ -402,7 +402,9 @@ export class Editor {
               ? "wire the flow to an HTTP out"
               : "wire it into the flow"
         : e
-          ? `answers ${e.format.toLowerCase()} · /${urlPath(e.path)}`
+          ? isPage(e.format)
+            ? `page · /${urlPath(e.path)}`
+            : `answers ${e.format.toLowerCase()} · /${urlPath(e.path)}`
           : c.wired
             ? "needs an HTTP in before it"
             : "wire a step into it";
@@ -415,7 +417,7 @@ export class Editor {
     const box = `<g class="${cls}" data-node="${esc(c.id)}" transform="translate(${p.x},${p.y})">
       <rect class="box" width="${CW}" height="${CH}" rx="10" />
       <rect class="stripe" x="10" y="8" width="4" height="${CH - 16}" rx="2" />
-      <text class="id" x="22" y="19">${c.kind === "in" ? "HTTP in" : "HTTP out"}</text>
+      <text class="id" x="22" y="19">${c.kind === "in" ? "HTTP in" : outName(c.format)}</text>
       <text class="op-title route" x="22" y="34">${esc(clip(route, 26))}</text>
       ${port}
     </g>`;
@@ -682,7 +684,7 @@ export class Editor {
       return this.tip.show(id, () =>
         c?.kind === "in"
           ? `<p><b>HTTP in</b>: a route of the running twin. A request to it runs the flow it goes into and is answered by the HTTP out after it; wired into a Shape, the request may bring the plot (<code>?bbox=</code> or a POSTed GeoJSON).</p>`
-          : `<p><b>HTTP out</b>: answers the request of the HTTP in before it with the step wired into it, as an image, a GeoTIFF, GeoJSON or a value.</p>`, e);
+          : `<p><b>${outName(c?.format)}</b>: answers the request of the HTTP in before it with ${OUT_CARDS.find((o) => o.format === c?.format)?.what ?? "the step wired into it"}.</p>`, e);
     }
     const n = view.graph.nodes.find((m) => m.id === id)!;
     if (port?.classList.contains("param")) {

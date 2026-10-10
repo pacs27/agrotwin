@@ -15,7 +15,7 @@ export function entries(plugins: PluginDoc[], ops: OpDoc[]): Entry[] {
   return plugins
     .map((plugin) => ({
       plugin,
-      ops: ops.filter((o) => plugin.namespaces.some((n) => o.op.startsWith(`${n}/`)) && !o.replaced_by),
+      ops: ops.filter((o) => plugin.namespaces.some((n) => o.op.startsWith(`${n}/`)) && !o.replaced_by && !o.hidden),
     }))
     .sort((a, b) => Number(b.plugin.installed) - Number(a.plugin.installed) || a.plugin.name.localeCompare(b.plugin.name));
 }
