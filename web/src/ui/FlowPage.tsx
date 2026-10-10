@@ -2,7 +2,9 @@
 // tabs. "Flow card" is its document (what it does, what it needs, how to use it), written in
 // Markdown and edited by its owner in a word processor (WordEditor: what is written is what shows); "Steps" is the
 // `.twin.yaml` itself; "Community" its comments. Beside the card: its stars, one's own rating, and,
-// for the owner, its tags and who sees it. "Open in the editor" makes it a twin of the folder.
+// for the owner, its tags and who sees it. "History" lists every text it was saved with, each
+// against the one before, and lets its owner go back to one. "Open in the editor" makes it a twin
+// of the folder.
 
 import {
   ActionIcon,
@@ -37,9 +39,11 @@ import {
   IconCopy,
   IconFileText,
   IconFolderOpen,
+  IconHistory,
   IconLock,
   IconMessages,
   IconPencil,
+  IconRestore,
   IconStarFilled,
   IconTrash,
   IconWorld,
@@ -52,6 +56,7 @@ import {
   deleteComment,
   findFlows,
   flowText,
+  history,
   rate,
   remove,
   signIn,
@@ -60,7 +65,10 @@ import {
   type Card,
   type Comment,
   type Person,
+  type Version,
+  versionText,
 } from "../cloud";
+import { around, counts, diffLines } from "../diff";
 import { blocks, CARD_TEMPLATE, type Span } from "../markdown";
 import { go, useRoute } from "../route";
 import { status } from "../store";
@@ -77,9 +85,11 @@ interface PageProps {
   onBack: () => void;
   onOpen: (c: Card) => Promise<void>;
   onChanged: (c: Card) => void;
+  /** Goes back to version `n` in the cloud, and in the folder when the twin is there. */
+  onRestore: (c: Card, n: number) => Promise<void>;
 }
 
-export function FlowPage({ card, person, onBack, onOpen, onChanged }: PageProps) {
+export function FlowPage({ card, person, onBack, onOpen, onChanged, onRestore }: PageProps) {
   const own = person?.id === card.owner;
   // The tab is in the address (`&tab=steps`), the card's left out.
   const tab = useRoute().tab ?? "card";
@@ -167,6 +177,9 @@ export function FlowPage({ card, person, onBack, onOpen, onChanged }: PageProps)
                 <Tabs.Tab value="steps" leftSection={<IconCode size={16} />}>
                   Steps
                 </Tabs.Tab>
+                <Tabs.Tab value="history" leftSection={<IconHistory size={16} />} rightSection={card.version > 1 ? <Badge size="xs" variant="light" color="gray" circle>{card.version}</Badge> : null}>
+                  History
+                </Tabs.Tab>
                 <Tabs.Tab value="community" leftSection={<IconMessages size={16} />} rightSection={notes?.length ? <Badge size="xs" variant="light" color="gray" circle>{notes.length}</Badge> : null}>
                   Community
                 </Tabs.Tab>
@@ -196,6 +209,10 @@ export function FlowPage({ card, person, onBack, onOpen, onChanged }: PageProps)
           </Grid>
         )}
         {tab === "steps" && <Steps card={card} />}
+        {tab === "history" && <History card={card} own={own} onRestore={async (n) => {
+          await onRestore(card, n);
+          await fresh();
+        }} />}
         {tab === "community" && <Community card={card} person={person} own={own} notes={notes} reload={load} fresh={fresh} />}
       </Box>
     </Box>
@@ -508,6 +525,165 @@ function Steps({ card }: { card: Card }) {
         ))}
       </div>
     </Paper>
+  );
+}
+
+// --- History -------------------------------------------------------------------------------
+
+const LINE_COLOR = { add: "var(--mantine-color-teal-light)", del: "var(--mantine-color-red-light)" };
+
+/** Every text the flow was saved with, newest first; the one chosen against the one it was saved
+ * over. Its owner goes back to an old one (saved again as the newest: nothing is lost). */
+function History({ card, own, onRestore }: { card: Card; own: boolean; onRestore: (n: number) => Promise<void> }) {
+  const [versions, setVersions] = useState<Version[]>();
+  const [chosen, setChosen] = useState<number>();
+  const [texts, setTexts] = useState<Record<number, string>>({});
+  const [going, setGoing] = useState(false);
+
+  useEffect(() => {
+    void history(card.id)
+      .then((vs) => {
+        setVersions(vs);
+        setChosen((c) => (c !== undefined && vs.some((v) => v.n === c) ? c : vs[0]?.n));
+      })
+      .catch(said);
+  }, [card.id, card.version]);
+
+  const version = versions?.find((v) => v.n === chosen);
+  const before = version?.parent ?? undefined;
+  useEffect(() => {
+    for (const n of [chosen, before])
+      if (n !== undefined && texts[n] === undefined)
+        void versionText(card.id, n)
+          .then((t) => setTexts((m) => ({ ...m, [n]: t })))
+          .catch(said);
+  }, [card.id, chosen, before, texts]);
+
+  if (!versions)
+    return (
+      <Center h={200}>
+        <Loader size="sm" />
+      </Center>
+    );
+
+  const now = chosen !== undefined ? texts[chosen] : undefined;
+  const then = before !== undefined ? texts[before] : "";
+  const lines = now !== undefined && then !== undefined ? diffLines(then, now) : undefined;
+  const { added, removed } = lines ? counts(lines) : { added: 0, removed: 0 };
+
+  return (
+    <Grid gutter={32}>
+      <Grid.Col span={{ base: 12, md: 4 }}>
+        <Stack gap={4}>
+          {versions.map((v) => (
+            <UnstyledButton
+              key={v.n}
+              onClick={() => setChosen(v.n)}
+              p="xs"
+              style={{
+                borderRadius: 8,
+                background: v.n === chosen ? "var(--mantine-color-default-hover)" : undefined,
+              }}
+            >
+              <Group gap={8} wrap="nowrap" align="flex-start">
+                <Avatar src={v.profile?.avatar_url} size={22} radius="xl" color="teal">
+                  {v.profile?.name.slice(0, 1)}
+                </Avatar>
+                <Box style={{ minWidth: 0, flex: 1 }}>
+                  <Group gap={6} wrap="nowrap">
+                    <Text size="sm" fw={600} truncate>
+                      {v.message || (v.parent === null ? "First version" : "Saved")}
+                    </Text>
+                    {v.n === card.version && (
+                      <Badge size="xs" variant="light" color="teal" radius="sm">
+                        now
+                      </Badge>
+                    )}
+                  </Group>
+                  <Text size="xs" c="dimmed">
+                    v{v.n} · {v.profile?.name || "Someone"} · {ago(v.created_at)}
+                  </Text>
+                </Box>
+              </Group>
+            </UnstyledButton>
+          ))}
+        </Stack>
+      </Grid.Col>
+      <Grid.Col span={{ base: 12, md: 8 }}>
+        {version && (
+          <Paper withBorder radius="md" style={{ overflow: "hidden" }}>
+            <Group justify="space-between" px="md" py={8} className="hub-toolbar" wrap="nowrap">
+              <Group gap="sm" wrap="nowrap">
+                <Text size="sm" fw={600}>
+                  v{version.n}
+                </Text>
+                <Text size="xs" c="dimmed">
+                  {version.parent === null ? "the first text" : `against v${version.parent}`} · {new Date(version.created_at).toLocaleString()}
+                </Text>
+                {lines && (
+                  <Text size="xs" ff="monospace">
+                    <span style={{ color: "var(--mantine-color-teal-7)" }}>+{added}</span>{" "}
+                    <span style={{ color: "var(--mantine-color-red-7)" }}>−{removed}</span>
+                  </Text>
+                )}
+              </Group>
+              <Group gap={6} wrap="nowrap">
+                <CopyButton value={now ?? ""}>
+                  {({ copied, copy }) => (
+                    <Button size="compact-xs" variant="default" disabled={now === undefined} leftSection={copied ? <IconCheck size={12} /> : <IconCopy size={12} />} onClick={copy}>
+                      {copied ? "Copied" : "Copy"}
+                    </Button>
+                  )}
+                </CopyButton>
+                {own && version.n !== card.version && (
+                  <Tooltip label="Saves this text again as the newest version, here and in your folder; nothing is lost">
+                    <Button
+                      size="compact-xs"
+                      leftSection={<IconRestore size={12} />}
+                      loading={going}
+                      onClick={() => {
+                        setGoing(true);
+                        void onRestore(version.n)
+                          .catch(said)
+                          .finally(() => setGoing(false));
+                      }}
+                    >
+                      Go back to v{version.n}
+                    </Button>
+                  </Tooltip>
+                )}
+              </Group>
+            </Group>
+            {!lines ? (
+              <Center h={160}>
+                <Loader size="sm" />
+              </Center>
+            ) : (
+              <div className="hub-code">
+                {around(lines, 3).map((l, i) =>
+                  l.kind === "skip" ? (
+                    <div key={i} style={{ color: "var(--mantine-color-dimmed)", background: "var(--mantine-color-default-hover)" }}>
+                      <span className="hub-ln">⋯</span>
+                      <span>
+                        {l.lines} unchanged line{l.lines === 1 ? "" : "s"}
+                      </span>
+                    </div>
+                  ) : (
+                    <div key={i} style={{ background: l.kind === "same" ? undefined : LINE_COLOR[l.kind] }}>
+                      <span className="hub-ln">{l.kind === "del" ? l.a : l.b}</span>
+                      <span>
+                        {l.kind === "add" ? "+ " : l.kind === "del" ? "− " : "  "}
+                        {l.text || " "}
+                      </span>
+                    </div>
+                  ),
+                )}
+              </div>
+            )}
+          </Paper>
+        )}
+      </Grid.Col>
+    </Grid>
   );
 }
 

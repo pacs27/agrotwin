@@ -31,6 +31,31 @@ export interface Card {
   ratings: number;
   comments: number;
   my_stars: number | null;
+  /** The version its text is at (1, 2, 3...): every save of a new text is the next. */
+  version: number;
+}
+
+/** One saved text of a flow (`flow_versions`), without the text. */
+export interface Version {
+  n: number;
+  /** The version it was saved over (none for the first). */
+  parent: number | null;
+  message: string;
+  sha256: string;
+  author: string | null;
+  created_at: string;
+  profile: { name: string; avatar_url: string | null } | null;
+}
+
+/** A save refused because someone saved the flow since the version it started from (another
+ * computer, another tab): `now` is the version the cloud is at. */
+export class Conflict extends Error {
+  constructor(
+    message: string,
+    readonly now: number,
+  ) {
+    super(message);
+  }
 }
 
 export interface Comment {
@@ -236,11 +261,41 @@ export function hueOf(name: string): number {
   return h;
 }
 
-/** Keeps a twin in the cloud as one of one's flows (new ones private), or its new text. */
-export async function upload(name: string, yaml: string, existing?: Card): Promise<void> {
+/** Keeps a twin in the cloud as one of one's flows (new ones private), or its new text as the next
+ * version, if the cloud is still at `existing.version` (else a `Conflict`, writing nothing). */
+export async function upload(name: string, yaml: string, existing?: Card, message = ""): Promise<void> {
   const c = await db();
-  if (existing) ok(await c.from("flows").update({ yaml }).eq("id", existing.id));
-  else ok(await c.from("flows").insert({ name, yaml, visibility: "private", about: aboutOf(yaml) }));
+  if (!existing) {
+    ok(await c.from("flows").insert({ name, yaml, visibility: "private", about: aboutOf(yaml) }));
+    return;
+  }
+  const { error } = await c.rpc("save_flow", { flow: existing.id, yaml, message, base: existing.version });
+  if (error?.code === "AT409") throw new Conflict(`${name} was saved again elsewhere: see its History`, Number(error.details));
+  if (error) throw new Error(error.message);
+}
+
+/** A flow's versions, newest first (not their texts). */
+export async function history(id: string): Promise<Version[]> {
+  const c = await db();
+  return ok(
+    await c
+      .from("flow_versions")
+      .select("n, parent, message, sha256, author, created_at, profile:profiles(name, avatar_url)")
+      .eq("flow_id", id)
+      .order("n", { ascending: false })
+      .returns<Version[]>(),
+  );
+}
+
+/** The text a flow had at version `n`. */
+export async function versionText(id: string, n: number): Promise<string> {
+  const c = await db();
+  return ok(await c.from("flow_versions").select("yaml").eq("flow_id", id).eq("n", n).single<{ yaml: string }>()).yaml;
+}
+
+/** Goes back to version `n`: its text is saved again as a new version. Returns that version. */
+export async function restore(id: string, n: number): Promise<number> {
+  return ok(await (await db()).rpc("restore_flow", { flow: id, n }));
 }
 
 export async function change(id: string, fields: Partial<Pick<Card, "about" | "visibility" | "tags">>): Promise<void> {

@@ -17,6 +17,7 @@ const card = (name: string, sha: string): Card => ({
   ratings: 0,
   comments: 0,
   my_stars: null,
+  version: 1,
 });
 
 describe("cloud", () => {

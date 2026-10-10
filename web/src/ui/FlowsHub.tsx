@@ -50,6 +50,7 @@ import {
   flowText,
   freeName,
   localTwins,
+  restore,
   signIn,
   signOut,
   syncRows,
@@ -157,6 +158,23 @@ export function FlowsHub({ state, careful }: Props) {
     }
   };
 
+  /** Goes back to version `n` of one's flow: in the cloud, and in the twin of the folder when it is
+   * there (else its next save would send the newer text up again); the twin open is read again. */
+  const restoreFlow = async (card: Card, n: number) => {
+    const version = await restore(card.id, n);
+    const file = `${card.name}.twin.yaml`;
+    if (!(state.twins?.files ?? Object.keys(texts)).includes(file)) {
+      status(`${card.name} is back at v${n} in the cloud (saved as v${version}).`, "ok");
+      return;
+    }
+    const text = await flowText(card.id);
+    const made = await api.writeTwin(card.name, text, true);
+    if (made.text !== text) await upload(card.name, made.text, { ...card, version });
+    await listTwins();
+    status(`${card.name} is back at v${n}, in the cloud and in your folder.`, "ok");
+    if (state.twins?.current === file) careful(`Read ${card.name} again?`, () => void openTwin(file).catch(said));
+  };
+
   const mineFiltered = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
     return rows?.filter((r) => words.every((w) => `${r.name} ${r.card?.about ?? ""}`.toLowerCase().includes(w)));
@@ -225,7 +243,7 @@ export function FlowsHub({ state, careful }: Props) {
           </Center>
         ) : route.flow && configured ? (
           shown ? (
-            <FlowPage key={shown.id} card={shown} person={person} onBack={() => page("explore")} onOpen={openFlow} onChanged={setCard} />
+            <FlowPage key={shown.id} card={shown} person={person} onBack={() => page("explore")} onOpen={openFlow} onChanged={setCard} onRestore={restoreFlow} />
           ) : (
             <Center h="60vh">
               <Loader />

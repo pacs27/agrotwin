@@ -12,6 +12,9 @@ in Docker; nothing in agrotwin needs it, and twins always run locally (invariant
   laid out as text, never as HTML), its **steps** (the `.twin.yaml`) and its **community**
   (comments); beside the card its stars and, for the owner, its tags and who sees it. **Open in the
   editor** writes a copy into the folder of twins (under a name no twin there has) and opens it.
+- **History**, a fourth tab of a flow's page: every text it was saved with (v1, v2...), who saved
+  it and when, each against the one before, line by line. Its owner goes back to an old one, which
+  is saved again as the newest (in the cloud and in the folder): nothing is ever lost.
 - **My twins**: the twins of the folder beside one's flows in the cloud, matched by name, each
   *only on this computer*, *only in the cloud*, *in sync* or *changed*: **Upload**, **Get**, or
   **Sync all** for the first two. New flows go up private; the lock makes one public.
@@ -20,9 +23,16 @@ in Docker; nothing in agrotwin needs it, and twins always run locally (invariant
 
 A flow from the cloud is only text: opening it runs nothing, and the engine reads it like any
 `.twin.yaml` (`docs/SHARING.md`). Who may see or change what is said by the database (row level
-security in `supabase/migrations/`), tested in `supabase/tests/flows_test.sql`: anyone reads public
+security in `supabase/migrations/`), tested in `supabase/tests/`: anyone reads public
 flows with their comments and ratings; only the owner reads, changes or deletes a private one; a
 comment or rating goes only on a flow one can see.
+
+Versions are kept by the database, not by the editor (`flow_versions`): every change of a flow's
+text is the next version, saving the same text again is none, and nobody writes or rewrites one by
+hand. `save_flow(flow, yaml, message, base)` saves only over the version one started from, else it
+fails with `AT409` and writes nothing (two computers saving the same flow); `restore_flow(flow, n)`
+saves version `n`'s text again. A version is the twin's text, a few kB compressed, so a long
+history costs little; results never go to the cloud.
 
 ## Run it
 
