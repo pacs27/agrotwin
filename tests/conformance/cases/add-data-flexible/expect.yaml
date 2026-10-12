@@ -1,0 +1,8 @@
+add: true
+specs:
+  my_crop: {kind: param, units: "1"}
+  schedule: {kind: param, units: "1"}
+# a rewritten record or table is reported as its JSON
+normalized:
+  my_crop: {value: '{"CCx":0.9,"preset":"maize"}'}
+  schedule: {value: '[{"date":"2026-05-01","depth":30.0},{"date":"2026-05-15","depth":25.5}]'}

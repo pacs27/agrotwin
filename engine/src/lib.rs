@@ -1,8 +1,11 @@
 //! agrotwin engine. All semantics live here (invariant 2); bindings only forward.
 
 pub mod adapter;
+pub mod align;
 pub mod cache;
 pub mod catalog;
+#[cfg(feature = "gdal")]
+pub mod chirps;
 pub mod code;
 pub mod connector;
 pub mod connectors;
@@ -10,6 +13,7 @@ pub mod debug;
 #[cfg(feature = "gdal")]
 pub mod dem;
 pub mod describe;
+pub mod dynamic;
 pub mod endpoint;
 pub mod exec;
 pub mod expr;
@@ -17,6 +21,7 @@ pub mod field;
 pub mod flow;
 pub mod graph;
 pub mod grid;
+pub mod gridded;
 #[cfg(feature = "gdal")]
 pub mod hls;
 pub mod hub;
@@ -33,6 +38,7 @@ pub mod logic;
 pub mod map_page;
 pub mod modbus;
 pub mod model;
+pub mod narrow;
 pub mod nasapower;
 mod near;
 pub mod notify;
@@ -50,9 +56,13 @@ pub mod raster_io;
 pub mod rasterops;
 pub mod reach;
 pub mod reproject;
+pub mod resources;
 pub mod sandbox;
 pub mod sar;
 pub mod scenario;
+pub mod scene3d;
+#[cfg(feature = "gdal")]
+pub mod scenes;
 #[cfg(feature = "gdal")]
 pub mod sentinel1;
 #[cfg(feature = "gdal")]

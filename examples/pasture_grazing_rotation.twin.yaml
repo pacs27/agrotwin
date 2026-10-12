@@ -25,10 +25,11 @@ nodes:
   - id: farm
     op: core/union@1
     inputs: [north_paddock, west_paddock, east_paddock]
-  - id: ndvi
-    op: sentinel2/ndvi@1
+  - id: ndvi_bands
+    op: sentinel2/l2a@2
     inputs: [farm]
     params: { start: "2026-06-28", end: "2026-07-11", cloud_max: 40 }
+  - { id: ndvi, op: core/spectral_index@1, inputs: [ndvi_bands.nir, ndvi_bands.red], params: { index: ndvi } }
   # The greenest clear value of each pixel: a passing cloud edge only lowers it.
   - id: latest
     op: core/composite@1
@@ -41,17 +42,17 @@ nodes:
     inputs: [latest, slope, offset]
     params: { expr: "slope * latest + offset" }
   - id: north_cover
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [cover, north_paddock]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }
   - id: west_cover
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [cover, west_paddock]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }
   - id: east_cover
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [cover, east_paddock]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }
   - { id: graze_from, op: core/const@1, params: { value: 2800, units: kg/ha } }
   # 1 where the pasture is ready for the herd.
   - id: ready

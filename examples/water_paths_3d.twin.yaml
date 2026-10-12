@@ -1,0 +1,44 @@
+# Where does the rain go on a hillside farm? Seen in 3D: open it in the editor, switch the map to
+# 3D, and every layer lies on the ground's relief, so the streams run down the valleys and the
+# wet bottoms sit under the ridges. A 2.5 by 2.2 km valley of steep terraced vineyards in the
+# Priorat (Tarragona), from the Copernicus 30 m elevation, each step on its own: the ground with
+# its hollows breached so water can leave them, the direction water runs from each pixel, the
+# area that drains through each pixel, the streams (more than 2 ha above), how high each pixel
+# stands above the stream it drains to (low ground floods and stays wet first), the wetness
+# index, and the landforms (ridges, slopes, hollows, valleys).
+#
+#   just editor examples/water_paths_3d.twin.yaml     then 3D in the map's corner
+ir: agrotwin/1
+
+nodes:
+  # The valley: draw your own with "Draw on map", or load a GeoJSON with "Load file".
+  - id: valley
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[0.845, 41.18], [0.875, 41.18], [0.875, 41.2], [0.845, 41.2], [0.845, 41.18]]] }
+  # Water runs in from the ridges around: the elevation reaches 300 m past the valley.
+  - { id: around, op: core/buffer@1, inputs: [valley], params: { distance: 300m } }
+  - { id: elevation, op: copernicus/dem@2, inputs: [around] }
+  - { id: relief, op: core/hillshade@1, inputs: [elevation] }
+  - { id: breached, op: terrain/breach_depressions@1, inputs: [elevation] }
+  - { id: flow_direction, op: terrain/flow_direction@1, inputs: [elevation] }
+  - id: upslope
+    op: terrain/upslope_area@1
+    inputs: [elevation]
+    params: { as: area }
+  # A stream where more than 2 ha drain through: 1 there, 0 elsewhere.
+  - id: streams_around
+    op: terrain/streams@1
+    inputs: [elevation]
+    params: { min_area: 20000 }
+  - id: above_stream_around
+    op: terrain/height_above_stream@1
+    inputs: [elevation]
+    params: { min_area: 20000 }
+  - { id: wetness_around, op: terrain/wetness@1, inputs: [elevation] }
+  - { id: landforms_around, op: terrain/landforms@1, inputs: [elevation] }
+  # The maps, only over the valley.
+  - { id: streams, op: core/mask@1, inputs: [streams_around, valley] }
+  - { id: above_stream, op: core/mask@1, inputs: [above_stream_around, valley] }
+  - { id: wetness, op: core/mask@1, inputs: [wetness_around, valley] }
+  - { id: landforms, op: core/mask@1, inputs: [landforms_around, valley] }

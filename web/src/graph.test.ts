@@ -34,6 +34,7 @@ import {
   removeScenario,
   rename,
   scenarioAt,
+  setNote,
   setParam,
   setReplacement,
   setTrigger,
@@ -179,6 +180,14 @@ describe("graph", () => {
     const empty = removeScenario(setTrigger(g, 0, undefined), "dry");
     expect(toIr(setTrigger(empty, 0, undefined))).not.toHaveProperty("triggers");
     expect(toIr(empty)).not.toHaveProperty("scenarios");
+  });
+
+  it("keeps a node's note trimmed, and takes a blank one away", () => {
+    const g = setNote(field(), "kc", "  Crop coefficient from NDVI (FAO-56 fit).\n");
+    expect(g.nodes.find((n) => n.id === "kc")?.note).toBe("Crop coefficient from NDVI (FAO-56 fit).");
+    expect(toIr(g).nodes.find((n) => n.id === "kc")?.note).toBe("Crop coefficient from NDVI (FAO-56 fit).");
+    const blank = setNote(g, "kc", "  ");
+    expect(blank.nodes.find((n) => n.id === "kc")).not.toHaveProperty("note");
   });
 
   it("renames and removes a node in triggers and scenarios too", () => {

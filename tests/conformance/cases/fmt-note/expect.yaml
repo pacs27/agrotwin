@@ -1,0 +1,15 @@
+fmt: true
+text: |
+  ir: agrotwin/1
+
+  nodes:
+    - id: rain
+      op: core/input@1
+      params: { freq: P1D, units: mm }
+      note: "Rain at the farm gauge."
+    - id: wet
+      op: core/expr@1
+      inputs: [rain]
+      params: { expr: "rain > 10" }
+      note: "Days over 10 mm: no spraying."
+    - { id: dry, op: core/expr@1, inputs: [rain], params: { expr: "rain < 1" } }

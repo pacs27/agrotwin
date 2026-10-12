@@ -1,5 +1,6 @@
 """Which native plugins are on: `~/agrotwin/plugins.yaml`.
 
+    enabled: [epanet]        # absent file: every plugin the build carries is on
 
 `agrotwin plugin list|enable|disable` and the editor's Plugins dialog edit it; `apply` makes
 the engine follow it. A plugin that is off gives no ops: a twin using one fails at `graph.add`
@@ -32,6 +33,9 @@ def enabled(path: Path | None = None) -> list[str] | None:
     doc = yaml.safe_load(path.read_text()) or {}
     names = doc.get("enabled")
     if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise ValueError(
+            f"{path}: `enabled` must be a list of plugin names; fix: enabled: [epanet]"
+        )
     return [n.strip().lower() for n in names]
 
 

@@ -1,0 +1,74 @@
+# Every input of FAO's AquaCrop crop model as a card of its own: a maize, a soil and an irrigation
+# schedule written as Data settings (YAML, JSON or CSV) and wired into the crop model's params, so
+# each is set in one place, read at a glance and copied into another twin. `my_maize` starts from
+# AquaCrop's maize counted in degree days and changes its greatest canopy, its maturity and its
+# harvest index; `my_soil` lays the field's own two layers, the plough layer from its texture and
+# the subsoil from its water retention, over a hardpan at 1.2 m; `my_schedule` is the season's
+# irrigations as CSV, 40 mm a week from late May to the end of August; `my_field` keeps a 30 %
+# residue mulch. `crop` is AquaCrop with them, each variable an output (`crop.yield`,
+# `crop.irrigation`...); `season_irrigation` and `season_drainage` add up the water given and the
+# water lost below the roots. The step's documentation (`docs/ops/aquacrop/model.md`) lists every parameter a card can
+# hold. Irrigated maize in the Vegas del Guadiana (Badajoz), from SIGPAC's declared crops. Needs
+# `aquacrop` where the twin runs (`uv pip install aquacrop`).
+ir: agrotwin/1
+nodes:
+  - id: field
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-5.93883,38.92779],[-5.93889,38.92779],[-5.93892,38.92782],[-5.93897,38.92797],[-5.93914,38.92849],[-5.93927,38.92891],[-5.93936,38.92921],[-5.93961,38.92999],[-5.9397,38.93029],[-5.93972,38.93038],[-5.93972,38.93042],[-5.93972,38.93052],[-5.9397,38.93056],[-5.93969,38.93057],[-5.93932,38.93063],[-5.93829,38.93083],[-5.93724,38.93103],[-5.93722,38.93103],[-5.93716,38.93104],[-5.93648,38.93117],[-5.93609,38.93157],[-5.93608,38.93158],[-5.93598,38.93167],[-5.93595,38.93171],[-5.93591,38.93174],[-5.93591,38.93175],[-5.93571,38.93195],[-5.93605,38.93311],[-5.93605,38.93313],[-5.93496,38.93334],[-5.93405,38.93354],[-5.93405,38.93351],[-5.93399,38.93322],[-5.93369,38.93324],[-5.93364,38.93324],[-5.93366,38.93347],[-5.93365,38.93349],[-5.93363,38.9335],[-5.93362,38.93351],[-5.93361,38.93347],[-5.9336,38.93336],[-5.93359,38.93323],[-5.93357,38.93311],[-5.93355,38.93301],[-5.93353,38.93292],[-5.93351,38.9328],[-5.93349,38.93266],[-5.93347,38.93248],[-5.93345,38.9323],[-5.93343,38.93213],[-5.9334,38.93195],[-5.93338,38.93175],[-5.93335,38.93153],[-5.93331,38.9313],[-5.93328,38.93105],[-5.93328,38.93104],[-5.93327,38.93103],[-5.93324,38.93081],[-5.93321,38.93057],[-5.93318,38.93034],[-5.93315,38.93012],[-5.93312,38.92991],[-5.93309,38.9297],[-5.93307,38.92949],[-5.93304,38.92929],[-5.93302,38.92909],[-5.933,38.92898],[-5.93323,38.92893],[-5.93338,38.92883],[-5.93342,38.92879],[-5.93363,38.92876],[-5.93395,38.92871],[-5.93467,38.92857],[-5.93511,38.92849],[-5.93542,38.92841],[-5.93571,38.92837],[-5.93591,38.92833],[-5.93626,38.92825],[-5.93704,38.92811],[-5.938,38.92793],[-5.93869,38.92781],[-5.93883,38.92779]]] }
+  # The season's weather: one source, each variable an output.
+  - { id: weather, op: openmeteo/daily@1, inputs: [field], params: { start: "2026-04-01", end: "2026-09-30" } }
+  # The cards: the crop, the soil, the irrigations and the field, each a Data setting.
+  - id: my_maize
+    op: core/data@1
+    params:
+      value: { preset: maize_gdd, CCx: 0.92, Maturity: 1700, HI0: 0.5 }
+  - id: my_soil
+    op: core/data@1
+    params:
+      value:
+        layers:
+          - { thickness: 0.3, sand: 35, clay: 25, organic_matter: 2 }
+          - { thickness: 1.5, wp: 0.18, fc: 0.33, sat: 0.47, ksat: 150 }
+        z_res: 1.2
+  - id: my_schedule
+    op: core/data@1
+    params:
+      value: |
+          date,depth
+          2026-05-25,40
+          2026-06-01,40
+          2026-06-08,40
+          2026-06-15,40
+          2026-06-22,40
+          2026-06-29,40
+          2026-07-06,40
+          2026-07-13,40
+          2026-07-20,40
+          2026-07-27,40
+          2026-08-03,40
+          2026-08-10,40
+          2026-08-17,40
+          2026-08-24,40
+          2026-08-31,40
+  - id: my_field
+    op: core/data@1
+    params:
+      value: { mulch: 30 }
+  # The crop model, reading every card.
+  - id: crop
+    op: aquacrop/model@1
+    inputs: [weather.tmin, weather.tmax, weather.rain, weather.et0]
+    params:
+      crop: { from: my_maize }
+      soil: { from: my_soil }
+      field: { from: my_field }
+      sowing: "2026-04-15"
+      initial_water: 80
+      irrigation: schedule
+      schedule: { from: my_schedule }
+      max_irrigation: 40
+      efficiency: 90
+  # The water given and the water lost below the roots, so far.
+  - { id: season_irrigation, op: core/running_total@1, inputs: [crop.irrigation] }
+  - { id: season_drainage, op: core/running_total@1, inputs: [crop.drainage] }

@@ -66,6 +66,6 @@ nodes:
     inputs: [patches]
   # The tops inside the plot.
   - id: trees
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [tree_tops, plot]
-    params: { dim: space, to: zones, stat: sum }
+    params: { stat: sum }

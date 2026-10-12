@@ -1,0 +1,6 @@
+ir: agrotwin/1
+nodes:
+  - { id: red, op: core/input@1, params: { variable: red_reflectance, units: "1" } }
+  - { id: nir, op: core/input@1, params: { variable: nir_reflectance, units: "1" } }
+  # NDVJ is no index: the fix lists ndvi, ndre, ndmi, ndwi, gndvi, evi and savi
+  - { id: ndvi, op: core/spectral_index@1, inputs: [nir, red], params: { index: NDVJ } }

@@ -13,10 +13,11 @@ nodes:
     op: core/shape@1
     params:
       geometry: { type: Polygon, coordinates: [[[-0.319903, 49.11396], [-0.319415, 49.113853], [-0.317059, 49.113124], [-0.314854, 49.112611], [-0.313795, 49.110208], [-0.318816, 49.110959], [-0.320308, 49.113529], [-0.320601, 49.114082], [-0.320184, 49.114011], [-0.320182, 49.11398], [-0.320103, 49.11393], [-0.319933, 49.113934], [-0.319903, 49.11396]]] }
-  - id: ndvi
-    op: sentinel2/ndvi@1
+  - id: ndvi_bands
+    op: sentinel2/l2a@2
     inputs: [field]
     params: { start: "2024-04-25T00:00:00Z", end: "2024-05-16T00:00:00Z", cloud_max: 60 }
+  - { id: ndvi, op: core/spectral_index@1, inputs: [ndvi_bands.nir, ndvi_bands.red], params: { index: ndvi } }
   - id: april
     op: core/composite@1
     inputs: [ndvi]
@@ -27,9 +28,9 @@ nodes:
     inputs: [april, rank]
     params: { expr: "april >= rank" }
   - id: rank_share
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [rank_canopy, field]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }
   - id: wind
     op: nasapower/daily@1
     inputs: [field]
@@ -45,6 +46,6 @@ nodes:
     inputs: [wind, rain, windy, heavy_rain]
     params: { expr: "(wind >= windy) * (rain >= heavy_rain)" }
   - id: storm_days
-    op: core/aggregate@1
+    op: core/period_stats@1
     inputs: [storm_day]
-    params: { dim: time, to: P1M, stat: sum }
+    params: { to: P1M, stat: sum }

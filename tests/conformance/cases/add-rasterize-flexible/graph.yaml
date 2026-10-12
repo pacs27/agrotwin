@@ -1,0 +1,13 @@
+ir: agrotwin/1
+nodes:
+  - { id: field, op: core/input@1, params: { units: "%", crs: "EPSG:32630", resolution: 10m, bbox: [500000, 4200000, 500060, 4200010] } }
+  - id: units
+    op: core/shape@1
+    params:
+      geometry:
+        type: MultiPolygon
+        coordinates:
+          - [[[-3.000114, 37.9475], [-2.999658, 37.9475], [-2.999658, 37.94777], [-3.000114, 37.94777], [-3.000114, 37.9475]]]
+          - [[[-2.999772, 37.9475], [-2.999431, 37.9475], [-2.999431, 37.94777], [-2.999772, 37.94777], [-2.999772, 37.9475]]]
+  # The values as text, and a catalog variable that gives them their units
+  - { id: soil, op: core/rasterize@1, inputs: [field, units], params: { values: "2, 12", variable: soil_texture } }

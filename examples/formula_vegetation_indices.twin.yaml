@@ -10,35 +10,19 @@ nodes:
     op: core/shape@1
     params:
       geometry: { type: Polygon, coordinates: [[[-5.350853, 41.543122], [-5.350543, 41.540799], [-5.35411, 41.540411], [-5.35444, 41.542851], [-5.350853, 41.543122]]] }
-  - id: blue
-    op: sentinel2/l2a@1
+  - id: s2
+    op: sentinel2/l2a@2
     inputs: [plot]
-    params: { product: blue, start: "2026-09-01", end: "2026-09-30", cloud_max: 20 }
-  - id: red
-    op: sentinel2/l2a@1
-    inputs: [plot]
-    params: { product: red, start: "2026-09-01", end: "2026-09-30", cloud_max: 20 }
-  - id: rededge
-    op: sentinel2/l2a@1
-    inputs: [plot]
-    params: { product: rededge1, start: "2026-09-01", end: "2026-09-30", cloud_max: 20 }
-  - id: nir
-    op: sentinel2/l2a@1
-    inputs: [plot]
-    params: { product: nir, start: "2026-09-01", end: "2026-09-30", cloud_max: 20 }
-  - id: swir
-    op: sentinel2/l2a@1
-    inputs: [plot]
-    params: { product: swir16, start: "2026-09-01", end: "2026-09-30", cloud_max: 20 }
+    params: { start: "2026-09-01", end: "2026-09-30", cloud_max: 20 }
   - id: evi
     op: core/expr@1
-    inputs: [nir, red, blue]
-    params: { expr: "2.5 * (nir - red) / (nir + 6 * red - 7.5 * blue + 1)" }
+    inputs: [s2.nir, s2.red, s2.blue]
+    params: { expr: "2.5 * (s2.nir - s2.red) / (s2.nir + 6 * s2.red - 7.5 * s2.blue + 1)" }
   - id: ndre
     op: core/expr@1
-    inputs: [nir, rededge]
-    params: { expr: "(nir - rededge) / (nir + rededge)" }
+    inputs: [s2.nir, s2.rededge1]
+    params: { expr: "(s2.nir - s2.rededge1) / (s2.nir + s2.rededge1)" }
   - id: ndmi
     op: core/expr@1
-    inputs: [nir, swir]
-    params: { expr: "(nir - swir) / (nir + swir)" }
+    inputs: [s2.nir, s2.swir16]
+    params: { expr: "(s2.nir - s2.swir16) / (s2.nir + s2.swir16)" }

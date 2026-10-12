@@ -5,7 +5,13 @@ use agrotwin_engine::ir;
 use serde_json::json;
 
 fn main() {
+    agrotwin_epanet::install();
+    agrotwin_engine::dynamic::install_default();
     agrotwin_aquacrop::install();
+    #[cfg(feature = "gdal")]
+    agrotwin_gee::install();
+    #[cfg(feature = "gdal")]
+    agrotwin_drone::install();
     let Some(path) = std::env::args().nth(1) else {
         eprintln!("usage: twin-check <graph.yaml>");
         std::process::exit(2);

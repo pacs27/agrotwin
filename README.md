@@ -1021,6 +1021,7 @@ tw.demand = (tw.etc / 0.9).per_zone(tw.network.sectors)                  # liter
 tw.schedule = tw.demand / tw.network.sectors.nominal_flow        # hours per sector
 
 # 2. Hydraulics: EPANET is just another model (task: network_simulation)
+sim = model("epanet/solve")(network=tw.network, schedule=tw.schedule)
 tw.pressure = sim.pressure                                         # Layer over Network.nodes
 tw.caudal_emisor = sim.emitter_flow                               # actual l/h per emitter
 
@@ -1291,6 +1292,7 @@ agrotwin/
 │   ├── core/                     # Rust: arithmetic, where/clip, indices (ndvi, ndre…), FAO-56
 │   ├── onnx/                     # Rust: ONNX models (ort)
 │   ├── sinks/                    # Rust: geojson, cog, csv, isoxml, modbus, http, ngsi_ld
+│   ├── hydraulics/               # network generators, EPANET (FFI), scheduling
 │   └── python/                   # initial in-process plugins
 │       ├── connectors/           # sentinel1, sentinel2, aemet, siar, finquet, dem, file, yield_monitor
 │       ├── interpolate.py        # idw, kriging
@@ -1335,6 +1337,7 @@ Each phase ends with a real case working. The control plane is Rust from phase 1
 | **1 · Minimal engine + Python** | Validate the layer model with the real engine | `engine/` in Rust (catalog, UCUM, inference, `explain`, `plan`, local executor), `plugins/core`, `sentinel2`/`aemet`/`file` connectors as Python plugins, PyO3 binding, `geojson`/`cog` outputs. **Case 11.1 working** |
 | **2 · Models** | Plug-and-play AI | `twin-model.yaml` card compatible with STAC MLM, native ONNX plugin, `pixel`/`detection`/`points` adapters, `train()` with spatial CV, `push()` to HF. **Cases 11.2 and 11.4** |
 | **3 · Live twin** | From script to system | `.twin.yaml` ⇄ IR, content-addressed cache, incremental recomputation, scenarios, triggers, `modbus`/`isoxml`. **Case 11.3** |
+| **3b · Irrigation networks** | Agronomy + hydraulics | `Network` domain, `.on()`, network generators and EPANET, per-sector scheduling. **Case 11.5** |
 | **4 · Sharing** | Upload, rate and reuse without a server | flows with a typed signature, `search`/`run`/`publish`/`review` CLI, HuggingFace as registry, static catalog, local `agrotwin mcp`. See [docs/SHARING.md](docs/SHARING.md) |
 | **5 · Multilanguage and agents** | The same twin from anywhere | JS and WASM bindings, optional gRPC/Arrow Flight server, WASM plugins, web node editor. **Conformance in Python, JS and WASM** |
 | **6 · Performance** | Scale | profile real cases; hot kernels, fusion and temporal operators to Rust; distributed executors; GPU |
@@ -1359,41 +1362,3 @@ What agrotwin brings is the combination:
 3. **Models with a card**, which adapt themselves to the data.
 4. **Live twin** with field outputs (Modbus, ISOXML) and scenarios.
 5. **Designed for agents**: self-describing, validatable and with a plan before executing.
-
----
-
-
-
-### 17.1 Mapping of pieces
-
-|---|---|
-| `Weather_Conexion` (SIAR, EAA, Open-Meteo, per-country factory) | **Connectors** `siar`, `eaa`, `open_meteo` |
-| `Sensors_devices` | Sensor **connector** with canonical variables |
-| `Soils/Soil_model` (texture) | Texture **layer** + pedotransfer **rule** → `taw` |
-| `Irrigation_systems` (drip and pivot generators) | Generated **`Network` domain** (`tw.generate("drip_network", …)`) |
-| `Epanet_lib` | **Model** with `task: network_simulation` |
-| Irrigation scheduling | `hydraulics/scheduling.py`: need per sector → irrigation hours |
-| Scenarios | `tw.scenario(...)` |
-| `Charts`, `Time_series_analysis` | `.history()`, `.plot()` |
-| `Chat_llm` | agent layer (MCP) |
-| QGIS interface | **one more frontend**, alongside the web editor |
-
-
-
-1. **Scheduling with the real crop**: a Kc per sector from NDVI instead of the monthly table.
-2. **Irrigation and design according to variability**: different times per sector depending on vigor and soil, and sectorization that groups homogeneous zones.
-3. **Closing the loop**: turning hydraulic non-uniformity (low pressure at the end of the lateral) into a measurable agronomic deficit (missing mm), and checking it against later NDVI.
-4. **Combined scenarios**: clogging, heat waves, simultaneous sectors, electricity tariff.
-5. **Independence from QGIS**: running it on a server, on a schedule with the forecast, and integrating it with Finquet or with agents.
-6. **Shared connectors**: weather, sensors and soil common with the rest of the twins.
-
-
-### 17.3 Costs and risks
-
-- **Refactoring**: the scheduling logic is mixed with the interface (`guis/dock/drip_irrigation/Tab_irrigation_scheduling.py`) and about 48 files depend on QGIS.
-- **Calibration**: the NDVI → Kc relationship has to be validated per crop (olive, vine, maize). See, for example, Bellvert et al. (2023), *Water* 15(14):2506, doi:10.3390/w15142506.
-- **Data**: on small farms, with clouds or with canopies that do not cover the pixel (drip-irrigated olive grove), Sentinel-2 at 10 m contributes less.
-
-### 17.4 Proposed path
-
-2. **Afterwards**: Kc per sector from NDVI as an optional source.

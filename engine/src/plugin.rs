@@ -72,6 +72,7 @@ pub struct PluginInfo {
     pub name: &'static str,
     pub version: &'static str,
     pub description: &'static str,
+    /// The namespaces (`aquacrop`, `epanet`) its ops are in; no other plugin may use them.
     pub namespaces: &'static [&'static str],
     /// `(old op id, new op id)`: the old name is read and the new one written (invariant 5).
     pub renamed: &'static [(&'static str, &'static str)],
@@ -95,9 +96,18 @@ pub const KNOWN: &[PluginInfo] = &[
         renamed: &[],
     },
     PluginInfo {
+        name: "drone",
         version: "0.0.0",
-        renamed: &[
-        ],
+        description: "A drone flight's photographs, RGB or multispectral, into maps: reflectance, aligned cameras (COLMAP), a surface model and orthophotos of each band.",
+        namespaces: &["drone"],
+        renamed: &[],
+    },
+    PluginInfo {
+        name: "gee",
+        version: "0.0.0",
+        description: "Google Earth Engine's public catalog as a source, read with the user's own Earth Engine account: ERA5-Land, CHIRPS, MODIS evapotranspiration, or any image collection and band.",
+        namespaces: &["gee"],
+        renamed: &[],
     },
 ];
 
@@ -143,6 +153,8 @@ pub fn resolve(op: &str) -> Resolved {
 
 /// A native plugin: a Rust crate linked into the program that brings its own ops, how
 /// `describe` lists them (a section of the palette of its own) and how their params are read
+/// (invariant 5), as `plugins/epanet` does for EPANET. One built on its own is read from a
+/// folder at start ([`crate::dynamic`]). The engine knows nothing of it until
 /// the program [`install`]s it, before any [`Registry`] is made.
 pub trait Native: Send + Sync {
     /// Who the plugin is: its name, the namespaces it owns and the ops it took over.
@@ -184,6 +196,19 @@ pub trait Native: Send + Sync {
     /// as points, a pipe as lines); `None` for areas.
     fn accepts(&self, _op: &str, _j: usize) -> Option<&'static [crate::shape::Dim]> {
         None
+    }
+
+    /// Its ops of several outputs ([`crate::outputs`]): one node, each output read as
+    /// `<node>.<output>` and given by the op of one output with a param that picks it.
+    fn outputs(&self) -> &[crate::outputs::Several] {
+        &[]
+    }
+
+    /// Its flows ([`crate::flow`]), as the text of their files: read once every native
+    /// plugin's ops are registered, against them and the engine's. A flow whose ops this
+    /// build lacks (a source that needs GDAL) is left out.
+    fn flows(&self) -> &[&'static str] {
+        &[]
     }
 }
 
@@ -405,6 +430,7 @@ const RESERVED: &[&str] = &[
     "epanet",
     "soil",
     "aquacrop",
+    "drone",
 ];
 
 /// The plugin ops a session knows besides the built-in ones. A new registry already holds the
@@ -450,8 +476,12 @@ impl Registry {
         let mut registry = Self::empty();
         crate::connectors::register(&mut registry);
         crate::hydro::register(&mut registry);
-        for native in natives() {
+        let natives = natives();
+        for native in &natives {
             native.register(&mut registry);
+        }
+        for text in natives.iter().flat_map(|n| n.flows()) {
+            let _ = registry.add_flow(text);
         }
         for flow in crate::flow::builtin() {
             registry
@@ -665,30 +695,47 @@ impl Registry {
 mod tests {
     use super::*;
 
+    static ACME: PluginInfo = PluginInfo {
+        name: "acme",
         version: "0.1.0",
         description: "test",
+        namespaces: &["acme"],
+        renamed: &[("core/balance@1", "acme/balance@1")],
     };
+    static KNOWN_ACME: [PluginInfo; 1] = [PluginInfo {
+        name: "acme",
         version: "0.1.0",
         description: "test",
+        namespaces: &["acme"],
+        renamed: &[("core/balance@1", "acme/balance@1")],
     }];
 
     #[test]
     fn an_installed_plugin_reads_its_old_names_and_keeps_its_own() {
+        let installed = [&ACME];
         assert_eq!(
+            resolve_in(&installed, &KNOWN_ACME, "core/balance@1"),
+            Resolved::Renamed("acme/balance@1".to_string())
         );
         assert_eq!(
+            resolve_in(&installed, &KNOWN_ACME, "acme/balance@1"),
             Resolved::Same
         );
         assert_eq!(
+            resolve_in(&installed, &KNOWN_ACME, "core/mul@1"),
             Resolved::Same
         );
     }
 
     #[test]
     fn a_known_plugin_that_is_not_installed_is_named() {
+        for op in ["core/balance@1", "acme/allocate@1"] {
             assert_eq!(
+                resolve_in(&[], &KNOWN_ACME, op),
+                Resolved::NotInstalled("acme"),
                 "{op}"
             );
         }
+        assert_eq!(resolve_in(&[], &KNOWN_ACME, "other/x@1"), Resolved::Same);
     }
 }

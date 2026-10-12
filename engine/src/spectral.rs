@@ -4,6 +4,8 @@
 //! ([`Mission`]). Kept apart from the connectors, which need GDAL, so that `graph.add` reads and
 //! refuses the words in every build.
 
+use std::sync::OnceLock;
+
 use serde_json::Value;
 
 use crate::graph::{Code, Error};
@@ -77,6 +79,30 @@ impl Product {
             Product::Gndvi => "gndvi",
             Product::Evi => "evi",
             Product::Savi => "savi",
+        }
+    }
+
+    /// A short name in plain words (`Red`, `NIR`, `NDVI`).
+    pub fn title(self) -> &'static str {
+        match self {
+            Product::Blue => "Blue",
+            Product::Green => "Green",
+            Product::Red => "Red",
+            Product::Rededge1 => "Red edge 1",
+            Product::Rededge2 => "Red edge 2",
+            Product::Rededge3 => "Red edge 3",
+            Product::Nir => "NIR",
+            Product::Nir08 => "NIR narrow",
+            Product::Swir16 => "SWIR 1.6 µm",
+            Product::Swir22 => "SWIR 2.2 µm",
+            Product::SurfaceTemperature => "Surface temperature",
+            Product::Ndvi => "NDVI",
+            Product::Ndre => "NDRE",
+            Product::Ndmi => "NDMI",
+            Product::Ndwi => "NDWI",
+            Product::Gndvi => "GNDVI",
+            Product::Evi => "EVI",
+            Product::Savi => "SAVI",
         }
     }
 
@@ -207,6 +233,50 @@ impl Mission {
     /// The mission of an op with a `product` param.
     pub fn of_op(op: &str) -> Option<Mission> {
         Mission::ALL.into_iter().find(|m| m.op() == op)
+    }
+
+    /// The op that gives every band of the mission as an output ([`crate::outputs`]): what a
+    /// palette lists; an index is `core/spectral_index@1` over them.
+    pub fn bands_op(self) -> &'static str {
+        match self {
+            Mission::Sentinel2 => "sentinel2/l2a@2",
+            Mission::Landsat => "landsat/c2l2@2",
+            Mission::Hls => "hls/v2@2",
+        }
+    }
+
+    /// The mission whose bands op ([`Mission::bands_op`]) `op` is.
+    pub fn of_bands_op(op: &str) -> Option<Mission> {
+        Mission::ALL.into_iter().find(|m| m.bands_op() == op)
+    }
+
+    /// One output per band (and Landsat's surface temperature), each the mission's op with
+    /// that `product`.
+    pub fn band_outputs(self) -> Vec<crate::outputs::Output> {
+        static ALL: OnceLock<Vec<Vec<crate::outputs::Output>>> = OnceLock::new();
+        let all = ALL.get_or_init(|| {
+            Mission::ALL
+                .iter()
+                .map(|m| {
+                    m.products()
+                        .into_iter()
+                        .filter(|p| p.is_band())
+                        .map(|p| crate::outputs::Output {
+                            name: p.name(),
+                            title: p.title(),
+                            help: Box::leak(m.about(p).into_boxed_str()),
+                            units: p.units(),
+                            variable: Box::leak(p.variable().into_boxed_str()),
+                        })
+                        .collect()
+                })
+                .collect()
+        });
+        let i = Mission::ALL
+            .iter()
+            .position(|m| *m == self)
+            .expect("a mission");
+        all[i].clone()
     }
 
     /// The products it has, in the order `describe` lists them.
@@ -575,6 +645,71 @@ impl CloudMask {
 }
 
 /// The Sentinel-2 product a node asks for (`ndvi` when not given), or an `InvalidParam`.
+/// The indices `core/spectral_index@1` computes, in the order `describe` lists them.
+pub fn indices() -> Vec<Product> {
+    Product::ALL
+        .into_iter()
+        .filter(|p| p.bands().len() > 1)
+        .collect()
+}
+
+/// The index `core/spectral_index@1` names in `index` (trimmed, any case), or an
+/// `InvalidParam` listing them.
+pub fn index_of(params: &Params) -> Result<Product, Error> {
+    let words = indices()
+        .iter()
+        .map(|p| format!("`{}`", p.name()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let bad = |what: String| Error {
+        code: Code::InvalidParam,
+        r#where: "/params/index".to_string(),
+        detail: what,
+        fix: vec![format!("set `index` to one of {words}")],
+    };
+    match params.get("index") {
+        Some(Value::String(t)) => {
+            let w = t.trim().to_ascii_lowercase();
+            indices()
+                .into_iter()
+                .find(|p| p.name() == w)
+                .ok_or_else(|| bad(format!("`{t}` is no index this op computes")))
+        }
+        None | Some(Value::Null) => Err(bad("`index` is required".to_string())),
+        Some(other) => Err(bad(format!("`{other}` is no index this op computes"))),
+    }
+}
+
+/// Which input gives each band of `index`, in [`Product::bands`] order, from the variables of
+/// the inputs (`red_reflectance`): the narrow near infrared stands in for the near infrared
+/// and the other way round when only one is there (Landsat has only `nir08`). `Err` says which
+/// band is missing (`Err(Ok(band))`) or which input is not used (`Err(Err(j))`).
+pub fn index_inputs(
+    index: Product,
+    variables: &[Option<&str>],
+) -> Result<Vec<usize>, Result<&'static str, usize>> {
+    let find = |band: &str| {
+        variables
+            .iter()
+            .position(|v| *v == Some(format!("{band}_reflectance").as_str()))
+    };
+    let mut order = Vec::new();
+    for band in index.bands() {
+        let j = find(band)
+            .or_else(|| match *band {
+                "nir" => find("nir08"),
+                "nir08" => find("nir"),
+                _ => None,
+            })
+            .ok_or(Ok(*band))?;
+        order.push(j);
+    }
+    if let Some(j) = (0..variables.len()).find(|j| !order.contains(j)) {
+        return Err(Err(j));
+    }
+    Ok(order)
+}
+
 pub fn product_of(params: &Params) -> Result<Product, Error> {
     Mission::Sentinel2.product_of(params)
 }

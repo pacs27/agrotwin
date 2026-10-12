@@ -36,15 +36,16 @@ import {
 } from "@tabler/icons-react";
 import { useState } from "react";
 import type { Geometry, OpDoc, Param, Spec } from "../api";
+import type { SceneEntry } from "../scene3d";
 import { shapeWords } from "../shapes";
 import { PALETTES, portColor, stopsOf } from "../colors";
 import { shapeSlot, slots } from "../editor";
 import { newest, sectorColor, specWords } from "../explain";
 import { givesShapeOut, nextOps } from "../next";
-import { GROUP, isCard, node, opKey, OUT_CARDS, outFits, paramAt, readReplacement, rename, scenarioAt, setParam, setReplacement, showReplacement, type IrNode } from "../graph";
+import { GROUP, isCard, node, opKey, setSceneEntry, OUT_CARDS, outFits, paramAt, readReplacement, rename, scenarioAt, setNote, setParam, setReplacement, showReplacement, type IrNode } from "../graph";
 import { multiline, placeholder, read, show, widgetOf } from "../params";
-import { addClasses, addNext, addSideAfter, answerAt, change, enterGroup, unwireSetting, drawField, fresh, loadField, paletteOf, remove, retitleGroup, run, select, setPalette, showStep, SIDES, splitFlow, status, type State } from "../store";
-import { CommitArea, CommitInput } from "./fields";
+import { addClasses, addNext, addSideAfter, answerAt, change, enterGroup, unwireSetting, drawField, fresh, loadField, paletteOf, remove, retitleGroup, run, select, setPalette, showDocs, showStep, SIDES, splitFlow, status, type State } from "../store";
+import { CommitArea, CommitInput, CommitProse } from "./fields";
 import { ParamControl } from "./ParamControl";
 import { CodeEditor, PythonView } from "./CodeEditor";
 import { CardPanel, HttpIn, isLive, MAPPED } from "./Http";
@@ -53,7 +54,7 @@ import { Info, InfoLine } from "./Info";
 import { TwinPanel } from "./TwinPanel";
 import { isSide } from "../sides";
 import { SidePanel } from "./Sides";
-import { choicesOf, isSetting, SETTINGS, settingKindOf, settingText, wire, wiredFrom, wires } from "../settings";
+import { choicesOf, isSetting, SETTINGS, settingText, takesSetting, wire, wiredFrom, wires } from "../settings";
 import { ClassesPanel } from "./Classes";
 
 function clip(text: string): string {
@@ -248,8 +249,7 @@ function ParamField({ n, p: given, op, bad, state }: { n: IrNode; p: Param; op: 
   const words = isSetting(n.op) && SETTINGS[n.op] === "choice" && given.name === "value" ? choicesOf(state.graph, state.ops, n.id) : [];
   const p: Param = words.length ? { ...given, schema: { type: "string", enum: words.map((w) => w.value) } } : given;
   const from = wiredFrom(value);
-  const kind = settingKindOf(p);
-  const settings = kind && !isSetting(n.op) ? state.graph.nodes.filter((m) => SETTINGS[m.op] === kind) : [];
+  const settings = !isSetting(n.op) ? state.graph.nodes.filter((m) => takesSetting(p, SETTINGS[m.op])) : [];
   const known = !op || op.params.some((q) => q.name === p.name);
   const commit = (text: string) => change(setParam(state.graph, n.id, p.name, read(text, p)));
   const shape = p.name === "boundary" || p.name === "geometry";
@@ -467,6 +467,68 @@ function PaletteField({ id }: { id: string }) {
   );
 }
 
+/** What a node can stand as in 3D, by what its features are (the engine checks it again). */
+function sceneChoices(spec: Spec | undefined): { value: SceneEntry["as"]; label: string }[] {
+  if (!spec || spec.kind === "reduce" || spec.kind === "setting") return [];
+  const type = (spec.shape as Geometry | undefined)?.type ?? "";
+  if (spec.kind === "shape") {
+    if (type.endsWith("Point")) return [{ value: "tree", label: "Trees" }, { value: "dripper", label: "Drippers" }, { value: "pump", label: "Pumps" }];
+    if (type.endsWith("LineString")) return [{ value: "tube", label: "Pipes" }];
+    const laid = (spec.shape as { machine?: unknown } | undefined)?.machine ? [{ value: "machine" as const, label: "The machine (moving)" }] : [];
+    return [
+      ...laid,
+      { value: "block", label: "Buildings (standing)" },
+      { value: "water", label: "Water (a pond, a tank)" },
+      { value: "pivot", label: "Centre pivots (turning)" },
+      { value: "tube", label: "Pipes along its edges" },
+    ];
+  }
+  return [
+    { value: "tree", label: "Trees (one per point or pixel)" },
+    { value: "dripper", label: "Drippers (one per point or pixel)" },
+  ];
+}
+
+/** How the node stands on the ground in the map's 3D, and the layer its things are coloured by. */
+function SceneField({ id, state }: { id: string; state: State }) {
+  const choices = sceneChoices(state.specs[id]);
+  if (!choices.length) return null;
+  const entry = state.graph.scene?.find((e) => e.node === id);
+  const layers = Object.entries(state.specs)
+    // `<node>~crs<j>`: a reprojection the engine put in, not a node of the twin.
+    .filter(([k, s]) => k !== id && !k.includes("~") && s.kind !== "shape" && s.kind !== "reduce" && s.kind !== "setting")
+    .map(([k]) => k);
+  return (
+    <Group gap="xs" grow align="flex-end">
+      <Select
+        label="In 3D"
+        placeholder="Not in 3D"
+        data={choices}
+        value={entry?.as ?? null}
+        clearable
+        onChange={(v) => {
+          change(setSceneEntry(state.graph, id, v ? { ...(entry ?? {}), node: id, as: v as SceneEntry["as"] } : undefined));
+          if (v && !state.relief) status("Switch the map to 3D (top left) to see it standing on the ground.", "ok");
+        }}
+      />
+      {entry && (
+        <Select
+          label="Coloured by"
+          placeholder="its own values"
+          data={layers}
+          value={entry.colour ?? null}
+          clearable
+          searchable
+          onChange={(v) => {
+            const { colour: _, ...rest } = entry;
+            change(setSceneEntry(state.graph, id, v ? { ...rest, colour: v } : rest));
+          }}
+        />
+      )}
+    </Group>
+  );
+}
+
 /** Params that say where the grid sits; the engine picks them from the field. */
 const PLACEMENT = new Set(["crs", "bbox", "resolution"]);
 
@@ -553,11 +615,22 @@ function NodePanel({ n, state }: { n: IrNode; state: State }) {
             }}
           />
           {op && (
-            <Info label="What this step does">
-              <InfoLine>
-                <Prose text={op.help || op.summary} />
-              </InfoLine>
-            </Info>
+            <Tooltip
+              multiline
+              maw={280}
+              label={
+                <>
+                  <Prose text={op.help || op.summary} />
+                  <Text size="xs" mt={6} opacity={0.8}>
+                    Click for its documentation
+                  </Text>
+                </>
+              }
+            >
+              <ActionIcon variant="subtle" color="gray" onClick={showDocs} aria-label="Documentation">
+                <IconInfoCircle size={16} />
+              </ActionIcon>
+            </Tooltip>
           )}
           <Tooltip label="Delete (⌫)">
             <ActionIcon variant="subtle" color="gray" onClick={() => remove(n.id)} aria-label="Delete">
@@ -600,6 +673,16 @@ function NodePanel({ n, state }: { n: IrNode; state: State }) {
           </Text>
         )}
       </Box>
+
+      <CommitProse
+        className="node-note"
+        aria-label="Note"
+        placeholder="Add a note: what this node is for, where its data come from…"
+        variant="filled"
+        size="xs"
+        value={n.note ?? ""}
+        commit={(text) => change(setNote(state.graph, n.id, text))}
+      />
 
       {mine && <EngineAlert error={mine} />}
 
@@ -671,6 +754,7 @@ function NodePanel({ n, state }: { n: IrNode; state: State }) {
       </Button>
 
       <ResultCard id={n.id} state={state} />
+      <SceneField id={n.id} state={state} />
       </>
       )}
 

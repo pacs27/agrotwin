@@ -28,9 +28,9 @@ nodes:
     inputs: [tmin, frost]
     params: { expr: "tmin < frost" }
   - id: frost_nights
-    op: core/aggregate@1
+    op: core/period_stats@1
     inputs: [frost_night]
-    params: { dim: time, to: P1W, stat: sum }
+    params: { to: P1W, stat: sum }
 
 triggers:
   # Every morning at 7:00, a message when the last night froze.

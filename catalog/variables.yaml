@@ -133,6 +133,19 @@ variables:
     values: [0, 10]
     cell_methods: { area: mean, time: point }
     upsample: { space: bilinear, time: linear }
+  fpar:
+    id: cf:fraction_of_surface_downwelling_photosynthetic_radiative_flux_absorbed_by_vegetation
+    match: exact # MODIS MOD15A2H Fpar_500m
+    units: "1"
+    values: [0, 1]
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
+  esi:
+    id: agrotwin:esi # evaporative stress index, actual / potential ET (ECOSTRESS L4T_ESI); not in CF v95
+    units: "1"
+    values: [0, 2]
+    cell_methods: { area: mean, time: point }
+    upsample: { space: bilinear, time: linear }
   surface_temperature:
     id: cf:surface_temperature
     match: exact # Landsat 8/9 Collection 2 ST_B10: the skin temperature of ground and crop at the overpass
@@ -286,6 +299,13 @@ variables:
     match: broad # FAO-56 ET0 is one specific potential ET (reference crop)
     units: mm/d
     values: [0, 20]
+    cell_methods: { area: mean, time: sum }
+    upsample: { space: bilinear, time: uniform }
+  eta:
+    id: cf:water_evapotranspiration_amount
+    match: exact # actual evapotranspiration of a day (ECOSTRESS L3T_JET ETdaily)
+    units: mm/d
+    values: [0, 30]
     cell_methods: { area: mean, time: sum }
     upsample: { space: bilinear, time: uniform }
   etc:

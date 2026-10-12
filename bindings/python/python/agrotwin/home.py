@@ -6,6 +6,7 @@
       functions/           the user's own Python functions (code that runs with their rights)
       models.yaml          the shared models added with "Add model", pinned
       favourites.yaml      the steps starred in the editor's palette, listed first
+      docs/                the steps' documentation written in the editor (`<ns>/<name>.md`)
       AGENTS.md            the guide for a coding assistant in the editor's Console tab
       CLAUDE.md, .claude/  the same, for Claude Code
 
@@ -26,6 +27,8 @@ FUNCTIONS = HOME / "functions"
 MODELS = HOME / "models.yaml"
 # The steps the user starred in the palette (`Server.favourites`).
 FAVOURITES = HOME / "favourites.yaml"
+# The steps' documentation the user wrote (`Server.opdoc`), read before the built-in pages.
+DOCS = HOME / "docs"
 # Results kept between runs, and the triggers' state.
 CACHE = Path.home() / ".cache" / "agrotwin"
 # Where flows, functions and models lived before (D48-D66).

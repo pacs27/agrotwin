@@ -100,3 +100,36 @@ describe("settings", () => {
     expect(signature(later, "water")).not.toBe(signature(twin(), "water"));
   });
 });
+
+describe("data settings", () => {
+  const aquacrop: OpDoc = {
+    ...weather,
+    op: "aquacrop/model@1",
+    params: [
+      { name: "crop", schema: { type: "string", enum: ["wheat", "maize"], "x-data": true } },
+      { name: "schedule", schema: { type: ["object", "array"] as unknown as string, "x-data": true } },
+      { name: "threshold", schema: { type: "number", minimum: 0, maximum: 100 } },
+    ],
+  };
+  const graph: Graph = {
+    ir: "agrotwin/1",
+    nodes: [
+      { id: "crop", op: aquacrop.op, params: {} },
+      { id: "my_maize", op: "core/data@1", params: { value: { preset: "maize", CCx: 0.9 } } },
+      { id: "word", op: "core/choice@1", params: { value: "maize" } },
+    ],
+  };
+  const known = new Map([[aquacrop.op, aquacrop]]);
+
+  it("goes into the params that take a record or a table, and a word still into a list", () => {
+    expect(paramsFor(graph, known, "my_maize", "crop").map((p) => p.name)).toEqual(["crop", "schedule"]);
+    expect(paramsFor(graph, known, "word", "crop").map((p) => p.name)).toEqual(["crop"]);
+  });
+
+  it("shows a record or a table in a few words", () => {
+    expect(settingText({ preset: "maize_gdd", CCx: 0.9, Maturity: 1700 })).toBe("maize_gdd + 2");
+    expect(settingText({ preset: "loam" })).toBe("loam");
+    expect(settingText({ mulch: 30 })).toBe("1 field");
+    expect(settingText([{ date: "2026-05-01", depth: 30 }, { date: "2026-05-15", depth: 25 }])).toBe("2 rows");
+  });
+});

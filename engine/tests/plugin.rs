@@ -90,6 +90,7 @@ fn node(id: &str, op: &str, inputs: &[&str], params: Value) -> Node {
         inputs: inputs.iter().map(|s| s.to_string()).collect(),
         params: params.as_object().cloned().unwrap_or_default(),
         steps: None,
+        note: None,
     }
 }
 
@@ -100,6 +101,7 @@ fn graph() -> Graph {
         area: None,
         period: None,
         crop: None,
+        crs: None,
         requires: Default::default(),
         uses: Default::default(),
         flow: None,
@@ -107,6 +109,7 @@ fn graph() -> Graph {
         endpoints: vec![],
         debug: vec![],
         inject: vec![],
+        scene: vec![],
         scenarios: Default::default(),
         nodes: vec![
             node("rain", "core/input@1", &[], json!({"units": "mm"})),
@@ -325,6 +328,7 @@ fn a_source_is_told_which_window_to_fill() {
         area: None,
         period: None,
         crop: None,
+        crs: None,
         requires: Default::default(),
         uses: Default::default(),
         flow: None,
@@ -332,6 +336,7 @@ fn a_source_is_told_which_window_to_fill() {
         endpoints: vec![],
         debug: vec![],
         inject: vec![],
+        scene: vec![],
         scenarios: Default::default(),
         nodes: vec![
             node("grid", "core/input@1", &[], json!({"units": "mm"})),
@@ -409,6 +414,7 @@ fn a_temporal_plugin_sees_the_whole_series_and_feeds_other_ops() {
         area: None,
         period: None,
         crop: None,
+        crs: None,
         requires: Default::default(),
         uses: Default::default(),
         flow: None,
@@ -416,6 +422,7 @@ fn a_temporal_plugin_sees_the_whole_series_and_feeds_other_ops() {
         endpoints: vec![],
         debug: vec![],
         inject: vec![],
+        scene: vec![],
         scenarios: Default::default(),
         nodes: vec![
             node(
@@ -592,6 +599,7 @@ fn ir_graph(nodes: Vec<Node>) -> Graph {
         area: None,
         period: None,
         crop: None,
+        crs: None,
         requires: Default::default(),
         uses: Default::default(),
         flow: None,
@@ -599,6 +607,7 @@ fn ir_graph(nodes: Vec<Node>) -> Graph {
         endpoints: vec![],
         debug: vec![],
         inject: vec![],
+        scene: vec![],
         scenarios: Default::default(),
         nodes,
     }

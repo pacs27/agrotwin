@@ -48,3 +48,23 @@ export function CommitArea({ value, commit, ...props }: Commit & Omit<TextareaPr
     />
   );
 }
+
+/** Plain prose (a node's note): sent when the box is left or on ⌘/Ctrl+Enter; Escape takes it back. */
+export function CommitProse({ value, commit, ...props }: Commit & Omit<TextareaProps, "value" | "onChange">) {
+  const { draft, setDraft, done } = useDraft(value, commit);
+  return (
+    <Textarea
+      autosize
+      minRows={1}
+      maxRows={8}
+      {...props}
+      value={draft}
+      onChange={(e) => setDraft(e.currentTarget.value)}
+      onBlur={done}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) done();
+        if (e.key === "Escape") setDraft(value);
+      }}
+    />
+  );
+}

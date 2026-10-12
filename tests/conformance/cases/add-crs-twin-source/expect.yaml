@@ -1,0 +1,4 @@
+add: true
+specs:
+  ndvi: {crs: "EPSG:25830"}
+  ndvi_utm: {crs: "EPSG:32630"}

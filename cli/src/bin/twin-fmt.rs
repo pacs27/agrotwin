@@ -16,7 +16,13 @@ fn fail(code: &str, at: &str, detail: &str, fix: &[String]) -> ! {
 }
 
 fn main() {
+    agrotwin_epanet::install();
+    agrotwin_engine::dynamic::install_default();
     agrotwin_aquacrop::install();
+    #[cfg(feature = "gdal")]
+    agrotwin_gee::install();
+    #[cfg(feature = "gdal")]
+    agrotwin_drone::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let write = args.iter().any(|a| a == "--write");
     let Some(path) = args.iter().find(|a| !a.starts_with("--")) else {

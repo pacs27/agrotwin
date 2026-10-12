@@ -1,4 +1,4 @@
-// Settings: a value set once (a date, a number, a word) and wired into the params of many nodes,
+// Settings: a value set once (a date, a number, a word, a record or a table) and wired into the params of many nodes,
 // `start: {from: sowing}`. The engine puts the setting's value in place of the wire and checks it
 // as that param (`engine/src/setting.rs`); here the editor only reads and writes the wires.
 
@@ -11,9 +11,10 @@ export const SETTINGS: Record<string, SettingKind> = {
   "core/date@1": "date",
   "core/number@1": "number",
   "core/choice@1": "choice",
+  "core/data@1": "data",
 };
 
-export type SettingKind = "date" | "number" | "choice";
+export type SettingKind = "date" | "number" | "choice" | "data";
 
 export function isSetting(op: string | undefined): boolean {
   return op !== undefined && op in SETTINGS;
@@ -70,6 +71,13 @@ export function settingKindOf(p: Param): SettingKind | undefined {
   }
 }
 
+/** Whether a setting of `kind` can be wired into `p`: one of its kind, or a Data setting into a param
+ * that takes a record or a table (`x-data`, e.g. AquaCrop's `crop`). */
+export function takesSetting(p: Param, kind: SettingKind | undefined): boolean {
+  if (!kind) return false;
+  return settingKindOf(p) === kind || (kind === "data" && p.schema?.["x-data"] === true);
+}
+
 /** The params of `to`'s op setting `from` can be wired into: those of its kind, the free ones first. */
 export function paramsFor(graph: Graph, ops: Map<string, OpDoc>, from: string, to: string): Param[] {
   const source = node(graph, from);
@@ -77,7 +85,7 @@ export function paramsFor(graph: Graph, ops: Map<string, OpDoc>, from: string, t
   const kind = source && SETTINGS[source.op];
   const op = target && ops.get(opKey(target));
   if (!kind || !op || isSetting(target.op)) return [];
-  const fits = op.params.filter((p) => settingKindOf(p) === kind);
+  const fits = op.params.filter((p) => takesSetting(p, kind));
   const free = (p: Param) => wiredFrom(target.params?.[p.name]) === undefined;
   return [...fits.filter(free), ...fits.filter((p) => !free(p))];
 }
@@ -125,8 +133,16 @@ export function choicesOf(graph: Graph, ops: Map<string, OpDoc>, id: string): Op
   return out ?? [];
 }
 
-/** The value a setting holds, in a few words for its node (`1 Apr 2026`, `60`, `refill`). */
+/** The value a setting holds, in a few words for its node (`1 Apr 2026`, `60`, `refill`,
+ * `maize_gdd + 2`, `3 rows`). */
 export function settingText(value: unknown): string {
+  if (Array.isArray(value)) return `${value.length} ${value.length === 1 ? "row" : "rows"}`;
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).filter((k) => k !== "preset");
+    if (typeof record.preset === "string") return keys.length ? `${record.preset} + ${keys.length}` : record.preset;
+    return `${keys.length} ${keys.length === 1 ? "field" : "fields"}`;
+  }
   const text = show(value);
   const day = /^(\d{4})-(\d{2})-(\d{2})T00:00:00Z$/.exec(text);
   if (!day) return text;

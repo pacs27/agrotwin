@@ -1,0 +1,7 @@
+add: true
+specs:
+  ndvi: { variable: ndvi, units: "1", kind: pointwise }
+  per_zone: { variable: ndvi, units: "1", kind: reduce }
+normalized:
+  ndvi: { index: ndvi }
+  per_zone: { stat: mean }

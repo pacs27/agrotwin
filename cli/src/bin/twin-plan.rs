@@ -6,7 +6,13 @@ use agrotwin_engine::plan::plan_text;
 use serde_json::json;
 
 fn main() {
+    agrotwin_epanet::install();
+    agrotwin_engine::dynamic::install_default();
     agrotwin_aquacrop::install();
+    #[cfg(feature = "gdal")]
+    agrotwin_gee::install();
+    #[cfg(feature = "gdal")]
+    agrotwin_drone::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (path, explain) = match args.as_slice() {
         [path] => (path, None),

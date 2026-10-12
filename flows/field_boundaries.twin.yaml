@@ -31,19 +31,19 @@ flow:
   inputs: [area]
   params:
     start_from:
-      set: [red_1s.start, green_1s.start, blue_1s.start, nir_1s.start]
+      set: s2.start
       summary: First day of the window at the start of the season.
     start_to:
-      set: [red_1s.end, green_1s.end, blue_1s.end, nir_1s.end]
+      set: s2.end
       summary: Last day of the window at the start of the season.
     end_from:
-      set: [red_2s.start, green_2s.start, blue_2s.start, nir_2s.start]
+      set: s2_2.start
       summary: First day of the window at the end of the season.
     end_to:
-      set: [red_2s.end, green_2s.end, blue_2s.end, nir_2s.end]
+      set: s2_2.end
       summary: Last day of the window at the end of the season.
     cloud_max:
-      set: [red_1s.cloud_max, green_1s.cloud_max, blue_1s.cloud_max, nir_1s.cloud_max, red_2s.cloud_max, green_2s.cloud_max, blue_2s.cloud_max, nir_2s.cloud_max]
+      set: [s2.cloud_max, s2_2.cloud_max]
       summary: The most cloud a scene may have, in %, to be read.
     min_area:
       set: fields.min_area
@@ -58,23 +58,17 @@ nodes:
         type: Polygon
         coordinates: [[[-5.2, 37.53], [-5.18, 37.53], [-5.18, 37.545], [-5.2, 37.545], [-5.2, 37.53]]]
   # The start of the season: four bands, each the median of the clear scenes of the window.
-  - { id: red_1s, op: sentinel2/l2a@1, inputs: [area], params: { product: red, start: "2026-03-01", end: "2026-04-30", cloud_max: 20 } }
-  - { id: green_1s, op: sentinel2/l2a@1, inputs: [area], params: { product: green, start: "2026-03-01", end: "2026-04-30", cloud_max: 20 } }
-  - { id: blue_1s, op: sentinel2/l2a@1, inputs: [area], params: { product: blue, start: "2026-03-01", end: "2026-04-30", cloud_max: 20 } }
-  - { id: nir_1s, op: sentinel2/l2a@1, inputs: [area], params: { product: nir, start: "2026-03-01", end: "2026-04-30", cloud_max: 20 } }
-  - { id: red_1, op: core/composite@1, inputs: [red_1s], params: { stat: median } }
-  - { id: green_1, op: core/composite@1, inputs: [green_1s], params: { stat: median } }
-  - { id: blue_1, op: core/composite@1, inputs: [blue_1s], params: { stat: median } }
-  - { id: nir_1, op: core/composite@1, inputs: [nir_1s], params: { stat: median } }
+  - { id: s2, op: sentinel2/l2a@2, inputs: [area], params: { start: "2026-03-01", end: "2026-04-30", cloud_max: 20 } }
+  - { id: red_1, op: core/composite@1, inputs: [s2.red], params: { stat: median } }
+  - { id: green_1, op: core/composite@1, inputs: [s2.green], params: { stat: median } }
+  - { id: blue_1, op: core/composite@1, inputs: [s2.blue], params: { stat: median } }
+  - { id: nir_1, op: core/composite@1, inputs: [s2.nir], params: { stat: median } }
   # The end of the season, the same way.
-  - { id: red_2s, op: sentinel2/l2a@1, inputs: [area], params: { product: red, start: "2026-06-20", end: "2026-08-15", cloud_max: 20 } }
-  - { id: green_2s, op: sentinel2/l2a@1, inputs: [area], params: { product: green, start: "2026-06-20", end: "2026-08-15", cloud_max: 20 } }
-  - { id: blue_2s, op: sentinel2/l2a@1, inputs: [area], params: { product: blue, start: "2026-06-20", end: "2026-08-15", cloud_max: 20 } }
-  - { id: nir_2s, op: sentinel2/l2a@1, inputs: [area], params: { product: nir, start: "2026-06-20", end: "2026-08-15", cloud_max: 20 } }
-  - { id: red_2, op: core/composite@1, inputs: [red_2s], params: { stat: median } }
-  - { id: green_2, op: core/composite@1, inputs: [green_2s], params: { stat: median } }
-  - { id: blue_2, op: core/composite@1, inputs: [blue_2s], params: { stat: median } }
-  - { id: nir_2, op: core/composite@1, inputs: [nir_2s], params: { stat: median } }
+  - { id: s2_2, op: sentinel2/l2a@2, inputs: [area], params: { start: "2026-06-20", end: "2026-08-15", cloud_max: 20 } }
+  - { id: red_2, op: core/composite@1, inputs: [s2_2.red], params: { stat: median } }
+  - { id: green_2, op: core/composite@1, inputs: [s2_2.green], params: { stat: median } }
+  - { id: blue_2, op: core/composite@1, inputs: [s2_2.blue], params: { stat: median } }
+  - { id: nir_2, op: core/composite@1, inputs: [s2_2.nir], params: { stat: median } }
   # 0 neither, 1 inside a field, 2 a boundary.
   - id: classes
     op: model/ftw_field_boundaries_b3@1

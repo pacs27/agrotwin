@@ -25,6 +25,17 @@ pub struct Graph {
     pub period: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop: Option<String>,
+    /// The CRS the twin computes in: the one its sources read in when they are given a field
+    /// and no `crs`, and the one inputs in other CRSs are reprojected to when they meet in an op
+    /// ([`crate::graph::Session`]). An EPSG code (`EPSG:25830`, `25830`, `epsg:25830`), written
+    /// `EPSG:25830`; `auto` (or nothing) is the field's UTM zone, and the CRS of an op's first
+    /// input when its inputs differ.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "text_or_number"
+    )]
+    pub crs: Option<String>,
     /// The user's functions the twin runs, each with the SHA-256 of the code it was made with
     /// (`mine/vigor@1: sha256:<hex>`); written by [`crate::twin::canonical`], which refuses a
     /// twin whose function installed here is other code.
@@ -56,9 +67,25 @@ pub struct Graph {
     /// [`crate::inject::injects`] checks them against the graph.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inject: Vec<Value>,
+    /// How layers stand on the ground in 3D (`{node, as, colour, height, size, turn}`), as
+    /// written; [`crate::scene3d::scene`] checks them against the graph.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scene: Vec<Value>,
     /// Named scenarios, each the layers it replaces (`{<id>: <number> | {layer: <id>}}`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub scenarios: BTreeMap<String, Map<String, Value>>,
+}
+
+/// A string, or a number read as its digits (`crs: 25830`).
+fn text_or_number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    match Option::<Value>::deserialize(d)? {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s)),
+        Some(Value::Number(n)) => Ok(Some(n.to_string())),
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "expected an EPSG code or `auto`, got {other}"
+        ))),
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -75,6 +102,10 @@ pub struct Node {
     /// A group is copied whole with its node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steps: Option<Value>,
+    /// What the node is there for, in the author's words: shown beside it and never read by the
+    /// engine, so it changes no spec, plan or cache key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// Stable error codes shared by every implementation.
@@ -227,6 +258,11 @@ fn check_schema(value: &Value) -> Result<(), GraphError> {
             Some(_) => return Err(schema_error(&format!("/{key}"), "invalid value")),
         }
     }
+    match root.get("crs") {
+        None | Some(Value::String(_)) => {}
+        Some(Value::Number(n)) if n.is_u64() => {}
+        Some(_) => return Err(schema_error("/crs", "invalid value")),
+    }
     let Some(nodes) = root["nodes"].as_array() else {
         return Err(schema_error("/nodes", "must be an array"));
     };
@@ -270,6 +306,7 @@ fn check_schema(value: &Value) -> Result<(), GraphError> {
             check_debug as fn(usize, &Value) -> Result<(), GraphError>,
         ),
         ("inject", check_inject),
+        ("scene", check_scene),
     ] {
         if let Some(items) = root.get(name) {
             let Some(items) = items.as_array() else {
@@ -292,12 +329,13 @@ fn check_schema(value: &Value) -> Result<(), GraphError> {
     Ok(())
 }
 
-const TOP_LEVEL: [&str; 14] = [
+const TOP_LEVEL: [&str; 16] = [
     "ir",
     "catalog",
     "area",
     "period",
     "crop",
+    "crs",
     "requires",
     "uses",
     "flow",
@@ -306,6 +344,7 @@ const TOP_LEVEL: [&str; 14] = [
     "endpoints",
     "debug",
     "inject",
+    "scene",
     "scenarios",
 ];
 
@@ -529,6 +568,34 @@ fn check_debug(i: usize, value: &Value) -> Result<(), GraphError> {
     Ok(())
 }
 
+/// The fields of a scene entry and their types; what they mean is [`crate::scene3d`]'s to check.
+fn check_scene(i: usize, value: &Value) -> Result<(), GraphError> {
+    let at = format!("/scene/{i}");
+    let Some(entry) = value.as_object() else {
+        return Err(schema_error(&at, "scene entry must be an object"));
+    };
+    for key in ["node", "as"] {
+        if !entry.contains_key(key) {
+            return Err(schema_error(
+                &at,
+                format!("missing required property {key:?}"),
+            ));
+        }
+    }
+    for (key, v) in entry {
+        let fits = match key.as_str() {
+            "node" => v.as_str().is_some_and(is_node_id),
+            "as" | "colour" | "turn" => v.is_string(),
+            "height" | "size" => v.is_string() || v.is_number(),
+            _ => return Err(schema_error(&at, format!("unexpected property {key:?}"))),
+        };
+        if !fits {
+            return Err(schema_error(&format!("{at}/{key}"), "invalid value"));
+        }
+    }
+    Ok(())
+}
+
 /// The fields of an inject, in the order [`dump`] writes them.
 const INJECT_KEYS: [&str; 3] = ["node", "message", "topic"];
 
@@ -605,7 +672,7 @@ fn check_node(i: usize, value: &Value) -> Result<(), GraphError> {
     }
     if let Some(key) = node
         .keys()
-        .find(|k| !["id", "op", "inputs", "params", "steps"].contains(&k.as_str()))
+        .find(|k| !["id", "op", "inputs", "params", "steps", "note"].contains(&k.as_str()))
     {
         return Err(schema_error(&at, format!("unexpected property {key:?}")));
     }
@@ -637,6 +704,9 @@ fn check_node(i: usize, value: &Value) -> Result<(), GraphError> {
     }
     if node.get("params").is_some_and(|p| !p.is_object()) {
         return Err(schema_error(&format!("{at}/params"), "must be an object"));
+    }
+    if node.get("note").is_some_and(|n| !n.is_string()) {
+        return Err(schema_error(&format!("{at}/note"), "must be a string"));
     }
     if let Some(steps) = node.get("steps") {
         check_steps(&format!("{at}/steps"), steps)?;
@@ -818,6 +888,7 @@ pub fn dump(graph: &Graph) -> String {
         ("area", &graph.area),
         ("period", &graph.period),
         ("crop", &graph.crop),
+        ("crs", &graph.crs),
     ] {
         if let Some(v) = value {
             out += &format!("{key}: {}\n", scalar(v));
@@ -859,6 +930,7 @@ pub fn dump(graph: &Graph) -> String {
         ("endpoints", &graph.endpoints, &ENDPOINT_KEYS[..]),
         ("debug", &graph.debug, &DEBUG_KEYS[..]),
         ("inject", &graph.inject, &INJECT_KEYS[..]),
+        ("scene", &graph.scene, &crate::scene3d::KEYS[..]),
     ] {
         if !items.is_empty() {
             out += &format!("\n{name}:\n");
@@ -893,6 +965,9 @@ fn dump_nodes(nodes: &[Node], pad: &str) -> String {
         let params = (!node.params.is_empty()).then(|| flow(&Value::Object(node.params.clone())));
         if let Some(p) = &params {
             fields.push(("params", p.clone()));
+        }
+        if let Some(note) = &node.note {
+            fields.push(("note", scalar(note)));
         }
         let line: Vec<String> = fields.iter().map(|(k, v)| format!("{k}: {v}")).collect();
         let line = format!("{pad}- {{ {} }}", line.join(", "));

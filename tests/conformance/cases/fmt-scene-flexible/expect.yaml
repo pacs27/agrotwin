@@ -1,0 +1,21 @@
+fmt: true
+text: |
+  ir: agrotwin/1
+
+  nodes:
+    - id: ndvi
+      op: core/input@1
+      params: { bbox: [0.0, 0.0, 1.0, 0.5], crs: "EPSG:4326", resolution: "0.5deg", units: "1" }
+    - id: barn
+      op: core/shape@1
+      params:
+        geometry: { coordinates: [[[0.0, 0.0], [0.001, 0.0], [0.001, 0.001], [0.0, 0.001], [0.0, 0.0]]], type: Polygon }
+    - id: circle
+      op: core/shape@1
+      params:
+        geometry: { coordinates: [[[0.502, 0.25], [0.501414, 0.251414], [0.5, 0.252], [0.498586, 0.251414], [0.498, 0.25], [0.498586, 0.248586], [0.5, 0.248], [0.501414, 0.248586], [0.502, 0.25]]], type: Polygon }
+
+  scene:
+    - { node: ndvi, as: tree, colour: ndvi, height: "4m", size: "3m" }
+    - { node: barn, as: block, height: "7m" }
+    - { node: circle, as: pivot, turn: PT20H }

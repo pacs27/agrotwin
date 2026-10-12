@@ -1,0 +1,18 @@
+[package]
+name = "agrotwin-gee"
+description = "agrotwin plugin: Google Earth Engine's catalog as a source, read with the user's own Earth Engine account"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+agrotwin-engine = { path = "../../engine", version = "0.0.0", features = ["gdal"] }
+# HTTP with headers (the login) and the GeoTIFF Earth Engine answers with.
+agrotwin-gdal = { path = "../../engine/gdal-io", version = "0.0.0" }
+serde_json = "1"
+
+[lints]
+workspace = true

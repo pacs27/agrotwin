@@ -63,6 +63,6 @@ nodes:
     inputs: [cover]
     params: { radius: 8, min: 0.4 }
   - id: trees
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [tree_tops, field]
-    params: { dim: space, to: zones, stat: sum }
+    params: { stat: sum }

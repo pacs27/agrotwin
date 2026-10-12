@@ -46,6 +46,49 @@ fn version() -> &'static str {
     agrotwin_engine::version()
 }
 
+/// What a run may use of this machine (the user's Resources) and what the machine has:
+/// `{threads, memory, cores, ram, defaults: {threads, memory}, set: {threads, memory}, kept}`,
+/// memory in bytes; `set` is what `resources.yaml` says (`None` for a default).
+#[pyfunction]
+fn resources(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    use agrotwin_engine::resources as r;
+    let now = r::current();
+    let base = r::defaults();
+    let set = r::setting();
+    from_json(
+        py,
+        &serde_json::json!({
+            "threads": now.threads,
+            "memory": now.memory,
+            "cores": r::cores(),
+            "ram": r::ram(),
+            "defaults": {"threads": base.threads, "memory": base.memory},
+            "set": {"threads": set.threads, "memory": set.memory},
+            "kept": r::path().map(|p| p.display().to_string()),
+        }),
+    )
+}
+
+/// Keeps what a run may use in `resources.yaml`: `threads` (a whole number) and `memory`
+/// (`8GB`, `512MB` or bytes); `None` is the default. A value that means nothing is an error
+/// whose message ends with `; fix: ...`.
+#[pyfunction]
+#[pyo3(signature = (threads=None, memory=None))]
+fn set_resources(
+    threads: Option<Bound<'_, PyAny>>,
+    memory: Option<Bound<'_, PyAny>>,
+) -> PyResult<()> {
+    use agrotwin_engine::resources as r;
+    let bad = |e: r::Invalid| PyException::new_err(format!("{}; fix: {}", e.detail, e.fix));
+    let threads = threads
+        .map(|t| r::read_threads(&t.str()?.to_string_lossy()).map_err(bad))
+        .transpose()?;
+    let memory = memory
+        .map(|m| r::read_memory(&m.str()?.to_string_lossy()).map_err(bad))
+        .transpose()?;
+    r::save(&r::Setting { threads, memory }).map_err(bad)
+}
+
 /// A Python value to JSON, through the `json` module (dicts, lists, numbers, strings, None).
 fn to_json(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     let text: String = py
@@ -1177,7 +1220,7 @@ fn output<'py>(
     Ok((written, counts).into_pyobject(py)?.into_any())
 }
 
-/// A layer as a map draws it (`agrotwin_engine::view`): `({width, height, step, lattice,
+/// A layer as a map draws it (`agrotwin_engine::view`): `({width, height, step, every, lattice,
 /// times?, values}, report)`, where `values` holds one `bytes` per time, `width * height`
 /// little-endian `float32` (NaN is nodata), and `lattice` the `[lon, lat]` corners of its blocks.
 #[pyfunction]
@@ -1212,6 +1255,7 @@ fn view<'py>(
     out.set_item("width", v.width)?;
     out.set_item("height", v.height)?;
     out.set_item("step", v.step)?;
+    out.set_item("every", v.every)?;
     out.set_item("lattice", v.lattice)?;
     if !v.times.is_empty() {
         let times: Vec<String> = v.times.iter().map(|&t| time::format_time(t)).collect();
@@ -1568,31 +1612,42 @@ fn write(
 
 /// The native plugins this build carries, each as `(name, install)`; which of them are on is
 /// `set_plugins`' call (the user's `plugins.yaml`).
-#[cfg(feature = "epanet")]
 const BUNDLED: &[(&str, fn())] = &[
     ("aquacrop", agrotwin_aquacrop::install),
+    #[cfg(feature = "epanet")]
     ("epanet", agrotwin_epanet::install),
+    #[cfg(feature = "gdal")]
+    ("gee", agrotwin_gee::install),
+    #[cfg(feature = "gdal")]
+    ("drone", agrotwin_drone::install),
 ];
-#[cfg(not(feature = "epanet"))]
-const BUNDLED: &[(&str, fn())] = &[("aquacrop", agrotwin_aquacrop::install)];
 
 /// Turns the native plugins on and off: exactly `names` are installed (a plugin that needs
 /// another brings it). Registries made before are not changed; make a new `Plugins` after.
 #[pyfunction]
 fn set_plugins(mut names: Vec<String>) -> PyResult<()> {
+    let available = bundled_plugins();
     for name in &names {
-        if !BUNDLED.iter().any(|(n, _)| n == name) {
-            let known: Vec<&str> = BUNDLED.iter().map(|(n, _)| *n).collect();
+        if !available.contains(name) {
             return Err(PyException::new_err(format!(
-                "this build has no plugin `{name}` (it has: {}); fix: use one of those",
-                known.join(", ")
+                "this build has no plugin `{name}` (it has: {}); fix: use one of those, or put the plugin's folder in {}",
+                available.join(", "),
+                plugins_dir()
             )));
         }
     }
+    let loaded = loaded_plugins();
+    // A plugin read from a folder may solve its networks with the EPANET plugin.
+    #[cfg(feature = "epanet")]
+    if loaded
+        .iter()
+        .any(|p| names.contains(&p.info().name.to_string()))
+        && !names.iter().any(|n| n == "epanet")
+    {
         names.push("epanet".into());
     }
-    for (name, _) in BUNDLED {
-        if !names.iter().any(|n| n == name) {
+    for name in &available {
+        if !names.contains(name) {
             agrotwin_engine::plugin::uninstall(name);
         }
     }
@@ -1601,13 +1656,41 @@ fn set_plugins(mut names: Vec<String>) -> PyResult<()> {
             install();
         }
     }
+    for plugin in loaded {
+        if names.iter().any(|n| n == plugin.info().name) {
+            agrotwin_engine::plugin::install(plugin);
+        }
+    }
     Ok(())
 }
 
-/// The names of the native plugins this build carries, on or off.
+/// The plugins read from the plugins folder ([`agrotwin_engine::dynamic::default_dir`]).
+fn loaded_plugins() -> Vec<&'static dyn agrotwin_engine::plugin::Native> {
+    agrotwin_engine::dynamic::loaded()
+        .iter()
+        .filter_map(|r| r.as_ref().ok().copied())
+        .collect()
+}
+
+/// Where plugins are read from, for messages.
+fn plugins_dir() -> String {
+    agrotwin_engine::dynamic::default_dir()
+        .map(|d| d.display().to_string())
+        .unwrap_or_else(|| "~/agrotwin/plugins".to_string())
+}
+
+/// The names of the native plugins this build carries and those read from the plugins folder,
+/// on or off.
 #[pyfunction]
 fn bundled_plugins() -> Vec<String> {
-    BUNDLED.iter().map(|(n, _)| n.to_string()).collect()
+    let mut names: Vec<String> = BUNDLED.iter().map(|(n, _)| n.to_string()).collect();
+    for plugin in loaded_plugins() {
+        let name = plugin.info().name.to_string();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 #[pymodule]
@@ -1616,7 +1699,11 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     for (_, install) in BUNDLED {
         install();
     }
+    // And every plugin in the plugins folder (`~/agrotwin/plugins/<name>/`).
+    agrotwin_engine::dynamic::install_default();
     m.add_function(wrap_pyfunction!(set_plugins, m)?)?;
+    m.add_function(wrap_pyfunction!(resources, m)?)?;
+    m.add_function(wrap_pyfunction!(set_resources, m)?)?;
     m.add_function(wrap_pyfunction!(bundled_plugins, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(add, m)?)?;

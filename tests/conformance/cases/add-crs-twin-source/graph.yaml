@@ -1,0 +1,16 @@
+ir: agrotwin/1
+# sources given a field and no `crs` read in the twin's CRS; one that names its own keeps it
+crs: 25830
+nodes:
+  - id: field
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.0005, 37.9495], [-2.9995, 37.9495], [-3.0, 37.9505], [-3.0005, 37.9495]]]}
+  - id: ndvi
+    op: sentinel2/ndvi@1
+    inputs: [field]
+    params: { start: "2026-09-01", end: "2026-09-30" }
+  - id: ndvi_utm
+    op: sentinel2/ndvi@1
+    inputs: [field]
+    params: { start: "2026-09-01", end: "2026-09-30", crs: 32630 }

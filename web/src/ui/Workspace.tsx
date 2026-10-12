@@ -2,6 +2,7 @@
 
 import { ActionIcon, Box, Button, Card, FileButton, Group, Paper, Stack, Tabs, Text, TextInput, ThemeIcon, Title, Tooltip } from "@mantine/core";
 import {
+  IconBook2,
   IconArrowBackUp,
   IconArrowForwardUp,
   IconArrowLeft,
@@ -23,6 +24,7 @@ import { OP_DRAG } from "./drag";
 import { Chart } from "./Chart";
 import { Console } from "./Console";
 import { MapPane } from "./MapPane";
+import { OpDocs } from "./OpDocs";
 import { EngineAlert } from "./Prose";
 
 const SPLIT = "agrotwin.split";
@@ -239,7 +241,7 @@ function Below({ state }: { state: State }) {
   const [tab, setTab] = useState<string>(() => {
     try {
       const t = localStorage.getItem(BELOW);
-      return t === "console" || t === "chart" ? t : "map";
+      return t === "console" || t === "chart" || t === "docs" ? t : "map";
     } catch {
       return "map";
     }
@@ -255,6 +257,11 @@ function Below({ state }: { state: State }) {
       // Only a convenience.
     }
   };
+  // A step's ⓘ opens its documentation here.
+  const asked = state.docsAsked;
+  useEffect(() => {
+    if (asked) pick("docs");
+  }, [asked]);
   return (
     <Tabs value={tab} onChange={pick} className="below" keepMounted>
       <Tabs.List className="below-tabs">
@@ -267,6 +274,9 @@ function Below({ state }: { state: State }) {
         <Tabs.Tab value="console" leftSection={<IconTerminal2 size={14} />}>
           Console
         </Tabs.Tab>
+        <Tabs.Tab value="docs" leftSection={<IconBook2 size={14} />}>
+          Docs
+        </Tabs.Tab>
       </Tabs.List>
       <Tabs.Panel value="map" className="below-panel">
         <MapPane state={state} />
@@ -276,6 +286,9 @@ function Below({ state }: { state: State }) {
       </Tabs.Panel>
       <Tabs.Panel value="console" className="below-panel">
         {opened && <Console shown={tab === "console"} />}
+      </Tabs.Panel>
+      <Tabs.Panel value="docs" className="below-panel">
+        {tab === "docs" && <OpDocs state={state} />}
       </Tabs.Panel>
     </Tabs>
   );

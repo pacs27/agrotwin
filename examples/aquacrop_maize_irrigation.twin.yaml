@@ -39,11 +39,9 @@ nodes:
   - { id: silt, op: soilgrids/texture@1, inputs: [field], params: { product: silt, depth: 0-30cm } }
   - { id: clay, op: soilgrids/texture@1, inputs: [field], params: { product: clay, depth: 0-30cm } }
   - { id: soil, op: aquacrop/texture_class@1, inputs: [sand, silt, clay] }
-  # The season's weather, from the sowing day on.
-  - { id: tmin, op: openmeteo/tmin@1, inputs: [field], params: { start: { from: sowing }, end: { from: harvest } } }
-  - { id: tmax, op: openmeteo/tmax@1, inputs: [field], params: { start: { from: sowing }, end: { from: harvest } } }
-  - { id: rain, op: openmeteo/rain@1, inputs: [field], params: { start: { from: sowing }, end: { from: harvest } } }
-  - { id: et0, op: openmeteo/et0@1, inputs: [field], params: { start: { from: sowing }, end: { from: harvest } } }
+  # The season's weather, from the sowing day on: one source, each variable an output
+  # (`weather.tmin`, `weather.rain`...).
+  - { id: weather, op: openmeteo/daily@1, inputs: [field], params: { start: { from: sowing }, end: { from: harvest } } }
   # The canopy Sentinel-2 saw, at its peak.
   - { id: ndvi, op: sentinel2/ndvi@1, inputs: [field], params: { start: { from: sowing }, end: { from: harvest }, cloud_max: 30 } }
   - { id: slope, op: core/const@1, params: { value: 126, units: "%" } }
@@ -54,20 +52,20 @@ nodes:
   # The crop calibrated to the field, irrigated as below.
   - id: max_canopy
     op: aquacrop/fit_canopy@1
-    inputs: [tmin, tmax, rain, et0, seen_peak, soil]
+    inputs: [weather.tmin, weather.tmax, weather.rain, weather.et0, seen_peak, soil]
     params: { crop: { from: crop }, irrigation: { from: method }, threshold: { from: refill_below } }
   # The season, pixel by pixel: the canopy and the water irrigated each day.
   - id: cover
     op: aquacrop/season@2
-    inputs: [tmin, tmax, rain, et0, soil, max_canopy]
+    inputs: [weather.tmin, weather.tmax, weather.rain, weather.et0, soil, max_canopy]
     params: { crop: { from: crop }, output: canopy_cover, irrigation: { from: method }, threshold: { from: refill_below } }
   - id: irrigation
     op: aquacrop/season@2
-    inputs: [tmin, tmax, rain, et0, soil, max_canopy]
+    inputs: [weather.tmin, weather.tmax, weather.rain, weather.et0, soil, max_canopy]
     params: { crop: { from: crop }, output: irrigation, irrigation: { from: method }, threshold: { from: refill_below } }
   - id: grain
     op: aquacrop/season@2
-    inputs: [tmin, tmax, rain, et0, soil, max_canopy]
+    inputs: [weather.tmin, weather.tmax, weather.rain, weather.et0, soil, max_canopy]
     params: { crop: { from: crop }, output: yield, irrigation: { from: method }, threshold: { from: refill_below } }
   # Three parts of the field by their vigour, and the water of each, day by day.
   - { id: zones, op: core/management_zones@1, inputs: [max_canopy], params: { n: 3 } }

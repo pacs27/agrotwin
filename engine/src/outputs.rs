@@ -38,11 +38,36 @@ pub struct Output {
 }
 
 /// The ops with several outputs.
-pub const OPS: &[&str] = &["openmeteo/daily@1", "nasapower/daily@2"];
+pub const OPS: &[&str] = &[
+    "openmeteo/daily@1",
+    "nasapower/daily@2",
+    "sentinel2/l2a@2",
+    "landsat/c2l2@2",
+    "hls/v2@2",
+];
+
+/// An op of several outputs that a native plugin brings ([`crate::plugin::Native::outputs`]):
+/// each output is `one` with `param` set to the output's name.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Several {
+    pub op: &'static str,
+    /// The op that gives one output alone.
+    pub one: &'static str,
+    /// The param of `one` that picks the output.
+    pub param: &'static str,
+    pub outputs: &'static [Output],
+}
+
+/// The plugin op of several outputs `op` is, when an installed plugin brings it.
+pub fn native(op: &str) -> Option<Several> {
+    crate::plugin::natives()
+        .iter()
+        .find_map(|n| n.outputs().iter().find(|s| s.op == op).copied())
+}
 
 /// Whether `op` has several outputs.
 pub fn is_outputs(op: &str) -> bool {
-    OPS.contains(&op)
+    OPS.contains(&op) || native(op).is_some()
 }
 
 /// The outputs of `op`, in the order a node's box lists them; `None` for an op of one output.
@@ -61,7 +86,29 @@ pub fn of(op: &str) -> Option<Vec<Output>> {
                 })
                 .collect(),
         ),
-        _ => None,
+        op => crate::spectral::Mission::of_bands_op(op)
+            .map(|m| m.band_outputs())
+            .or_else(|| native(op).map(|s| s.outputs.to_vec())),
+    }
+}
+
+/// The op each output of `op` is read with, when it is one op with a `product` per output
+/// (`nasapower/daily@2` is `nasapower/daily@1`, `sentinel2/l2a@2` is `sentinel2/l2a@1`).
+pub fn by_product(op: &str) -> Option<&'static str> {
+    match op {
+        "nasapower/daily@2" => Some("nasapower/daily@1"),
+        op => crate::spectral::Mission::of_bands_op(op)
+            .map(|m| m.op())
+            .or_else(|| native(op).map(|s| s.one)),
+    }
+}
+
+/// The param that picks an output of `op`, when it is one op with a param per output:
+/// `product` for the engine's, a plugin's own otherwise.
+fn picker(op: &str) -> Option<&'static str> {
+    match native(op) {
+        Some(s) => Some(s.param),
+        None => by_product(op).map(|_| "product"),
     }
 }
 
@@ -71,11 +118,15 @@ fn one(node: &Node, output: &str) -> Node {
     out.id = format!("{}.{output}", node.id);
     match node.op.as_str() {
         "openmeteo/daily@1" => out.op = format!("openmeteo/{output}@1"),
-        "nasapower/daily@2" => {
-            out.op = "nasapower/daily@1".to_string();
-            out.params.insert("product".into(), json!(output));
+        op => {
+            out.op = by_product(op)
+                .expect("an op with several outputs")
+                .to_string();
+            out.params.insert(
+                picker(op).expect("a param per output").into(),
+                json!(output),
+            );
         }
-        _ => unreachable!("an op with several outputs"),
     }
     out
 }
@@ -86,17 +137,18 @@ pub fn split(node: &Node) -> Result<Option<Vec<(&'static str, Node)>>, Error> {
     let Some(outputs) = of(&node.op) else {
         return Ok(None);
     };
-    if node.op == "nasapower/daily@2" && node.params.contains_key("product") {
+    if let Some(param) = picker(&node.op).filter(|p| node.params.contains_key(*p)) {
         return Err(error(
             Code::InvalidParam,
-            "/params/product",
+            &format!("/params/{param}"),
             format!(
-                "`{}` gives every product as an output, so it has no `product`",
+                "`{}` gives every {param} as an output, so it has no `{param}`",
                 node.op
             ),
             format!(
-                "drop `product` and read the output you want, e.g. `{}.rain`",
-                node.id
+                "drop `{param}` and read the output you want, e.g. `{}.{}`",
+                node.id,
+                outputs.first().map_or("rain", |o| o.name)
             ),
         ));
     }

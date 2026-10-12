@@ -1,0 +1,36 @@
+# Which part of the vineyard runs short of water in summer? ECOSTRESS's evaporative stress index
+# (actual over potential evapotranspiration, 70 m) over a vineyard of La Mancha, July and August
+# 2025: about 1 where the vines have the water they want, towards 0 under stress. Each overpass is a
+# time; the summer's mean per pixel shows the dry patches, and the mean over the field per
+# overpass shows when. Also its actual evapotranspiration, mm/d. Needs a free NASA Earthdata
+# login (EARTHDATA_TOKEN).
+ir: agrotwin/1
+nodes:
+  # An irrigated vineyard of 4.9 ha near Tomelloso (Ciudad Real), declared as vineyard for the CAP
+  # (SIGPAC's declared crops).
+  - id: vineyard
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-3.050289, 39.15005], [-3.051497, 39.151394], [-3.051647, 39.151563], [-3.051439, 39.151674], [-3.050912, 39.151958], [-3.049223, 39.152866], [-3.049171, 39.152898], [-3.048592, 39.15199], [-3.048275, 39.151492], [-3.048139, 39.151278], [-3.04851, 39.151066], [-3.048528, 39.151056], [-3.048546, 39.151045], [-3.048717, 39.150948], [-3.048826, 39.150886], [-3.048833, 39.150882], [-3.049516, 39.150492], [-3.050218, 39.150091], [-3.050289, 39.15005]]] }
+  - id: esi
+    op: ecostress/v2@1
+    inputs: [vineyard]
+    params: { product: esi, start: "2025-07-01", end: "2025-08-31" }
+  - id: et
+    op: ecostress/v2@1
+    inputs: [vineyard]
+    params: { product: et, start: "2025-07-01", end: "2025-08-31" }
+  # The summer's mean stress, pixel by pixel.
+  - id: summer_esi
+    op: core/composite@1
+    inputs: [esi]
+    params: { stat: mean }
+  # When: the mean over the field per overpass.
+  - id: esi_by_overpass
+    op: core/zonal_stats@1
+    inputs: [esi, vineyard]
+    params: { stat: mean }
+  - id: et_by_overpass
+    op: core/zonal_stats@1
+    inputs: [et, vineyard]
+    params: { stat: mean }

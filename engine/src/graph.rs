@@ -217,6 +217,13 @@ pub struct Session {
     specs: HashMap<String, Spec>,
     /// The canonical value of each setting added, for the params wired from it.
     values: HashMap<String, Value>,
+    /// The twin's CRS (`crs:`, canonical), `None` for `auto`: see [`crate::align`].
+    crs: Option<String>,
+    /// The reprojections the engine put before each node whose inputs were in other CRSs, by
+    /// node id: [`Session::lower`] writes them into the graph that runs.
+    adapters: HashMap<String, crate::align::Adapters>,
+    /// The sources that read in the twin's CRS because they were given none.
+    filled: std::collections::HashSet<String>,
 }
 
 impl Session {
@@ -226,6 +233,9 @@ impl Session {
             plugins: std::sync::Arc::new(Registry::new()),
             specs: HashMap::new(),
             values: HashMap::new(),
+            crs: None,
+            adapters: HashMap::new(),
+            filled: Default::default(),
         }
     }
 
@@ -237,6 +247,9 @@ impl Session {
             plugins,
             specs: HashMap::new(),
             values: HashMap::new(),
+            crs: None,
+            adapters: HashMap::new(),
+            filled: Default::default(),
         }
     }
 
@@ -254,6 +267,19 @@ impl Session {
     /// The spec of a node already added.
     pub fn spec(&self, id: &str) -> Option<&Spec> {
         self.specs.get(id)
+    }
+
+    /// The same session computing in the twin's `crs` (any spelling [`graph_crs`] reads).
+    pub fn with_crs(mut self, crs: Option<&str>) -> Result<Self, Error> {
+        self.crs = graph_crs(crs)?;
+        Ok(self)
+    }
+
+    /// `graph` as it runs: each node's sources in the twin's CRS and the reprojections the engine
+    /// put before the nodes whose inputs were in other CRSs, as `core/reproject@1` nodes
+    /// (`<node>~crs<input>`) just before them. The nodes must all have been added.
+    pub fn lower(&self, graph: &Graph) -> Graph {
+        crate::align::lower(graph, self.crs.as_deref(), &self.filled, &self.adapters)
     }
 
     /// Adds a node, inferring its spec, or says what is wrong with it. A failed add leaves the
@@ -277,7 +303,15 @@ impl Session {
     /// [`Session::add`] for a node whose params are all values.
     fn add_plain(&mut self, node: &Node) -> Result<Added, Error> {
         let (node, normalized) = normalize_node(node)?;
-        let node = &node;
+        let takes_crs = self.crs.is_some()
+            && crate::connectors::is_connector(&node.op)
+            && crate::describe::op_with(&self.plugins, &node.op)
+                .is_some_and(|o| o.param_names().contains(&"crs"));
+        let filled = crate::align::in_crs(&node, self.crs.as_deref(), takes_crs);
+        if filled != node {
+            self.filled.insert(node.id.clone());
+        }
+        let node = &filled;
         if self.specs.contains_key(&node.id) {
             return Err(error(
                 Code::DuplicateNodeId,
@@ -314,6 +348,9 @@ impl Session {
         }
         if let Some(parts) = crate::outputs::split(node)? {
             return self.add_outputs(node, parts, normalized);
+        }
+        if let Some(n) = crate::narrow::of(&node.op) {
+            return self.add_narrow(node, n, normalized);
         }
         let plugin = self.plugins.get(&node.op).cloned();
         let arity = match (describe::builtin(&node.op), &plugin) {
@@ -379,10 +416,21 @@ impl Session {
         if describe::builtin(&node.op).is_some() && !crate::code::is_code(&node.op) {
             check_params(node)?;
         }
+        // A run writes a shape input as the `boundary` param (`shape::lower`): the inputs after
+        // it moved up one port. A node that still has a shape input was not lowered.
+        let lowered = (!shape::is_shape_op(&node.op)
+            && node.params.get("boundary").is_some_and(Value::is_object)
+            && !inputs.iter().any(|s| s.kind == Kind::Shape))
+        .then(|| (0..8).find(|&k| shape::takes_shape(&node.op, k)))
+        .flatten();
         for (j, spec) in inputs.iter().enumerate() {
-            let want = shape::takes_shape(&node.op, j);
+            let port = match lowered {
+                Some(k) if j >= k => j + 1,
+                _ => j,
+            };
+            let want = shape::takes_shape(&node.op, port);
             let have = spec.kind == Kind::Shape;
-            if want != have && !shape::takes_either(&node.op, j) {
+            if want != have && !shape::takes_either(&node.op, port) {
                 let name = &node.inputs[j];
                 let (detail, fix) = if have {
                     (
@@ -407,11 +455,14 @@ impl Session {
             }
             // A shape is areas, lines or points, and each port says which it takes.
             if have {
-                let (dim, want) = (shape::dim_of(spec), shape::accepts(&node.op, j));
+                let (dim, want) = (shape::dim_of(spec), shape::accepts(&node.op, port));
                 if !want.contains(&dim) {
                     return Err(shape::wrong_dim(&node.op, j, &node.inputs[j], dim, want));
                 }
             }
+        }
+        if let Some(plan) = crate::align::plan(node, &inputs, self.crs.as_deref()) {
+            return self.add_aligned(node, plan, normalized);
         }
         let spec = match node.op.as_str() {
             op if shape::is_shape_op(op) => {
@@ -419,6 +470,7 @@ impl Session {
                 shape::infer(node, &inputs)?
             }
             "core/mask@1" => infer_mask(node, &inputs)?,
+            "core/rasterize@1" => infer_rasterize(node, &inputs, &self.catalog)?,
             op if crate::connectors::is_connector(op) && inputs.len() == 1 => {
                 let op = plugin.as_ref().expect("a connector is registered");
                 check_names(
@@ -488,6 +540,7 @@ impl Session {
             }
             "core/expr@1" => infer_expr(node, &inputs)?,
             "core/where@1" => infer_where(node, &inputs)?,
+            "core/spectral_index@1" => infer_spectral_index(node, &inputs)?,
             "core/clip@1" => infer_clip(node, inputs[0])?,
             "core/aggregate@1" => self.infer_aggregate(node, &inputs)?,
             "core/composite@1" => infer_composite(node, inputs[0])?,
@@ -512,6 +565,79 @@ impl Session {
             normalized,
             outputs: Default::default(),
         })
+    }
+
+    /// Adds `node` with the reprojections of `plan` before it: each one a `core/reproject@1`
+    /// node of its own, then the node reading them. An error in a reprojection points at the
+    /// input it moves; a failed add leaves the session unchanged.
+    fn add_aligned(
+        &mut self,
+        node: &Node,
+        plan: crate::align::Adapters,
+        normalized: std::collections::BTreeMap<String, Rewrite>,
+    ) -> Result<Added, Error> {
+        let before = (self.specs.clone(), self.adapters.clone());
+        let result = (|| {
+            for (j, adapter) in &plan.nodes {
+                self.add_plain(adapter)
+                    .map_err(|e| crate::align::blame(e, *j, &node.inputs[*j]))?;
+            }
+            let mut added = self.add_plain(&plan.rewired(node))?;
+            added.normalized = normalized;
+            added.reference = node.id.clone();
+            Ok(added)
+        })();
+        match result {
+            Ok(added) => {
+                self.adapters.insert(node.id.clone(), plan);
+                Ok(added)
+            }
+            Err(e) => {
+                (self.specs, self.adapters) = before;
+                Err(e)
+            }
+        }
+    }
+
+    /// Adds a node of a narrow op ([`crate::narrow`]) as its general op, under its own id; an
+    /// error names the narrow op.
+    fn add_narrow(
+        &mut self,
+        node: &Node,
+        narrow: &crate::narrow::Narrow,
+        normalized: std::collections::BTreeMap<String, Rewrite>,
+    ) -> Result<Added, Error> {
+        if node.op == "core/interpolate@1" {
+            if let Some(s) = node.inputs.first().and_then(|i| self.specs.get(i)) {
+                if s.kind == Kind::Reduce {
+                    return Err(error(
+                        Code::WrongInputKind,
+                        "/inputs/0",
+                        format!("`{}` is a result per zone, not points", node.inputs[0]),
+                        "put it back on the map with core/zones_to_map@1 (`[per_zone, zones]`)",
+                    ));
+                }
+            }
+        }
+        let base = describe::builtin(narrow.base).or_else(|| {
+            describe::connector_ops()
+                .iter()
+                .find(|o| o.op == narrow.base)
+        });
+        if let Some(base) = base {
+            let allowed: Vec<&str> = base
+                .param_names()
+                .into_iter()
+                .filter(|p| !narrow.fixed.iter().any(|(k, _)| k == p))
+                .collect();
+            check_names(node, &allowed)?;
+        }
+        let mut added = self.add_plain(&narrow.widen(node)).map_err(|mut e| {
+            e.detail = e.detail.replace(narrow.base, narrow.op);
+            e
+        })?;
+        added.normalized = normalized;
+        Ok(added)
     }
 
     /// Adds a node whose op is a flow ([`crate::flow`]): its inputs fit the flow's ports, its
@@ -723,6 +849,12 @@ impl Session {
     /// Adds every node of a graph in dependency order and returns the specs by node id. Errors
     /// point into the graph (`/nodes/{i}/...`). The graph must already pass `ir::load`.
     pub fn add_graph(&mut self, graph: &Graph) -> Result<HashMap<String, Spec>, Error> {
+        if graph.crs.is_some() {
+            self.crs = graph_crs(graph.crs.as_deref()).map_err(|mut e| {
+                e.r#where = "/crs".to_string();
+                e
+            })?;
+        }
         let index: HashMap<&str, usize> = graph
             .nodes
             .iter()
@@ -913,6 +1045,7 @@ fn check_points(crs: Option<&str>, has_grid: bool, points: &[Point]) -> Result<(
 /// the settings are dropped: what plans, keys and runs read. [`normalize_written`] keeps them.
 pub fn normalize_graph(graph: &Graph) -> Result<Graph, Error> {
     let mut out = crate::setting::unwire(graph)?;
+    out.crs = written_crs(graph)?;
     for node in out.nodes.iter_mut() {
         let i = graph
             .nodes
@@ -935,6 +1068,7 @@ pub fn normalize_graph(graph: &Graph) -> Result<Graph, Error> {
 pub fn normalize_written(graph: &Graph) -> Result<Graph, Error> {
     crate::setting::unwire(graph)?;
     let mut out = graph.clone();
+    out.crs = written_crs(graph)?;
     for (i, node) in out.nodes.iter_mut().enumerate() {
         let (canonical, _) = normalize_node(node).map_err(|mut e| {
             e.r#where = format!("/nodes/{i}{}", e.r#where);
@@ -943,6 +1077,30 @@ pub fn normalize_written(graph: &Graph) -> Result<Graph, Error> {
         *node = canonical;
     }
     Ok(out)
+}
+
+/// The twin's CRS (`crs:`) read from any spelling: `auto` (any case, or nothing) is `None`, an
+/// EPSG code is written `EPSG:<code>`. Errors point at `/params/crs` (callers move them).
+pub fn graph_crs(text: Option<&str>) -> Result<Option<String>, Error> {
+    match text.map(str::trim) {
+        None => Ok(None),
+        Some(t) if t.eq_ignore_ascii_case("auto") || t.is_empty() => Ok(None),
+        Some(t) => crs_canonical(t).map(Some).map_err(|mut e| {
+            e.fix = vec![
+                "write the CRS as an EPSG code (`EPSG:25830`, or just `25830`), or `auto` for the field's UTM zone"
+                    .to_string(),
+            ];
+            e
+        }),
+    }
+}
+
+/// `crs:` of `graph` as it is saved: canonical, and left out when it is `auto`.
+fn written_crs(graph: &Graph) -> Result<Option<String>, Error> {
+    graph_crs(graph.crs.as_deref()).map_err(|mut e| {
+        e.r#where = "/crs".to_string();
+        e
+    })
 }
 
 /// One parameter that was rewritten, for the client to see how it was understood.
@@ -960,6 +1118,12 @@ pub fn normalize_node(
     node: &Node,
 ) -> Result<(Node, std::collections::BTreeMap<String, Rewrite>), Error> {
     let mut out = node.clone();
+    out.note = node
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(String::from);
     let mut changed = std::collections::BTreeMap::new();
     // A wired param is written `{from: <id>}`; its value is read where it is put in.
     let mut wires = Vec::new();
@@ -997,7 +1161,29 @@ pub fn normalize_node(
             ));
         }
     }
-    let (mut out, changed) = normalize_values(out, changed)?;
+    // A narrow op's words are its general op's ([`crate::narrow`]).
+    let narrow = crate::narrow::of(&out.op);
+    if let Some(n) = narrow {
+        n.check(&out)?;
+        out = n.widen(&out);
+    }
+    let (mut out, mut changed) = normalize_values(out, changed)?;
+    if let Some(n) = narrow {
+        out = n.narrow(&out);
+    }
+    // A formula names its inputs one way: `nir` for `sentinel2.nir` when no other input has a `nir`.
+    if out.op == "core/expr@1" {
+        if let Some(Value::String(from)) = out.params.get("expr") {
+            if let Ok(to) = crate::expr::Expr::canonical(from, &out.inputs) {
+                if *from != to {
+                    let from = from.clone();
+                    out.params
+                        .insert("expr".to_string(), Value::String(to.clone()));
+                    changed.insert("expr".to_string(), Rewrite { from, to });
+                }
+            }
+        }
+    }
     for (key, id) in wires {
         out.params.insert(key, serde_json::json!({ "from": id }));
     }
@@ -1083,6 +1269,11 @@ fn normalize_values(
                 let w = word(&t);
                 let canonical = points::point_method_word(&w).map_or(w, str::to_string);
                 set(&mut out, "method", canonical);
+            }
+        }
+        "core/spectral_index@1" => {
+            if let Some(t) = text(&out, "index") {
+                set(&mut out, "index", word(&t));
             }
         }
         "core/sample@1" => {
@@ -1218,8 +1409,15 @@ fn normalize_values(
                     set(&mut out, "orbit", orbit.name().to_string());
                 }
             }
+            // MODIS's `product: LST` is `lst_day`, ECOSTRESS's `ETdaily` is `et`.
+            if let Some(family) = crate::gridded::Family::of_op(op) {
+                let layer = family.layer_of(&out.params)?;
+                if text(&out, "product").is_some() {
+                    set(&mut out, "product", layer.name.to_string());
+                }
+            }
             // HLS's `sensor: S30` is `sentinel2`, `Landsat` is `landsat`.
-            if op == "hls/v2@1" {
+            if op == "hls/v2@1" || op == "hls/v2@2" {
                 let sensor = crate::spectral::Sensor::of(&out.params)?;
                 if text(&out, "sensor").is_some() {
                     set(&mut out, "sensor", sensor.name().to_string());
@@ -1279,6 +1477,44 @@ fn normalize_values(
             if let Some(t) = text(&out, "stat") {
                 let w = crate::rasterops::focal_stat_word(&t);
                 set(&mut out, "stat", stats::stat_word(&w));
+            }
+        }
+        "core/rasterize@1" => {
+            // `values: "3, 8"` and `values: 3` are the list `[3, 8]` and `[3]`.
+            let to = match out.params.get("values") {
+                Some(Value::String(t)) => t
+                    .split([',', ';'])
+                    .map(|x| x.trim().parse::<f64>().ok())
+                    .collect::<Option<Vec<_>>>()
+                    .map(|v| Value::Array(v.into_iter().map(number_value).collect())),
+                Some(Value::Number(n)) => Some(Value::Array(vec![Value::Number(n.clone())])),
+                _ => None,
+            };
+            if let Some(to) = to {
+                let from = out.params["values"].clone();
+                changed.insert(
+                    "values".to_string(),
+                    Rewrite {
+                        from: from
+                            .as_str()
+                            .map_or_else(|| from.to_string(), str::to_string),
+                        to: to.to_string(),
+                    },
+                );
+                out.params.insert("values".to_string(), to);
+            }
+            if let Some(t) = text(&out, "units") {
+                if t.trim() != t {
+                    changed.insert(
+                        "units".to_string(),
+                        Rewrite {
+                            from: t.clone(),
+                            to: t.trim().to_string(),
+                        },
+                    );
+                    out.params
+                        .insert("units".to_string(), Value::String(t.trim().to_string()));
+                }
             }
         }
         "core/strips@1" => {
@@ -1795,6 +2031,68 @@ fn infer_expr(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
     })
 }
 
+/// `core/spectral_index@1`: an index of the bands connected, each found by its variable
+/// ([`crate::spectral::index_inputs`]), in any order.
+fn infer_spectral_index(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
+    check_params(node)?;
+    let index = crate::spectral::index_of(&node.params)?;
+    for (j, spec) in inputs.iter().enumerate() {
+        if !spec
+            .variable
+            .as_deref()
+            .is_some_and(|v| v.ends_with("_reflectance"))
+        {
+            return Err(error(
+                Code::WrongInputKind,
+                &format!("/inputs/{j}"),
+                format!("`{}` is not a band of surface reflectance", node.inputs[j]),
+                "connect a band output of a satellite node, e.g. `s2.red`",
+            ));
+        }
+    }
+    let variables: Vec<Option<&str>> = inputs.iter().map(|s| s.variable.as_deref()).collect();
+    match crate::spectral::index_inputs(index, &variables) {
+        Ok(_) => {}
+        Err(Ok(band)) => {
+            let from = node.inputs[0].split_once('.').map_or("s2", |(n, _)| n);
+            return Err(error(
+                Code::WrongArity,
+                "/inputs",
+                format!(
+                    "{} needs the {band} band, and none of the inputs is it",
+                    index.title()
+                ),
+                format!("connect `{from}.{band}` too"),
+            ));
+        }
+        Err(Err(j)) => {
+            return Err(error(
+                Code::WrongArity,
+                &format!("/inputs/{j}"),
+                format!(
+                    "{} does not use `{}`: it is computed from {}",
+                    index.title(),
+                    node.inputs[j],
+                    index.bands().join(", ")
+                ),
+                "disconnect it",
+            ));
+        }
+    }
+    let shared = unify_inputs(inputs)?;
+    Ok(Spec {
+        variable: Some(index.variable()),
+        units: "1".to_string(),
+        kind: Kind::Pointwise,
+        freq: shared.freq,
+        crs: shared.crs,
+        resolution: shared.resolution,
+        bbox: shared.bbox,
+        points: shared.points,
+        shape: None,
+    })
+}
+
 fn infer_where(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
     check_params(node)?;
     let (cond, a, b) = (
@@ -1936,6 +2234,142 @@ fn infer_mask(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
     Ok(Spec {
         kind: Kind::Pointwise,
         ..layer.clone()
+    })
+}
+
+/// The value of each polygon of `core/rasterize@1`, in the order of its shape's polygons.
+pub(crate) fn rasterize_values(v: &Value) -> Result<Vec<f64>, Error> {
+    let bad = || {
+        error(
+            Code::InvalidParam,
+            "/params/values",
+            format!("`{v}` is not a list of numbers"),
+            "write `values: [3, 8, 4]`, one number for each polygon of the shape, in its order",
+        )
+    };
+    let values: Vec<f64> = match v {
+        Value::Array(items) => items.iter().map(Value::as_f64).collect::<Option<_>>(),
+        Value::Number(n) => n.as_f64().map(|x| vec![x]),
+        _ => None,
+    }
+    .ok_or_else(bad)?;
+    if values.is_empty() || values.iter().any(|x| !x.is_finite()) {
+        return Err(bad());
+    }
+    Ok(values)
+}
+
+/// `core/rasterize@1`: each polygon of a shape painted with its own value on the grid of a
+/// layer, nodata outside them. The shape is its second input, or (once [`shape::lower`] has run)
+/// its `boundary` param.
+fn infer_rasterize(node: &Node, inputs: &[&Spec], catalog: &Catalog) -> Result<Spec, Error> {
+    check_params(node)?;
+    let shape =
+        match (inputs.get(1), node.params.get("boundary")) {
+            (Some(_), Some(_)) => {
+                return Err(error(
+                    Code::InvalidParam,
+                    "/params/boundary",
+                    "`boundary` and the connected shape both say what to paint",
+                    "drop `boundary`, or disconnect the shape",
+                ))
+            }
+            (Some(spec), None) => spec.shape.clone().expect("a shape has its geometry"),
+            (None, Some(b)) => b.clone(),
+            (None, None) => return Err(error(
+                Code::WrongArity,
+                "/inputs",
+                "`core/rasterize@1` needs the polygons to paint",
+                "connect a shape as its second input, each polygon one area (a soil unit, a zone)",
+            )),
+        };
+    let (boundary, _) = crate::field::Boundary::read(&shape).map_err(|why| {
+        error(
+            Code::InvalidParam,
+            "/params/boundary",
+            why,
+            "draw the polygons as a GeoJSON Polygon or MultiPolygon in WGS 84",
+        )
+    })?;
+    let Some(v) = node.params.get("values") else {
+        return Err(error(
+            Code::InvalidParam,
+            "/params/values",
+            "`core/rasterize@1` needs the value of each polygon",
+            "set `values: [3, 8, 4]`, one number for each polygon, in the shape's order",
+        ));
+    };
+    let values = rasterize_values(v)?;
+    let n = boundary.polygons.len();
+    if values.len() != n {
+        return Err(error(
+            Code::InvalidParam,
+            "/params/values",
+            format!(
+                "`values` has {} numbers and the shape {n} polygon{}",
+                values.len(),
+                if n == 1 { "" } else { "s" }
+            ),
+            format!("write one value for each of the {n} polygons, in the shape's order"),
+        ));
+    }
+    // A catalog variable (a soil's texture class) gives the values its meaning and its units.
+    let variable = optional_str(node, "variable")?;
+    let var = match variable {
+        Some(alias) => Some(catalog.get(alias).ok_or_else(|| {
+            error(
+                Code::UnknownVariable,
+                "/params/variable",
+                format!("`{alias}` is not in the catalog"),
+                "use a catalog alias (see catalog/variables.yaml) or drop `variable`",
+            )
+        })?),
+        None => None,
+    };
+    let units = match (optional_str(node, "units")?, var) {
+        (Some(u), _) => u,
+        (None, Some(v)) => v.units.as_str(),
+        (None, None) => "1",
+    };
+    let parsed = Unit::parse(units).map_err(|e| unit_error("/params/units", e))?;
+    if let (Some(alias), Some(v)) = (variable, var) {
+        let expected = Unit::parse(&v.units).map_err(|e| unit_error("/params/units", e))?;
+        if !parsed.compatible(&expected) {
+            return Err(error(
+                Code::UnitMismatch,
+                "/params/units",
+                format!("`{alias}` is measured in {}, not `{units}`", v.units),
+                format!("use units compatible with `{}`, or drop `units`", v.units),
+            ));
+        }
+    }
+    let layer = inputs[0];
+    let (Some(_), Some(_), Some(_)) = (&layer.crs, &layer.resolution, &layer.bbox) else {
+        return Err(error(
+            Code::Misaligned,
+            "/inputs/0",
+            format!("`{}` is not a map on a grid", node.inputs[0]),
+            "connect a map (a grid with `crs`, `resolution` and `bbox`) whose grid to paint on",
+        ));
+    };
+    if layer.points.is_some() {
+        return Err(error(
+            Code::Misaligned,
+            "/inputs/0",
+            format!("`{}` is points, not a map on a grid", node.inputs[0]),
+            "connect a map whose grid to paint on",
+        ));
+    }
+    Ok(Spec {
+        variable: variable.map(str::to_string),
+        units: units.to_string(),
+        kind: Kind::Pointwise,
+        freq: None,
+        crs: layer.crs.clone(),
+        resolution: layer.resolution.clone(),
+        bbox: layer.bbox,
+        points: None,
+        shape: None,
     })
 }
 
@@ -3587,6 +4021,7 @@ mod tests {
             inputs: inputs.iter().map(|s| (*s).to_string()).collect(),
             params: params.as_object().cloned().unwrap_or_default(),
             steps: None,
+            note: None,
         }
     }
 
@@ -3605,6 +4040,17 @@ mod tests {
             s.add(&constant(id, units)).unwrap();
         }
         s
+    }
+
+    #[test]
+    fn a_note_is_kept_trimmed_and_a_blank_one_dropped() {
+        let mut n = constant("a", "mm");
+        n.note = Some("  Rain at the gauge.\n".into());
+        let (out, changed) = normalize_node(&n).unwrap();
+        assert_eq!(out.note.as_deref(), Some("Rain at the gauge."));
+        assert!(!changed.contains_key("note"));
+        n.note = Some(" \n ".into());
+        assert_eq!(normalize_node(&n).unwrap().0.note, None);
     }
 
     #[test]
@@ -3833,12 +4279,14 @@ mod tests {
     fn an_op_of_a_plugin_that_is_not_installed_says_what_to_install() {
         let node = Node {
             id: "n".into(),
-            op: "hydraulics/layout@1".into(),
+            op: "soil/texture_class@1".into(),
             ..Node::default()
         };
         let err = normalize_node(&node).unwrap_err();
         assert_eq!(err.code, Code::UnknownOp);
+        assert!(err.detail.contains("`aquacrop`"), "{}", err.detail);
         assert!(
+            err.fix[0].contains("agrotwin plugin install aquacrop"),
             "{:?}",
             err.fix
         );

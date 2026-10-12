@@ -1,0 +1,5 @@
+ir: agrotwin/1
+# a word that names no CRS: the fix says to write an EPSG code or `auto`
+crs: utm
+nodes:
+  - { id: a, op: core/const@1, params: { value: 1 } }

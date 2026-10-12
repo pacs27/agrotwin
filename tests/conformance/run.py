@@ -115,10 +115,7 @@ def rust_outcome(graph_file: Path, binary: str = "twin-check") -> dict:
         check=False,
     )
     if done.returncode != 0:
-        return {
-            "valid": False,
-            "error": {"code": "RunnerFailure", "where": done.stderr.strip()},
-        }
+        return {"valid": False, "error": {"code": "RunnerFailure", "where": done.stderr.strip()}}
     return json.loads(done.stdout)
 
 
@@ -449,8 +446,15 @@ def run_case(case: Path, impl: str = "python") -> str | None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the conformance suite.")
     parser.add_argument("--impl", choices=sorted(IMPLS), default="python")
-    impl = parser.parse_args(argv).impl
-    cases = sorted(p for p in CASES.iterdir() if p.is_dir())
+    parser.add_argument(
+        "--cases",
+        type=Path,
+        default=CASES,
+        help="a folder of cases of its own (a plugin's, read from the plugins folder)",
+    )
+    args = parser.parse_args(argv)
+    impl = args.impl
+    cases = sorted(p for p in args.cases.expanduser().iterdir() if p.is_dir())
     if not cases:
         print("no conformance cases found")
         return 1

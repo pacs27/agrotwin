@@ -284,6 +284,7 @@ tw.network.elevation = tw.dem.elevation.on(tw.network.nodes)
 tw.demand = (tw.etc / 0.9).per_zone(tw.network.sectors)                  # liters/day per sector
 tw.schedule  = tw.demand / tw.network.sectors.nominal_flow       # hours per sector
 
+sim = model("epanet/solve")(network=tw.network, schedule=tw.schedule)
 tw.actual_irrigation = (sim.emitter_flow * tw.schedule).on(tw.grid)      # mm/day per pixel
 
 tw.pressure = sim.pressure

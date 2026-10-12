@@ -21,10 +21,11 @@ nodes:
   - { id: rate, op: core/const@1, params: { value: 1.5, units: L/ha } }
   # Each Sentinel-2 pixel is 10 m x 10 m.
   - { id: pixel_area, op: core/const@1, params: { value: 100, units: m2 } }
-  - id: ndvi
-    op: sentinel2/ndvi@1
+  - id: ndvi_bands
+    op: sentinel2/l2a@2
     inputs: [paddock]
     params: { start: "2022-06-20", end: "2022-06-30", cloud_max: 20 }
+  - { id: ndvi, op: core/spectral_index@1, inputs: [ndvi_bands.nir, ndvi_bands.red], params: { index: ndvi } }
   # The greenest each pixel was: a weed seen once counts.
   - id: greenest
     op: core/composite@1
@@ -49,9 +50,9 @@ nodes:
     params: { expr: "everywhere * near_weeds" }
   # The share of the paddock sprayed.
   - id: sprayed_share
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [near_weeds, paddock]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }
   - id: per_pixel
     op: core/expr@1
     inputs: [weed_rate, pixel_area]
@@ -61,9 +62,9 @@ nodes:
     inputs: [per_pixel]
     params: { to: L }
   - id: total
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [per_pixel_l, paddock]
-    params: { dim: space, to: zones, stat: sum }
+    params: { stat: sum }
 # Two ways to take `weed_rate` to the field, written into `prescriptions/` next to this file
 # every Monday when the twin runs (`agrotwin run`); in the editor select an output and press
 # Download. For the boom sprayer, a Shapefile of 24 m cells (half of a 48 m boom: a smaller cell

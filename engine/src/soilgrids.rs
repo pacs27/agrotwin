@@ -324,6 +324,7 @@ mod tests {
             inputs: vec![],
             params: params(json!({"product": " Clay fraction ", "depth": "0 - 30 cm"})),
             steps: None,
+            note: None,
         };
         let mut changed = BTreeMap::new();
         normalize(&mut node, &mut changed).unwrap();

@@ -11,33 +11,25 @@ nodes:
     params:
       geometry: { type: Polygon, coordinates: [[[2.31, 41.955], [2.43, 41.955], [2.43, 42.005], [2.31, 42.005], [2.31, 41.955]]] }
   # The green and near-infrared bands of the same images, as reflectance; NDWI from them below.
-  - id: ndwi_2022_green
-    op: sentinel2/l2a@1
+  - id: s2
+    op: sentinel2/l2a@2
     inputs: [area]
-    params: { product: green, start: "2022-04-01", end: "2022-04-30", cloud_max: 30 }
-  - id: ndwi_2022_nir
-    op: sentinel2/l2a@1
-    inputs: [area]
-    params: { product: nir, start: "2022-04-01", end: "2022-04-30", cloud_max: 30 }
+    params: { start: "2022-04-01", end: "2022-04-30", cloud_max: 30 }
   # NDWI from the two bands, from -1 to 1.
   - id: ndwi_2022
     op: core/expr@1
-    inputs: [ndwi_2022_green, ndwi_2022_nir]
-    params: { expr: "(ndwi_2022_green - ndwi_2022_nir) / (ndwi_2022_green + ndwi_2022_nir)" }
+    inputs: [s2.green, s2.nir]
+    params: { expr: "(s2.green - s2.nir) / (s2.green + s2.nir)" }
   # The green and near-infrared bands of the same images, as reflectance; NDWI from them below.
-  - id: ndwi_2024_green
-    op: sentinel2/l2a@1
+  - id: s2_2
+    op: sentinel2/l2a@2
     inputs: [area]
-    params: { product: green, start: "2024-03-01", end: "2024-03-31", cloud_max: 30 }
-  - id: ndwi_2024_nir
-    op: sentinel2/l2a@1
-    inputs: [area]
-    params: { product: nir, start: "2024-03-01", end: "2024-03-31", cloud_max: 30 }
+    params: { start: "2024-03-01", end: "2024-03-31", cloud_max: 30 }
   # NDWI from the two bands, from -1 to 1.
   - id: ndwi_2024
     op: core/expr@1
-    inputs: [ndwi_2024_green, ndwi_2024_nir]
-    params: { expr: "(ndwi_2024_green - ndwi_2024_nir) / (ndwi_2024_green + ndwi_2024_nir)" }
+    inputs: [s2_2.green, s2_2.nir]
+    params: { expr: "(s2_2.green - s2_2.nir) / (s2_2.green + s2_2.nir)" }
   - id: april_2022
     op: core/composite@1
     inputs: [ndwi_2022]
@@ -60,10 +52,10 @@ nodes:
     inputs: [water_2022, water_2024]
     params: { expr: "water_2022 * (1 - water_2024)" }
   - id: share_2022
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [water_2022, area]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }
   - id: share_2024
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [water_2024, area]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }

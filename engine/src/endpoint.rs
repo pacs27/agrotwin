@@ -90,7 +90,10 @@ const OPTIONS: &[(&str, &[(&str, &str)])] = &[
         "csv",
         &[
             ("property", "text"),
-            ("steps", "`latest` (the step at `at`) or `all` (every step, with a `time` column)"),
+            (
+                "steps",
+                "`latest` (the step at `at`) or `all` (every step, with a `time` column)",
+            ),
         ],
     ),
     (
@@ -1124,33 +1127,35 @@ fn csv(
         .and_then(Value::as_str)
         .unwrap_or(&e.layer);
     // The place of each value, in WGS 84: points, or the centres of a grid's cells.
-    let places: Option<Vec<[f64; 2]>> = match (&spec.points, &spec.crs, &spec.bbox, &spec.resolution) {
-        _ if labels.is_some() => None,
-        (Some(points), Some(crs), _, _) => {
-            let mut xy: Vec<[f64; 2]> = points.iter().map(|p| [p[0], p[1]]).collect();
-            if epsg(crs).as_deref() != Some("EPSG:4326") {
-                to_wgs84(crs, &mut xy)?;
-            }
-            Some(xy)
-        }
-        (None, Some(crs), Some(bbox), Some(res)) => {
-            let g = Grid::new(bbox, res).map_err(|e| bad(e, "give the layer a whole-pixel bbox"))?;
-            let mut xy = Vec::with_capacity(g.width * g.height);
-            for row in 0..g.height {
-                for col in 0..g.width {
-                    xy.push([
-                        g.xmin + (col as f64 + 0.5) * g.res,
-                        g.ymax - (row as f64 + 0.5) * g.res,
-                    ]);
+    let places: Option<Vec<[f64; 2]>> =
+        match (&spec.points, &spec.crs, &spec.bbox, &spec.resolution) {
+            _ if labels.is_some() => None,
+            (Some(points), Some(crs), _, _) => {
+                let mut xy: Vec<[f64; 2]> = points.iter().map(|p| [p[0], p[1]]).collect();
+                if epsg(crs).as_deref() != Some("EPSG:4326") {
+                    to_wgs84(crs, &mut xy)?;
                 }
+                Some(xy)
             }
-            if epsg(crs).as_deref() != Some("EPSG:4326") {
-                to_wgs84(crs, &mut xy)?;
+            (None, Some(crs), Some(bbox), Some(res)) => {
+                let g = Grid::new(bbox, res)
+                    .map_err(|e| bad(e, "give the layer a whole-pixel bbox"))?;
+                let mut xy = Vec::with_capacity(g.width * g.height);
+                for row in 0..g.height {
+                    for col in 0..g.width {
+                        xy.push([
+                            g.xmin + (col as f64 + 0.5) * g.res,
+                            g.ymax - (row as f64 + 0.5) * g.res,
+                        ]);
+                    }
+                }
+                if epsg(crs).as_deref() != Some("EPSG:4326") {
+                    to_wgs84(crs, &mut xy)?;
+                }
+                Some(xy)
             }
-            Some(xy)
-        }
-        _ => None,
-    };
+            _ => None,
+        };
     let mut header: Vec<String> = Vec::new();
     if timed {
         header.push("time".into());
@@ -1162,11 +1167,21 @@ fn csv(
     }
     header.push(property.to_string());
     let mut out = String::new();
-    out.push_str(&header.iter().map(|h| field(h)).collect::<Vec<_>>().join(","));
+    out.push_str(
+        &header
+            .iter()
+            .map(|h| field(h))
+            .collect::<Vec<_>>()
+            .join(","),
+    );
     out.push_str("\r\n");
     let mut any_zone = false;
     for &k in &steps {
-        let time = if timed { Some(format_time(series.times[k])) } else { None };
+        let time = if timed {
+            Some(format_time(series.times[k]))
+        } else {
+            None
+        };
         let mut row = |cells: &[String]| {
             if let Some(t) = &time {
                 out.push_str(t);
@@ -1207,7 +1222,11 @@ fn csv(
             "ask for one of the zones the layer has",
         ));
     }
-    let time = if timed { None } else { steps.first().and_then(|&k| series.times.get(k).copied()) };
+    let time = if timed {
+        None
+    } else {
+        steps.first().and_then(|&k| series.times.get(k).copied())
+    };
     Ok(text_answer(out, "text/csv; charset=utf-8", time))
 }
 

@@ -256,6 +256,8 @@ mod tests {
         let renamed = G
             .replace("id: c", "id: diff")
             .replace("freq: daily}}\n- {id: b", "freq: P1D}}\n- {id: b");
+        // A note says what a node is for; it is not what it computes.
+        let renamed = renamed.replace("[a, b]}", "[a, b], note: 'Rain minus drainage'}");
         let again = keys(&renamed, &[("a", one.clone()), ("b", two.clone())]);
         assert_eq!(base["c"], again["diff"]);
         // A formula over renamed inputs, with other spaces and parentheses, is the same formula.

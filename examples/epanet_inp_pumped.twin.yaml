@@ -1,0 +1,44 @@
+# A network drawn in EPANET's own editor, pasted in as its .inp: a pond whose water stands at
+# 95 m, a pump that lifts 20 L/s by 50 m, and three hydrants on a 160 mm main and a 110 mm
+# branch, at the elevations the file gives (its coordinates are in ETRS89 / UTM 30N). Each
+# hydrant's pressure, and the flow in each pipe and through the pump. Near Córdoba.
+ir: agrotwin/1
+nodes:
+  - id: network
+    op: epanet/inp@1
+    params:
+      crs: EPSG:25830
+      text: |
+        [TITLE]
+        Pumped main
+        [JUNCTIONS]
+        ;ID  Elev  Demand
+        J0   95    0
+        J1   100   6
+        J2   105   6
+        J3   110   6
+        [RESERVOIRS]
+        POND 95
+        [PIPES]
+        ;ID  Node1  Node2  Length  Diameter  Roughness
+        P1   J0     J1     400     141       0.0015
+        P2   J1     J3     400     141       0.0015
+        P3   J1     J2     300     96.8      0.0015
+        [PUMPS]
+        PUMP POND J0 HEAD LIFT
+        [CURVES]
+        LIFT 20 50
+        [COORDINATES]
+        POND 340000 4195000
+        J0   340010 4195000
+        J1   340400 4195000
+        J2   340400 4195300
+        J3   340800 4195000
+        [VERTICES]
+        P3   340380 4195150
+        [OPTIONS]
+        Units LPS
+        Headloss D-W
+        [END]
+  - { id: pressure, op: epanet/nodes@1, inputs: [network], params: { quantity: pressure } }
+  - { id: flow, op: epanet/links@1, inputs: [network], params: { quantity: flow } }

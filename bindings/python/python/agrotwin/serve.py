@@ -5,7 +5,7 @@ engine's answer (or its error, with `fix`) as JSON. Nothing here knows what a un
 node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
 
     GET  /api/describe            ops, ports, params, catalog, units, triggers
-    POST /api/add      {graph}    the spec of every node and the twin's triggers, endpoints and scenarios
+    POST /api/add      {graph}    the spec of every node and the twin's triggers, endpoints, scenarios and scene
                                   canonical, and each group described as an op, or the first error
     POST /api/units    {like}     the units a layer in `like` converts to (of describe's choices)
     POST /api/plan     {graph}    the steps the engine would run, without reading data
@@ -64,7 +64,12 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
                                   (`crs`, `resolution`, `bbox`) and the `nodes` it fills: `[id]`,
                                   or one per band of a multi-band file (`id_red`, `id_green`,
                                   `id_nir`, or `id_b4` where GDAL does not name the band), each
-                                  kept as its own one-band file
+                                  kept as its own one-band file; `{id, filename, ticket}`
+                                  takes the file `/api/import/link` downloaded instead of `data`
+    POST /api/import/link {url}   downloads the GeoTIFF a link shares (a Google Drive, Dropbox,
+                                  OneDrive or SharePoint share link, `s3://`, `gs://` or any
+                                  `https://` address; `links.py`) and answers its `filename` and
+                                  the `ticket` that `/api/import` takes, within a day
     GET  /api/plugins             the plugins and whether each is on, `{plugins: [...], kept}`
     PUT  /api/plugins {name, enabled}
                                   turns a plugin on or off in ~/agrotwin/plugins.yaml and starts
@@ -121,7 +126,7 @@ from urllib.parse import unquote, urlsplit
 
 import yaml
 
-from . import _native, hub, plugin_set
+from . import _native, hub, links, plugin_set
 from . import models as models_
 from . import plugins as plugins_
 from .console import Console, workspace
@@ -137,12 +142,22 @@ EXAMPLES = next(
     ),
     None,
 )
+# The steps' built-in documentation (`docs/ops/<ns>/<name>.md`), wherever the examples are.
+OP_DOCS = next(
+    (
+        p
+        for p in (Path(__file__).parent / "docs", Path(__file__).parents[4] / "docs" / "ops")
+        if p.is_dir()
+    ),
+    None,
+)
 
 # What `/api/output` writes, and the extension of its files (trigger outputs say the same).
 _FILES = {"cog": "tif", "geojson": "geojson", "isoxml": "zip", "shp": "zip", "kml": "kml"}
 # What `/api/import` keeps, and the ids it keeps it for (a file name, and a node id).
 _RASTERS = (".tif", ".tiff")
 _ID = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_TICKET = re.compile(r"^[0-9a-f]{32}$")
 
 # GDAL's colour interpretation of a band, as the word that ends the id of its node.
 _COLOURS = {
@@ -218,6 +233,7 @@ class Server(ThreadingHTTPServer):
         models: str | Path | None = None,
         favourites: str | Path | None = None,
         examples: str | Path | None = None,
+        docs: list[str | Path] | None = None,
     ):
         # Made at launch: every request that changes or runs something carries it (`_has_token`).
         self.token = secrets.token_urlsafe(32)
@@ -255,6 +271,9 @@ class Server(ThreadingHTTPServer):
         self.favourites_file = Path(favourites) if favourites is not None else None
         # Example twins to start from (`examples/`); they are read, never written.
         self.examples = Path(examples) if examples is not None else None
+        # The steps' documentation, one Markdown file per op (`<ns>/<name>.md`): the first folder
+        # is the user's and the only one written (`PUT /api/opdoc`), the others are read after it.
+        self.docs = [Path(d) for d in docs or []]
         # The file an example opened as goes to on its first save; until then it is not a twin
         # of the folder, and `GET /api/twins` leaves it out.
         self._example_copy: Path | None = None
@@ -323,6 +342,7 @@ class Server(ThreadingHTTPServer):
             "triggers": twin.get("triggers", []),
             "endpoints": twin.get("endpoints", []),
             "scenarios": twin.get("scenarios", {}),
+            "scene": twin.get("scene", []),
             "groups": _native.groups(graph, self.plugins),
         }
 
@@ -662,6 +682,7 @@ class Server(ThreadingHTTPServer):
         if not isinstance(name, str) or not isinstance(enabled, bool):
             raise BadRequest(
                 "`name` is not a plugin name or `enabled` is not true or false",
+                'send `{"name": "epanet", "enabled": false}`',
             )
         try:
             plugin_set.set_one(name, enabled)
@@ -672,6 +693,79 @@ class Server(ThreadingHTTPServer):
         if self.relaunch is not None:
             threading.Thread(target=self._relaunch, daemon=True).start()
         return {"restarting": self.relaunch is not None, "plugins": plugin_set.enabled()}
+
+    def resources(self, _body) -> dict:
+        """What a run may use of this machine (threads, memory in bytes), what it has, the
+        defaults and what the user set (`set`, `None` for a default): the engine's Resources."""
+        return _native.resources()
+
+    def put_resources(self, body) -> dict:
+        """Keeps `threads` and `memory` (`"8GB"`, bytes, or `null` for the default) for every
+        run from the next one on; the engine reads and writes them."""
+        if not isinstance(body, dict) or not set(body) <= {"threads", "memory"}:
+            raise BadRequest(
+                "the body is not `threads` and `memory`",
+                'send `{"threads": 4, "memory": "8GB"}` (null for the default)',
+            )
+        try:
+            _native.set_resources(body.get("threads"), body.get("memory"))
+        except Exception as e:  # the engine says what it reads
+            detail, _, fix = str(e).partition("; fix: ")
+            raise BadRequest(detail, fix or 'send `{"threads": 4, "memory": "8GB"}`') from e
+        return _native.resources()
+
+    def opdoc(self, body) -> dict:
+        """The documentation of op `op`: the first folder of `docs` with its file, by name
+        without version (`core/mul`), so one page serves every version. `text` is `None` when
+        there is none yet; `kept` says whether `PUT /api/opdoc` can write one."""
+        name = _op_name(_field(body, "op"))
+        for folder in self.docs:
+            path = folder / f"{name}.md"
+            if path.is_file():
+                own = folder == self.docs[0]
+                return {
+                    "op": name,
+                    "text": path.read_text(),
+                    "own": own,
+                    "kept": True,
+                    "examples": self._op_examples(name),
+                }
+        return {
+            "op": name,
+            "text": None,
+            "own": False,
+            "kept": bool(self.docs),
+            "examples": self._op_examples(name),
+        }
+
+    def _op_examples(self, name: str, most: int = 2) -> list[dict]:
+        """The smallest examples with a step of op `name` (any version), each as its steps and the
+        wires between them, to be drawn: `{name, about, nodes: [{id, op}], wires: [[from, to]]}`."""
+        found = []
+        for path in self._examples():
+            sketch = _sketch(path)
+            if sketch and any(n["op"].split("@")[0] == name for n in sketch["nodes"]):
+                found.append(sketch)
+        return sorted(found, key=lambda s: (len(s["nodes"]), s["name"]))[:most]
+
+    def put_opdoc(self, body) -> dict:
+        name = _op_name(_field(body, "op"))
+        text = _field(body, "text")
+        if not isinstance(text, str):
+            raise BadRequest("`text` is not text", 'send `{"op": "core/mul@1", "text": "# ..."}`')
+        if not self.docs:
+            raise BadRequest(
+                "this server keeps no documentation",
+                "start it with `agrotwin serve` or `agrotwin app` (they keep it in ~/agrotwin/docs)",
+            )
+        path = self.docs[0] / f"{name}.md"
+        if text.strip():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text if text.endswith("\n") else text + "\n")
+        elif path.exists():
+            # Emptied: the page is gone, and a built-in one (if any) shows again.
+            path.unlink()
+        return self.opdoc({"op": name})
 
     def favourites(self, _body) -> dict:
         """The ops starred in the palette, by name without version (`terrain/wetness`), so a
@@ -788,7 +882,7 @@ class Server(ThreadingHTTPServer):
         return (self.twin.parent if self.twin is not None else self.outputs) / "data"
 
     def import_(self, body) -> dict:
-        node, name, data = _field(body, "id"), _field(body, "filename"), _field(body, "data")
+        node, name = _field(body, "id"), _field(body, "filename")
         if not isinstance(node, str) or not _ID.match(node):
             raise BadRequest(f"`{node}` is not a node id", "send the id of a `core/input` node")
         if Path(str(name)).suffix.lower() not in _RASTERS:
@@ -797,7 +891,17 @@ class Server(ThreadingHTTPServer):
             )
         self.data.mkdir(parents=True, exist_ok=True)
         target = self.data / f"{node}.tif"
-        target.write_bytes(base64.b64decode(data))
+        if isinstance(body, dict) and "ticket" in body:
+            ticket = body["ticket"]
+            fetched = self._incoming / str(ticket)
+            if not isinstance(ticket, str) or not _TICKET.match(ticket) or not fetched.is_file():
+                raise BadRequest(
+                    f"`{ticket}` is no file `/api/import/link` downloaded",
+                    "send the `ticket` `/api/import/link` answered, once",
+                )
+            fetched.replace(target)
+        else:
+            target.write_bytes(base64.b64decode(_field(body, "data")))
         spec = _native.read_file(str(target), "1")["spec"]
         params = {k: spec[k] for k in ("crs", "resolution", "bbox") if spec.get(k) is not None}
         if len(params) < 3:
@@ -818,6 +922,28 @@ class Server(ThreadingHTTPServer):
             nodes.append(band)
         target.unlink()
         return {"params": params, "file": target.name, "nodes": nodes}
+
+    @property
+    def _incoming(self) -> Path:
+        """Where `/api/import/link` keeps what it downloaded until `/api/import` takes it."""
+        return self.data / ".incoming"
+
+    def import_link(self, body) -> dict:
+        url = _field(body, "url")
+        if not isinstance(url, str) or not url.strip():
+            raise BadRequest("the link is empty", "paste the link of a GeoTIFF")
+        self._incoming.mkdir(parents=True, exist_ok=True)
+        # What a link left and nobody imported goes after a day.
+        for old in self._incoming.iterdir():
+            if time.time() - old.stat().st_mtime > 86400:
+                old.unlink(missing_ok=True)
+        ticket = secrets.token_hex(16)
+        try:
+            name = links.fetch(url, self._incoming / ticket)
+        except links.LinkError as e:
+            (self._incoming / ticket).unlink(missing_ok=True)
+            raise BadRequest(e.detail, e.fix) from e
+        return {"filename": name, "ticket": ticket}
 
     def _inputs(self, body, graph) -> dict:
         """The request's `inputs`, and the files kept for the `core/input` nodes it leaves out."""
@@ -867,10 +993,15 @@ _ROUTES = {
     ("POST", "/api/console/input"): Server.console_input,
     ("POST", "/api/tick"): Server.tick,
     ("POST", "/api/import"): Server.import_,
+    ("POST", "/api/import/link"): Server.import_link,
     ("GET", "/api/models"): Server.list_models,
     ("GET", "/api/plugins"): Server.plugins_list,
     ("PUT", "/api/plugins"): Server.put_plugins,
+    ("GET", "/api/resources"): Server.resources,
+    ("PUT", "/api/resources"): Server.put_resources,
     ("GET", "/api/favourites"): Server.favourites,
+    ("POST", "/api/opdoc"): Server.opdoc,
+    ("PUT", "/api/opdoc"): Server.put_opdoc,
     ("PUT", "/api/favourites"): Server.put_favourites,
     ("POST", "/api/models"): Server.add_model,
     ("POST", "/api/models/remove"): Server.remove_model,
@@ -982,6 +1113,42 @@ def _about(path: Path) -> str:
     return text[: min(ends) + 1] if ends else text
 
 
+_SKETCHES: dict[Path, tuple[float, dict | None]] = {}
+
+
+def _sketch(path: Path) -> dict | None:
+    """An example's top-level steps and wires (`node.output` inputs wire from `node`), read once
+    per change of the file; `None` when it is not a twin."""
+    stamp = path.stat().st_mtime
+    kept = _SKETCHES.get(path)
+    if kept and kept[0] == stamp:
+        return kept[1]
+    try:
+        twin = yaml.safe_load(path.read_text())
+    except yaml.YAMLError:
+        twin = None
+    steps = twin.get("nodes") if isinstance(twin, dict) else None
+    sketch = None
+    if isinstance(steps, list):
+        nodes = [
+            {"id": str(n["id"]), "op": str(n["op"])}
+            for n in steps
+            if isinstance(n, dict) and "id" in n and "op" in n
+        ]
+        ids = {n["id"] for n in nodes}
+        pairs = {
+            (src, str(n["id"])): None
+            for n in steps
+            if isinstance(n, dict) and "id" in n and isinstance(n.get("inputs"), list)
+            for src in (str(i).split(".")[0] for i in n["inputs"])
+            if src in ids
+        }
+        wires = [list(p) for p in pairs]
+        sketch = {"name": path.name, "about": _about(path), "nodes": nodes, "wires": wires}
+    _SKETCHES[path] = (stamp, sketch)
+    return sketch
+
+
 def _twin_name(name, folder: Path) -> str:
     """A twin file's name as `name` says it: `olive grove`, `olive grove.twin.yaml` (and
     `olive grove.yaml`) all name `olive grove.twin.yaml`; never a path."""
@@ -1049,6 +1216,18 @@ def refused_origin(headers, bound: str, method: str = "GET") -> str | None:
     if not navigation and (origin == "null" or headers.get("Sec-Fetch-Site") == "cross-site"):
         return "a request from another site"
     return None
+
+
+_OP_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*)+$")
+
+
+def _op_name(op) -> str:
+    """An op id without its version (`core/mul@1` -> `core/mul`), checked to be one: it names a
+    file under the docs folder, so nothing else (`..`, an absolute path) gets through."""
+    name = op.strip().split("@")[0] if isinstance(op, str) else ""
+    if not _OP_NAME.match(name):
+        raise BadRequest(f"`{op}` is not an op id", "send one like `core/mul@1`")
+    return name
 
 
 def _error(code: str, where, detail: str, fix) -> dict:

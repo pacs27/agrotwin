@@ -3,6 +3,8 @@
 //! step of its own; the model itself runs in Python with AquaCrop-OSPy, which the Python binding
 //! registers (`agrotwin/aquacrop.py`) only when this plugin is on (invariant 9).
 //!
+//! - [`model`]: `aquacrop/model@1`, the model as one node with an output per variable and
+//!   AquaCrop's own management as params.
 //! - [`crop`]: `aquacrop/season@1`, `@2` and `aquacrop/fit_canopy@1`.
 //! - [`texture`]: `aquacrop/texture_class@1`, the USDA class from sand, silt and clay.
 
@@ -15,6 +17,8 @@ use agrotwin_engine::ir::Node;
 use agrotwin_engine::plugin::{Native, PluginInfo, Registry};
 
 pub mod crop;
+pub mod inputs;
+pub mod model;
 pub mod texture;
 
 /// The palette section of the plugin's ops.
@@ -44,7 +48,8 @@ impl Native for AquaCrop {
     fn docs(&self) -> &[OpDoc] {
         static DOCS: OnceLock<Vec<OpDoc>> = OnceLock::new();
         DOCS.get_or_init(|| {
-            let mut ops = crop::docs();
+            let mut ops = model::docs();
+            ops.extend(crop::docs());
             ops.extend(texture::docs());
             ops
         })
@@ -72,7 +77,12 @@ impl Native for AquaCrop {
         node: &mut Node,
         changed: &mut BTreeMap<String, Rewrite>,
     ) -> Result<(), Error> {
-        crop::normalize(node, changed)
+        crop::normalize(node, changed)?;
+        model::normalize(node, changed)
+    }
+
+    fn outputs(&self) -> &[agrotwin_engine::outputs::Several] {
+        &[model::SEVERAL]
     }
 }
 
@@ -100,7 +110,7 @@ mod tests {
     fn every_op_is_documented_in_the_plugins_section_and_a_group() {
         let plugin = AquaCrop;
         let groups: Vec<&str> = plugin.groups().iter().map(|g| g.0).collect();
-        assert_eq!(plugin.docs().len(), 4);
+        assert_eq!(plugin.docs().len(), 6);
         for op in plugin.docs() {
             assert_eq!((op.origin, op.sector), ("plugin", SECTOR), "{}", op.op);
             assert!(op.group.is_some_and(|g| groups.contains(&g)), "{}", op.op);

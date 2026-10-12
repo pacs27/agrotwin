@@ -44,6 +44,6 @@ nodes:
     inputs: [empty_inside]
     params: { value: 1, min_area: 10m2 }
   - id: missing_trees
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [gaps, orchard]
-    params: { dim: space, to: zones, stat: max }
+    params: { stat: max }

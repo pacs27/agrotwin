@@ -65,7 +65,7 @@ pub fn is_shape_op(op: &str) -> bool {
 pub fn takes_shape(op: &str, j: usize) -> bool {
     match op {
         _ if is_shape_op(op) => true,
-        "core/mask@1" => j == 1,
+        "core/mask@1" | "core/rasterize@1" => j == 1,
         _ if crate::connectors::is_connector(op) => j == 0,
         // A native plugin's op takes a shape on the ports its doc names in `inputs.shapes` (the
         // last port of an op with no most inputs repeats).
@@ -166,7 +166,10 @@ pub fn wrong_dim(op: &str, j: usize, name: &str, have: Dim, want: &[Dim]) -> Err
 
 /// The ops with a `boundary` param that a shape input stands for.
 pub fn reads_boundary(op: &str) -> bool {
-    op == "core/mask@1" || op == "core/aggregate@1" || crate::connectors::is_connector(op)
+    op == "core/mask@1"
+        || op == "core/rasterize@1"
+        || op == "core/aggregate@1"
+        || crate::connectors::is_connector(op)
 }
 
 fn error(code: Code, at: &str, detail: impl Into<String>, fix: impl Into<String>) -> Error {
@@ -967,6 +970,7 @@ mod tests {
             inputs: vec!["a".to_string(), "b".to_string()],
             params: Default::default(),
             steps: None,
+            note: None,
         };
         let area = |b: &Boundary| {
             use geos::Geom;

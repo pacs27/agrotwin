@@ -14,14 +14,16 @@ nodes:
     op: core/shape@1
     params:
       geometry: { type: Polygon, coordinates: [[[-0.285952, 41.81857], [-0.286844, 41.821506], [-0.285842, 41.821738], [-0.285676, 41.821738], [-0.285206, 41.821884], [-0.284606, 41.821908], [-0.282786, 41.823556], [-0.284604, 41.824549], [-0.281744, 41.825201], [-0.280166, 41.825972], [-0.277799, 41.826404], [-0.276336, 41.821444], [-0.277369, 41.821402], [-0.277816, 41.821314], [-0.278117, 41.821318], [-0.279509, 41.82096], [-0.279882, 41.820919], [-0.280715, 41.820946], [-0.281214, 41.820774], [-0.28247, 41.820608], [-0.282033, 41.819863], [-0.283275, 41.819953], [-0.283489, 41.819936], [-0.285577, 41.81888], [-0.285952, 41.81857]]] }
-  - id: before
-    op: sentinel2/ndvi@1
+  - id: before_bands
+    op: sentinel2/l2a@2
     inputs: [field]
     params: { start: "2026-07-27T00:00:00Z", end: "2026-08-09T00:00:00Z", cloud_max: 40 }
-  - id: after
-    op: sentinel2/ndvi@1
+  - { id: before, op: core/spectral_index@1, inputs: [before_bands.nir, before_bands.red], params: { index: ndvi } }
+  - id: after_bands
+    op: sentinel2/l2a@2
     inputs: [field]
     params: { start: "2026-08-11T00:00:00Z", end: "2026-08-25T00:00:00Z", cloud_max: 40 }
+  - { id: after, op: core/spectral_index@1, inputs: [after_bands.nir, after_bands.red], params: { index: ndvi } }
   - id: before_storm
     op: core/composite@1
     inputs: [before]
@@ -44,6 +46,6 @@ nodes:
     inputs: [damaged]
     params: { value: 1, min_area: 1000m2 }
   - id: damaged_share
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [damaged, field]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }

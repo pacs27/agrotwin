@@ -15,9 +15,23 @@ name = "agrotwin-cli"
 version = "0.0.0"
 dependencies = [
  "agrotwin-aquacrop",
+ "agrotwin-drone",
  "agrotwin-engine",
+ "agrotwin-epanet",
+ "agrotwin-gee",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "agrotwin-drone"
+version = "0.0.0"
+dependencies = [
+ "agrotwin-engine",
+ "agrotwin-gdal",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -26,6 +40,7 @@ version = "0.0.0"
 dependencies = [
  "agrotwin-gdal",
  "geos",
+ "libloading",
  "ort",
  "serde",
  "serde_json",
@@ -39,6 +54,7 @@ version = "0.0.0"
 dependencies = [
  "agrotwin-engine",
  "epanet",
+ "serde_json",
 ]
 
 [[package]]
@@ -49,21 +65,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "agrotwin-python"
+name = "agrotwin-gee"
 version = "0.0.0"
 dependencies = [
- "agrotwin-aquacrop",
  "agrotwin-engine",
- "agrotwin-epanet",
- "pyo3",
+ "agrotwin-gdal",
  "serde_json",
 ]
 
 [[package]]
+name = "agrotwin-python"
 version = "0.0.0"
 dependencies = [
+ "agrotwin-aquacrop",
+ "agrotwin-drone",
  "agrotwin-engine",
  "agrotwin-epanet",
+ "agrotwin-gee",
+ "pyo3",
  "serde_json",
 ]
 

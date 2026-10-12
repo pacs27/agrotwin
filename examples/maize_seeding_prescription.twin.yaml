@@ -13,10 +13,11 @@ nodes:
     op: core/shape@1
     params:
       geometry: { type: Polygon, coordinates: [[[-88.980465, 40.435057], [-88.983292, 40.435209], [-88.983519, 40.433351], [-88.985315, 40.43344], [-88.984866, 40.429757], [-88.980327, 40.4298], [-88.980178, 40.429967], [-88.976748, 40.429732], [-88.976602, 40.430296], [-88.975883, 40.430296], [-88.976003, 40.43368], [-88.976242, 40.43389], [-88.976242, 40.434608], [-88.980465, 40.434788], [-88.980465, 40.435057]]] }
-  - id: ndvi
-    op: sentinel2/ndvi@1
+  - id: ndvi_bands
+    op: sentinel2/l2a@2
     inputs: [field]
     params: { start: "2025-08-25", end: "2025-09-25", cloud_max: 30 }
+  - { id: ndvi, op: core/spectral_index@1, inputs: [ndvi_bands.nir, ndvi_bands.red], params: { index: ndvi } }
   # The drydown as one image: each pixel the median of its clear days.
   - id: summer
     op: core/composite@1

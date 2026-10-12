@@ -13,19 +13,15 @@ nodes:
     params:
       geometry: { type: Polygon, coordinates: [[[1.538238, 48.36369], [1.538704, 48.366475], [1.538912, 48.366473], [1.53936, 48.366404], [1.541501, 48.365766], [1.543098, 48.365381], [1.543117, 48.365329], [1.541215, 48.362494], [1.538701, 48.36327], [1.538238, 48.36369]]] }
   # The narrow near-infrared and first red-edge bands of the same images, as reflectance; NDRE from them below.
-  - id: nir
-    op: sentinel2/l2a@1
+  - id: s2
+    op: sentinel2/l2a@2
     inputs: [field]
-    params: { product: nir08, start: "2024-05-01", end: "2024-05-15", cloud_max: 40 }
-  - id: rededge
-    op: sentinel2/l2a@1
-    inputs: [field]
-    params: { product: rededge1, start: "2024-05-01", end: "2024-05-15", cloud_max: 40 }
+    params: { start: "2024-05-01", end: "2024-05-15", cloud_max: 40 }
   # NDRE from the two bands, from -1 to 1.
   - id: ndre
     op: core/expr@1
-    inputs: [nir, rededge]
-    params: { expr: "(nir - rededge) / (nir + rededge)" }
+    inputs: [s2.nir08, s2.rededge1]
+    params: { expr: "(s2.nir08 - s2.rededge1) / (s2.nir08 + s2.rededge1)" }
   - id: canopy
     op: core/composite@1
     inputs: [ndre]
@@ -58,9 +54,9 @@ nodes:
     params: { expr: "rate * pixel_area" }
   - { id: product_per_pixel_l, op: core/convert@1, inputs: [product_per_pixel], params: { to: L } }
   - id: product_total
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [product_per_pixel_l, field]
-    params: { dim: space, to: zones, stat: sum }
+    params: { stat: sum }
 # The prescription for an ISOBUS sprayer: an ISOXML task (TASKDATA in a zip) for the terminal,
 # written into `prescriptions/` next to this file every Monday when the twin runs (`agrotwin
 # run`). In the editor select the output and press Download.

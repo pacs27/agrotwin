@@ -10,10 +10,11 @@ nodes:
     op: core/shape@1
     params:
       geometry: { type: Polygon, coordinates: [[[-4.841543, 37.699354], [-4.841793, 37.699418], [-4.842298, 37.699614], [-4.842304, 37.699656], [-4.842043, 37.70038], [-4.841852, 37.700823], [-4.84191, 37.701071], [-4.842131, 37.701497], [-4.842561, 37.702201], [-4.842675, 37.702557], [-4.842776, 37.703696], [-4.842751, 37.704151], [-4.842386, 37.704923], [-4.842303, 37.705036], [-4.839568, 37.705114], [-4.839391, 37.705156], [-4.837311, 37.701359], [-4.836708, 37.700308], [-4.836729, 37.70024], [-4.836846, 37.700171], [-4.836945, 37.700152], [-4.83904, 37.699976], [-4.839483, 37.6999], [-4.839707, 37.699848], [-4.840175, 37.699689], [-4.840841, 37.699434], [-4.841543, 37.699354]]] }
-  - id: ndvi
-    op: sentinel2/ndvi@1
+  - id: ndvi_bands
+    op: sentinel2/l2a@2
     inputs: [plot]
     params: { start: "2026-02-15", end: "2026-04-15", cloud_max: 20 }
+  - { id: ndvi, op: core/spectral_index@1, inputs: [ndvi_bands.nir, ndvi_bands.red], params: { index: ndvi } }
   - id: season
     op: core/composite@1
     inputs: [ndvi]
@@ -32,9 +33,9 @@ nodes:
       table: [[null, 1.5, 120], [1.5, 2.5, 90], [2.5, null, 60]]
   # The mean NDVI of each zone, to check the split.
   - id: zone_ndvi
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [season, zones]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }
 # The prescription for the spreader: a Shapefile of 24 m cells (the working width) laid along
 # the driving direction, written into `prescriptions/` next to this file every Monday when the
 # twin runs (`agrotwin run`). In the editor select the output and press Download.

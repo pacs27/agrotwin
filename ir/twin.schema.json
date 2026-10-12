@@ -12,6 +12,10 @@
     "area": { "type": "string" },
     "period": { "type": "string" },
     "crop": { "type": "string" },
+    "crs": {
+      "description": "The CRS the twin computes in: sources given a field and no crs read in it, and inputs in other CRSs are reprojected to it where they meet. An EPSG code (`EPSG:25830`, `25830`), written `EPSG:25830`; `auto` or absent is the field's UTM zone.",
+      "type": ["string", "integer"]
+    },
     "requires": {
       "description": "The user's functions the twin runs (local Python plugins, never code in the twin), each with the SHA-256 of the code it was made with; written by the engine, which refuses a twin whose function installed here is other code.",
       "type": "object",
@@ -45,6 +49,11 @@
       "description": "Test messages for the twin's live inputs, sent by hand. What they mean is checked by the engine.",
       "type": "array",
       "items": { "$ref": "#/$defs/Inject" }
+    },
+    "scene": {
+      "description": "How layers stand on the ground in 3D, as objects (trees, pipes, drippers, pivots, buildings). What they mean is checked by the engine.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/SceneObject" }
     },
     "scenarios": {
       "description": "Named scenarios: the layers each replaces, by node id.",
@@ -121,7 +130,11 @@
         "op": { "$ref": "#/$defs/OpId" },
         "inputs": { "type": "array", "items": { "$ref": "#/$defs/NodeRef" } },
         "params": { "type": "object" },
-        "steps": { "$ref": "#/$defs/Steps" }
+        "steps": { "$ref": "#/$defs/Steps" },
+        "note": {
+          "description": "What the node is there for, in the author's words. Shown beside the node; never read by the engine, so it changes no result.",
+          "type": "string"
+        }
       }
     },
     "Steps": {
@@ -178,6 +191,20 @@
           "description": "A core/shape@1 node the layer is computed from, which a request may give instead (`?bbox=` or a GeoJSON body).",
           "$ref": "#/$defs/NodeId"
         }
+      }
+    },
+    "SceneObject": {
+      "description": "A layer drawn as objects in 3D (checked by the engine).",
+      "type": "object",
+      "required": ["node", "as"],
+      "additionalProperties": false,
+      "properties": {
+        "node": { "$ref": "#/$defs/NodeId" },
+        "as": { "description": "tree | dripper | block | tube | pivot", "type": "string" },
+        "colour": { "description": "A layer read under each object, on its scale.", "$ref": "#/$defs/NodeId" },
+        "height": { "description": "Metres, `4m`.", "oneOf": [{ "type": "string" }, { "type": "number" }] },
+        "size": { "description": "Metres across, `0.3m`.", "oneOf": [{ "type": "string" }, { "type": "number" }] },
+        "turn": { "description": "How long a pivot takes for a lap, a duration (`20h`, `PT20H`).", "type": "string" }
       }
     },
     "Debug": {

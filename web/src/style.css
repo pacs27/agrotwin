@@ -400,6 +400,12 @@ code {
   font-weight: 600;
   font-size: 13.5px;
 }
+/* A node's note, under its card. */
+.node text.note {
+  fill: var(--muted);
+  font-size: 11px;
+  font-style: italic;
+}
 .node text.swap {
   fill: var(--swap);
   font: 600 11.5px var(--mantine-font-family-monospace);
@@ -519,6 +525,12 @@ code {
   padding-top: 6px;
   margin-top: 6px;
 }
+.tip .tip-note {
+  font-style: italic;
+  white-space: pre-wrap;
+  border-left: 2px solid var(--muted);
+  padding-left: 8px;
+}
 .tip .tip-bad {
   color: var(--bad);
 }
@@ -542,6 +554,147 @@ code {
   top: 12px;
   left: 12px;
   z-index: 2;
+  display: flex;
+  align-items: center;
+}
+/* The map in a tab of its own: the whole window. */
+.map-page {
+  position: fixed;
+  inset: 0;
+  display: flex;
+}
+.map-page > .map-pane {
+  flex: 1;
+}
+/* Two pinned layers compared (`?view=compare`): a bar on top, the two maps under it. */
+.compare-page {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--mantine-color-body);
+}
+.compare-bar {
+  position: relative;
+  z-index: 5;
+  margin: 8px;
+}
+.compare-maps {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.compare-side.map-pane {
+  position: absolute;
+  inset: 0;
+}
+.compare-page.side .compare-side.map-pane {
+  position: relative;
+  flex: 1;
+}
+.compare-page.side .compare-side.b {
+  border-left: 2px solid var(--mantine-color-body);
+}
+/* Blended, the second map is only its layer over the first, which takes the pointer. */
+.compare-page.blend .compare-side.b {
+  pointer-events: none;
+}
+/* The maps' own readings give way to the one that reads both. */
+.compare-page .probe:not(.compare-probe) {
+  display: none;
+}
+.probe.compare-probe {
+  position: fixed;
+  width: max-content;
+  max-width: 340px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+.compare-probe > div {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.compare-probe .who {
+  flex: 1;
+  min-width: 0;
+  opacity: 0.65;
+  margin-right: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.compare-probe .delta {
+  border-top: 1px solid var(--mantine-color-default-border);
+  padding-top: 3px;
+}
+.compare-curtain {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 3;
+  width: 16px;
+  margin-left: -8px;
+  cursor: ew-resize;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.compare-curtain::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 7px;
+  width: 2px;
+  background: #fff;
+  box-shadow: 0 0 4px rgb(0 0 0 / 0.5);
+}
+.compare-curtain span {
+  position: relative;
+  display: flex;
+  padding: 5px;
+  border-radius: 50%;
+  background: #fff;
+  color: #222;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.4);
+}
+.compare-legends {
+  position: absolute;
+  left: 12px;
+  right: 56px;
+  bottom: 12px;
+  z-index: 4;
+  display: flex;
+  gap: 12px;
+  pointer-events: none;
+}
+.compare-legend {
+  width: 300px;
+  max-width: calc(50% - 6px);
+  pointer-events: auto;
+}
+.compare-page.side .compare-legend:last-child,
+.compare-page.swipe .compare-legend:last-child {
+  margin-left: auto;
+}
+.compare-empty {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 4;
+  width: min(440px, calc(100% - 32px));
+}
+.map-page-status {
+  position: absolute;
+  right: 12px;
+  bottom: 28px;
+  z-index: 2;
+  max-width: min(480px, calc(100% - 24px));
 }
 .map-drawing {
   position: absolute;
@@ -1029,6 +1182,139 @@ code {
 .below-panel > .map-pane {
   flex: 1;
 }
+/* The Docs tab: a step's documentation page beside its sections, sized for a short panel. */
+.docs-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.docs-page {
+  flex-direction: row;
+}
+.docs-side {
+  flex: 0 0 200px;
+  padding: 12px 12px 12px 16px;
+  border-right: 1px solid var(--mantine-color-default-border);
+  overflow-y: auto;
+}
+.docs-op {
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.docs-toc button {
+  padding: 3px 8px;
+  margin-left: -8px;
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--mantine-color-dimmed);
+}
+.docs-toc button:hover {
+  background: var(--mantine-color-default-hover);
+  color: var(--mantine-color-text);
+}
+.docs-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 28px 32px;
+}
+/* An example using the step, drawn small; clicking opens it. */
+.docs-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 4px 0 14px;
+}
+.docs-example {
+  display: block;
+  max-width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: 8px;
+}
+.docs-example:hover {
+  border-color: var(--accent);
+}
+.docs-example-box {
+  fill: var(--mantine-color-body);
+  stroke: var(--mantine-color-default-border);
+}
+.docs-example-this .docs-example-box {
+  fill: var(--accent);
+  stroke: var(--accent);
+}
+.docs-example-label {
+  font-size: 10px;
+  fill: var(--mantine-color-text);
+}
+.docs-example-this .docs-example-label {
+  fill: var(--mantine-color-white);
+  font-weight: 600;
+}
+.docs-example-wire {
+  fill: none;
+  stroke: var(--mantine-color-dimmed);
+  stroke-width: 1.2;
+}
+.docs-scroll .hub-doc {
+  max-width: 720px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.docs-scroll .hub-doc h1 {
+  font-size: 20px;
+  margin: 0 0 6px;
+  padding-right: 0;
+}
+.docs-scroll .hub-doc h2 {
+  font-size: 15px;
+  margin: 22px 0 6px;
+  padding-bottom: 0;
+  border-bottom: 0;
+  scroll-margin-top: 8px;
+}
+.docs-scroll .hub-doc h3 {
+  font-size: 14px;
+  margin: 16px 0 4px;
+}
+.docs-scroll .hub-doc p,
+.docs-scroll .hub-doc ul,
+.docs-scroll .hub-doc ol {
+  margin: 0 0 10px;
+}
+.docs-scroll .hub-doc pre {
+  padding: 10px 14px;
+  font-size: 12.5px;
+}
+@media (max-width: 900px) {
+  .docs-page {
+    flex-direction: column;
+  }
+  .docs-side {
+    flex: none;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    border-right: 0;
+    border-bottom: 1px solid var(--mantine-color-default-border);
+  }
+  .docs-toc {
+    display: none;
+  }
+}
+.docs-modal .word {
+  border: 0;
+  box-shadow: none;
+}
+.docs-modal .word-desk {
+  max-height: calc(100vh - 300px);
+  min-height: 360px;
+}
 .console-pane {
   position: relative;
   flex: 1;
@@ -1485,4 +1771,145 @@ button.hub-pill:hover {
   height: 26px;
   background: var(--word-blue);
   color: #fff;
+}
+
+/* --- modern surface ---------------------------------------------------------------------- */
+/* Softer chrome: translucent top bar, borderless floating-feel side panels, rounder cards. */
+
+:root {
+  --canvas-bg: #f6f7f9;
+  --canvas-dots: #dde1e7;
+  --node-line: rgb(16 24 40 / 0.1);
+  --node-shadow: rgb(16 24 40 / 0.07);
+}
+[data-mantine-color-scheme="dark"] {
+  --canvas-bg: #17181c;
+  --canvas-dots: #2a2c33;
+  --node-line: rgb(255 255 255 / 0.09);
+}
+
+body {
+  -webkit-font-smoothing: antialiased;
+  letter-spacing: -0.003em;
+}
+
+.mantine-AppShell-header {
+  background: color-mix(in srgb, var(--mantine-color-body) 78%, transparent);
+  backdrop-filter: saturate(180%) blur(14px);
+  border-bottom: 1px solid var(--line);
+}
+.mantine-AppShell-navbar,
+.mantine-AppShell-aside,
+.mantine-AppShell-footer {
+  background: var(--mantine-color-body);
+  border-color: var(--line);
+}
+.mantine-AppShell-footer {
+  font-size: 12px;
+}
+
+/* Nodes: rounder, lifted, with a quiet hover. */
+.node .box {
+  rx: 14px;
+  filter: drop-shadow(0 1px 2px var(--node-shadow)) drop-shadow(0 8px 18px var(--node-shadow));
+  transition: stroke 120ms, filter 160ms;
+}
+.node:hover .box {
+  stroke: var(--accent);
+  stroke-opacity: 0.55;
+  filter: drop-shadow(0 2px 4px var(--node-shadow)) drop-shadow(0 12px 24px var(--node-shadow));
+}
+.node.selected .box {
+  stroke-width: 1.75;
+  filter: drop-shadow(0 0 0 transparent) drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 40%, transparent))
+    drop-shadow(0 10px 22px var(--node-shadow));
+}
+.node .stripe {
+  rx: 2px;
+}
+.thumb-bg,
+.draw-slot {
+  rx: 10px;
+}
+
+/* Wires: thinner, a little softer. */
+.link {
+  stroke-linecap: round;
+}
+
+/* Floating controls over the canvas and map. */
+.canvas-tools .mantine-Paper-root,
+.canvas-tools > div {
+  border-radius: 12px;
+  box-shadow: var(--mantine-shadow-sm);
+  border: 1px solid var(--line);
+}
+.maplibregl-ctrl-group {
+  border-radius: 12px !important;
+  box-shadow: var(--mantine-shadow-sm) !important;
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+
+/* Palette rows and inputs. */
+.op {
+  border-radius: 10px;
+  transition: background-color 120ms;
+}
+.op-icon {
+  border-radius: 9px;
+}
+.mantine-Input-input {
+  transition: border-color 120ms, box-shadow 120ms;
+}
+.mantine-Input-input:focus,
+.mantine-Input-input:focus-within {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+/* Pill tabs sit in a soft track. */
+.mantine-Tabs-list {
+  gap: 4px;
+  padding: 4px;
+  margin: 8px 12px;
+  border-radius: 999px;
+  background: var(--mantine-color-default-hover);
+}
+.mantine-Tabs-tab {
+  font-weight: 550;
+}
+.mantine-Tabs-tab[data-active] {
+  box-shadow: var(--mantine-shadow-xs);
+}
+
+/* The splitter is a quiet handle, not a bar. */
+.splitter {
+  background: transparent;
+  border-top: 1px solid var(--line);
+}
+.splitter:hover::after {
+  background: var(--accent);
+  opacity: 1;
+}
+
+.tip {
+  border-radius: 14px;
+  box-shadow: var(--mantine-shadow-md);
+  border: 1px solid var(--line);
+}
+.mantine-Tabs-tab {
+  font-size: 13px;
+  padding: 6px 14px;
+}
+.mantine-Tabs-list {
+  margin: 8px 12px 4px;
+}
+
+/* A folder or GeoTIFF in the Google Drive browser of Import raster. */
+.drive-row {
+  padding: 5px 8px;
+  border-radius: 6px;
+}
+.drive-row:hover {
+  background: var(--mantine-color-default-hover);
 }

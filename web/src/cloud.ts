@@ -236,6 +236,7 @@ export type Topic = "tutorial" | "satellite" | "water" | "weather" | "terrain" |
 
 const TOPICS: [Topic, RegExp][] = [
   ["tutorial", /tutorial|learn|course|lesson|step by step|guide/],
+  ["water", /irrigat|water|drip|pivot|epanet|hydraul|moisture|et0|evapo/],
   ["weather", /weather|rain|meteo|temperature|frost|climate|nasa power/],
   ["trees", /tree|olive|orchard|citrus|almond|crown|canopy|vine|vineyard/],
   ["crops", /crop|wheat|maize|corn|yield|harvest|aquacrop|season|weed/],

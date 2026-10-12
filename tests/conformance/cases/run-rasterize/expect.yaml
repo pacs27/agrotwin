@@ -1,0 +1,11 @@
+# Two polygons painted on six pixels of 10 m: the first covers the centres at 5, 15 and 25 m, the
+# second those at 25, 35 and 45 m and is painted over the first; the last pixel is in neither.
+# The layer's own values (one nodata) do not matter, only its grid. The same for every tile size.
+run: true
+inputs:
+  field: { width: 6, height: 1, data: [1, 1, 1, null, 1, 1] }
+tiles: [1, 2, 256]
+tolerance: 1.0e-9
+outputs:
+  soil:
+    data: [2, 2, 12, 12, 12, null]

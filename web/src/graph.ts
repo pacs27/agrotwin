@@ -3,6 +3,7 @@
 
 import { isSetting, renameWires, unwireAll, wiredFrom } from "./settings";
 import { dropNodeSides, renameSides } from "./sides";
+import type { SceneEntry } from "./scene3d";
 
 export interface IrNode {
   id: string;
@@ -11,6 +12,8 @@ export interface IrNode {
   params?: Record<string, unknown>;
   /** A group's own nodes, its inputs, params and result (`core/group@1`); the engine reads them. */
   steps?: Record<string, unknown>;
+  /** What the node is there for, in the author's words; the engine keeps it and never reads it. */
+  note?: string;
 }
 
 /** The op of a group, a node made of nodes, its steps written in the node. */
@@ -58,6 +61,10 @@ export interface Graph {
   triggers?: Trigger[];
   endpoints?: Endpoint[];
   scenarios?: Record<string, Record<string, Replacement>>;
+  /** How layers stand on the ground in 3D: `{node, as, colour?, height?, size?, turn?}`. */
+  scene?: SceneEntry[];
+  /** The CRS the twin computes in (`EPSG:25830`); absent is `auto`, the field's UTM zone. */
+  crs?: string;
   // `catalog`, `area`, `period`, `crop`: kept as read.
   [key: string]: unknown;
 }
@@ -72,6 +79,14 @@ const ID = /^[a-z][a-z0-9_]*$/;
 
 export function validId(id: string): boolean {
   return ID.test(id);
+}
+
+/** The twin computing in `crs` (`auto` leaves `crs:` out). */
+export function withCrs(graph: Graph, crs: string): Graph {
+  const out: Graph = { ...graph };
+  if (crs === "auto") delete out.crs;
+  else out.crs = crs;
+  return out;
 }
 
 /** A fresh id from the op's name: `core/mul@1` → `mul`, then `mul_2`, `mul_3`. */
@@ -134,7 +149,8 @@ export function pasteNodes(graph: Graph, copied: IrNode[]): [Graph, string[]] {
     }
     const inputs = (c.inputs ?? []).filter((i) => ids.has(base(i))).map((i) => ids.get(base(i))! + i.slice(base(i).length));
     const steps = c.steps && { steps: structuredClone(c.steps) };
-    return { id: ids.get(c.id)!, op: c.op, inputs, params, ...steps };
+    const note = c.note && { note: c.note };
+    return { id: ids.get(c.id)!, op: c.op, inputs, params, ...steps, ...note };
   });
   return [replace(graph, [...graph.nodes, ...added]), [...ids.values()]];
 }
@@ -161,6 +177,14 @@ export function removeNode(graph: Graph, id: string): Graph {
         const { shape: _, ...rest } = e;
         return rest;
       });
+  }
+  // What stood in 3D on it goes with it; what was coloured by it keeps its own colour.
+  if (graph.scene) {
+    out.scene = graph.scene.filter((e) => e.node !== id).map((e) => {
+      if (e.colour !== id) return e;
+      const { colour: _, ...rest } = e;
+      return rest;
+    });
   }
   if (!graph.scenarios) return out;
   const uses = ([k, r]: [string, Replacement]) => k === id || (typeof r === "object" && r.layer === id);
@@ -233,6 +257,19 @@ export function setParam(graph: Graph, id: string, name: string, value: unknown)
   );
 }
 
+/** Node `id` with the note `text`; a blank one takes the note away. */
+export function setNote(graph: Graph, id: string, text: string): Graph {
+  const note = text.trim();
+  return replace(
+    graph,
+    graph.nodes.map((n) => {
+      if (n.id !== id) return n;
+      const { note: _, ...rest } = n;
+      return note ? { ...rest, note } : rest;
+    }),
+  );
+}
+
 /**
  * The node called `to`, its uses as an input renamed, and the formulas of `core/expr` nodes that
  * read it by name rewritten (a formula names its inputs by id).
@@ -263,6 +300,9 @@ export function rename(graph: Graph, from: string, to: string): Graph | string {
   }
   if (graph.endpoints) {
     out.endpoints = graph.endpoints.map((e) => (e.shape ? { ...e, layer: id(e.layer)!, shape: id(e.shape)! } : { ...e, layer: id(e.layer)! }));
+  }
+  if (graph.scene) {
+    out.scene = graph.scene.map((e) => (e.colour ? { ...e, node: id(e.node)!, colour: id(e.colour)! } : { ...e, node: id(e.node)! }));
   }
   if (graph.scenarios) {
     out.scenarios = Object.fromEntries(
@@ -417,6 +457,7 @@ export function toIr(graph: Graph): Graph {
       if (n.inputs?.length) out.inputs = n.inputs;
       if (n.params && Object.keys(n.params).length) out.params = n.params;
       if (n.steps) out.steps = n.steps;
+      if (n.note?.trim()) out.note = n.note.trim();
       return out;
     }),
   };
@@ -702,4 +743,14 @@ export function formatFor(spec: { kind?: string; points?: unknown; resolution?: 
   if (!spec || spec.kind === "shape" || spec.points) return "geojson";
   if (spec.resolution && spec.kind !== "reduce") return "png";
   return "json";
+}
+
+/** The graph with node `id` standing in 3D as `entry` (its first entry replaced), or not at all. */
+export function setSceneEntry(graph: Graph, id: string, entry: SceneEntry | undefined): Graph {
+  const rest = (graph.scene ?? []).filter((e) => e.node !== id);
+  const at = (graph.scene ?? []).findIndex((e) => e.node === id);
+  const scene = entry ? [...rest.slice(0, at < 0 ? rest.length : at), entry, ...rest.slice(at < 0 ? rest.length : at)] : rest;
+  const out: Graph = { ...graph, scene };
+  if (!scene.length) delete out.scene;
+  return out;
 }

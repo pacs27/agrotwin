@@ -11,10 +11,11 @@ nodes:
     params:
       geometry: { type: Polygon, coordinates: [[[-5.569476, 37.492074], [-5.575699, 37.492704], [-5.57507, 37.496943], [-5.568565, 37.496255], [-5.569476, 37.492074]]] }
   # Any map of the field gives the grid the strips are drawn on; the NDVI also shows the field.
-  - id: ndvi
-    op: sentinel2/ndvi@1
+  - id: ndvi_bands
+    op: sentinel2/l2a@2
     inputs: [field]
     params: { start: "2026-02-15", end: "2026-04-15", cloud_max: 30 }
+  - { id: ndvi, op: core/spectral_index@1, inputs: [ndvi_bands.nir, ndvi_bands.red], params: { index: ndvi } }
   - id: spring
     op: core/composite@1
     inputs: [ndvi]

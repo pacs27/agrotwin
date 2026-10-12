@@ -1,0 +1,10 @@
+run: true
+inputs:
+  a: { width: 4, height: 2, data: [1, 2, 3, 4, 5, 6, 7, null] }
+  b: { width: 2, height: 1, data: [1, 2] }
+tiles: [1, 2, 256]
+# ETRS89 and WGS 84 are within a millimetre here; each 20 m pixel is the mean of four 10 m ones,
+# nodata left out: (1+2+5+6)/4 = 3.5 and (3+4+7)/3
+tolerance: 1.0e-4
+outputs:
+  s: { width: 2, height: 1, data: [4.5, 6.666666666666667] }

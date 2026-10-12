@@ -34,9 +34,11 @@ hub = ["huggingface_hub>=0.24"]
 train = ["numpy>=1.26", "scikit-learn>=1.5", "skl2onnx>=1.17", "onnx>=1.16"]
 # FAO's AquaCrop crop model (`aquacrop/season@1`), as AquaCrop-OSPy (Apache-2.0).
 aquacrop = ["aquacrop>=3.1"]
+# Aligning a drone flight's photographs (`drone/align@1`), COLMAP's Python package (BSD-3-Clause).
+drone = ["pycolmap>=3.12"]
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.8", "pyyaml>=6", "numpy>=1.26", "scikit-learn>=1.5", "skl2onnx>=1.17", "onnx>=1.16", "aquacrop>=3.1"]
+dev = ["pytest>=8", "ruff>=0.8", "pyyaml>=6", "numpy>=1.26", "scikit-learn>=1.5", "skl2onnx>=1.17", "onnx>=1.16", "aquacrop>=3.1", "pycolmap>=3.12"]
 
 [tool.maturin]
 features = ["pyo3/extension-module"]
@@ -48,6 +50,24 @@ profile = "release"
 # The extension links the system GDAL: `just wheel` (`wheel.py`) bundles it, with the editor.
 auditwheel = "skip"
 exclude = ["**/__pycache__/**"]
+
+[tool.uv]
+# `uv run` rebuilds the editable extension when any of these changes (by default it only watches
+# pyproject.toml), so `just editor` always starts on the engine in the working tree.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "src/**/*.rs" },
+    { file = "../../Cargo.toml" },
+    { file = "../../Cargo.lock" },
+    { file = "../../engine/Cargo.toml" },
+    { file = "../../engine/**/*.rs" },
+    { file = "../../plugins/**/*.rs" },
+    { file = "../../plugins/**/Cargo.toml" },
+    { file = "../../plugins/drone/python/*.py" },
+    { file = "../../ir/**" },
+    { file = "../../catalog/variables.yaml" },
+]
 
 [tool.ruff]
 line-length = 100

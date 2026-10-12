@@ -474,6 +474,7 @@ pub(crate) fn as_input(node: &Node) -> Node {
         inputs: Vec::new(),
         params,
         steps: None,
+        note: None,
     }
 }
 

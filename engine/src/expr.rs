@@ -171,6 +171,44 @@ fn lex(text: &str) -> Result<Vec<(usize, Tok)>, ParseError> {
     Ok(out)
 }
 
+enum Unresolved {
+    None,
+    Several(Vec<String>),
+}
+
+/// The input `name` reads: the one it names whole (`sentinel2.nir`, `rain`), else the only one
+/// whose output it names (`nir`, as the node's port is called).
+fn resolve(inputs: &[String], name: &str) -> Result<usize, Unresolved> {
+    if let Some(i) = inputs.iter().position(|i| i == name) {
+        return Ok(i);
+    }
+    let by_output: Vec<usize> = (0..inputs.len())
+        .filter(|&i| inputs[i].split_once('.').is_some_and(|(_, o)| o == name))
+        .collect();
+    match by_output[..] {
+        [i] => Ok(i),
+        [] => Err(Unresolved::None),
+        _ => Err(Unresolved::Several(
+            by_output.iter().map(|&i| inputs[i].clone()).collect(),
+        )),
+    }
+}
+
+/// How each input is written in a formula: its output alone (`nir`) when that names it and
+/// nothing else, else in full (`sentinel2.nir`).
+fn short(inputs: &[String]) -> Vec<String> {
+    inputs
+        .iter()
+        .enumerate()
+        .map(|(i, full)| match full.split_once('.') {
+            Some((_, output)) if matches!(resolve(inputs, output), Ok(j) if j == i) => {
+                output.to_string()
+            }
+            _ => full.clone(),
+        })
+        .collect()
+}
+
 struct Parser<'a> {
     toks: Vec<(usize, Tok)>,
     at: usize,
@@ -315,15 +353,20 @@ impl Parser<'_> {
                     }
                     return Ok(Expr::Call(func, args));
                 }
-                match self.inputs.iter().position(|i| *i == name) {
-                    Some(i) => Ok(Expr::Var(i)),
-                    None => Err(ParseError {
+                match resolve(self.inputs, &name) {
+                    Ok(i) => Ok(Expr::Var(i)),
+                    Err(Unresolved::Several(full)) => Err(ParseError {
+                        column,
+                        detail: format!("`{name}` is an output of several inputs"),
+                        fix: format!("say which: {}", full.join(", ")),
+                    }),
+                    Err(Unresolved::None) => Err(ParseError {
                         column,
                         detail: format!("`{name}` is not an input of this node"),
                         fix: if self.inputs.is_empty() {
                             "list the layers the formula uses in `inputs`".to_string()
                         } else {
-                            format!("use one of the inputs: {}", self.inputs.join(", "))
+                            format!("use one of the inputs: {}", short(self.inputs).join(", "))
                         },
                     }),
                 }
@@ -358,6 +401,29 @@ impl Expr {
             );
         }
         Ok(e)
+    }
+
+    /// `text` with each input written as [`short`] says (`sentinel2.nir - sentinel2.red` →
+    /// `nir - red`), the one way the engine writes a formula.
+    pub fn canonical(text: &str, inputs: &[String]) -> Result<String, ParseError> {
+        Expr::parse(text, inputs)?;
+        let toks = lex(text)?;
+        let names = short(inputs);
+        let mut out = String::with_capacity(text.len());
+        let mut from = 0;
+        for (k, (pos, tok)) in toks.iter().enumerate() {
+            let Tok::Name(name) = tok else { continue };
+            if matches!(toks.get(k + 1), Some((_, Tok::Op("(")))) {
+                continue;
+            }
+            if let Ok(i) = resolve(inputs, name) {
+                out.push_str(&text[from..*pos]);
+                out.push_str(&names[i]);
+                from = pos + name.len();
+            }
+        }
+        out.push_str(&text[from..]);
+        Ok(out)
     }
 
     /// `text` with the inputs in `names` renamed (`rain + 1` → `rain_base + 1`), the rest
@@ -720,6 +786,37 @@ mod tests {
 
     fn eval(text: &str, inputs: &[&str], vars: &[f64]) -> f64 {
         Expr::parse(text, &names(inputs)).unwrap().eval(vars)
+    }
+
+    #[test]
+    fn an_output_is_named_alone_when_only_one_input_has_it() {
+        let inputs = names(&["s2.nir", "s2.red", "k"]);
+        assert_eq!(
+            eval(
+                "(nir - red) * k",
+                &["s2.nir", "s2.red", "k"],
+                &[0.5, 0.1, 2.0]
+            ),
+            0.8
+        );
+        assert_eq!(
+            Expr::canonical("(s2.nir - red) * k", &inputs).unwrap(),
+            "(nir - red) * k"
+        );
+        // Two inputs give a `nir`: it is written whole, and `nir` alone says which to pick.
+        let two = names(&["a.nir", "b.nir"]);
+        assert_eq!(
+            Expr::canonical("a.nir - b.nir", &two).unwrap(),
+            "a.nir - b.nir"
+        );
+        let e = Expr::parse("nir - b.nir", &two).unwrap_err();
+        assert_eq!(e.fix, "say which: a.nir, b.nir");
+        // An input whose id is `nir` keeps the name: `s2.nir` stays whole.
+        let id = names(&["nir", "s2.nir"]);
+        assert_eq!(
+            Expr::canonical("nir - s2.nir", &id).unwrap(),
+            "nir - s2.nir"
+        );
     }
 
     #[test]

@@ -1,0 +1,29 @@
+# A farm's main line drawn on the map and solved with EPANET: a 110 mm polyethylene pipe (96.8 mm
+# inside) from the hydrant of the irrigation community, which gives 35 m, to three field
+# hydrants, each drawing 5 L/s. The branches are drawn from the main, and every dead end is a
+# field hydrant. Over the Copernicus elevation, each node's pressure, and the water's speed in
+# each pipe (above 1.5 m/s a pipe is too narrow). Olive groves west of Córdoba.
+ir: agrotwin/1
+nodes:
+  # The hydrant that feeds the farm.
+  - { id: hydrant, op: core/points@1, params: { geometry: { type: Point, coordinates: [-4.8572, 37.8362] } } }
+  # The main line east, and two branches off it: one at its bend, one part way along it.
+  - id: pipes
+    op: core/lines@1
+    params:
+      geometry:
+        type: MultiLineString
+        coordinates:
+          - [[-4.8572, 37.8362], [-4.854, 37.835], [-4.8505, 37.8345]]
+          - [[-4.854, 37.835], [-4.8538, 37.838]]
+          - [[-4.8556, 37.8356], [-4.856, 37.833]]
+  - id: network
+    op: epanet/network@1
+    inputs: [hydrant, pipes]
+    params: { diameter: 96.8, headloss: darcy-weisbach, roughness: 0.0015, head: 35, demand: 5 }
+  # The ground under it all.
+  - { id: around, op: core/buffer@1, inputs: [pipes], params: { distance: 100m } }
+  - { id: elevation, op: copernicus/dem@2, inputs: [around] }
+  # Each node's pressure head, m, and each pipe's water speed, m/s.
+  - { id: pressure, op: epanet/nodes@1, inputs: [network, elevation], params: { quantity: pressure } }
+  - { id: speed, op: epanet/links@1, inputs: [network, elevation], params: { quantity: velocity } }

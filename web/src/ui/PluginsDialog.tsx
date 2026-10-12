@@ -1,3 +1,4 @@
+// The plugins: packages of ops (EPANET, AquaCrop) switched on or off. The choice is kept in
 // `~/agrotwin/plugins.yaml`; the server starts again to load the ops of those that are on, and the
 // page follows it.
 

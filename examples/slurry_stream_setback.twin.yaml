@@ -33,10 +33,11 @@ nodes:
   - id: allowed
     op: core/difference@1
     inputs: [field, setback]
-  - id: ndvi
-    op: sentinel2/ndvi@1
+  - id: ndvi_bands
+    op: sentinel2/l2a@2
     inputs: [field]
     params: { start: "2025-07-10", end: "2025-08-10", cloud_max: 30 }
+  - { id: ndvi, op: core/spectral_index@1, inputs: [ndvi_bands.nir, ndvi_bands.red], params: { index: ndvi } }
   - id: summer
     op: core/composite@1
     inputs: [ndvi]
@@ -63,6 +64,6 @@ nodes:
     inputs: [loads_per_pixel]
     params: { to: "1" }
   - id: loads
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [loads_per_pixel_1, field]
-    params: { dim: space, to: zones, stat: sum }
+    params: { stat: sum }

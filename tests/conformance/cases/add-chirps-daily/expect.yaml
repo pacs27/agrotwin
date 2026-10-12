@@ -1,0 +1,6 @@
+add: true
+specs:
+  plot: {kind: shape, crs: "EPSG:4326"}
+  rain: {kind: source, variable: rain, units: mm, freq: P1D, crs: "EPSG:32630", resolution: 50m}
+normalized:
+  rain: {start: "2025-01-01T00:00:00Z", end: "2025-06-30T00:00:00Z"}

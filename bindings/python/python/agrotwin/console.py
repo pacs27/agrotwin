@@ -156,7 +156,7 @@ load"). To keep what they drew, write it into the file: the editor then takes it
 ## What to do when asked for nodes
 
 1. Find the op: `agrotwin ops` lists every one by sector (sources, vector, raster, flows,
-   functions); `agrotwin ops ndvi` searches; `agrotwin ops sentinel2/ndvi@1` gives its inputs and
+   functions); `agrotwin ops ndvi` searches; `agrotwin ops sentinel2/l2a@2` gives its inputs and
    params with examples. Never invent an op or a param: use only what `agrotwin ops` shows.
 2. Edit `field.twin.yaml` (create it if missing, starting with `ir: agrotwin/1`).
 3. Run `agrotwin check field.twin.yaml`: it prints what each node gives (variable, units, grid)
@@ -178,11 +178,16 @@ nodes:
     op: core/shape@1
     params:
       geometry: {type: Polygon, coordinates: [[[-4.345, 37.655], [-4.34, 37.655], [-4.34, 37.658], [-4.345, 37.658], [-4.345, 37.655]]]}
-  # A source reads only the field connected to it.
-  - id: ndvi
-    op: sentinel2/ndvi@1
+  # A source reads only the field connected to it; a satellite gives every band as an output.
+  - id: s2
+    op: sentinel2/l2a@2
     inputs: [plot]
     params: {start: "2026-09-01", end: "2026-09-30", cloud_max: 20}
+  # An output is read as `<node>.<output>`; an index is its own step over the bands.
+  - id: ndvi
+    op: core/spectral_index@1
+    inputs: [s2.nir, s2.red]
+    params: {index: ndvi}
   # Formulas name their inputs by id.
   - id: green
     op: core/expr@1

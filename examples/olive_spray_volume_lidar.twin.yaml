@@ -51,10 +51,10 @@ nodes:
     inputs: [tanks_per_pixel]
     params: { to: "1" }
   - id: tanks
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [tanks_per_pixel_1, grove]
-    params: { dim: space, to: zones, stat: sum }
+    params: { stat: sum }
   - id: mean_mix
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [spray_mix, grove]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }

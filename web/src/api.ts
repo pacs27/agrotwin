@@ -1,6 +1,7 @@
 // The routes of `agrotwin serve` (bindings/python/python/agrotwin/serve.py), typed.
 
 import type { Endpoint, Graph, Replacement, Trigger } from "./graph";
+import type { SceneEntry } from "./scene3d";
 import type { ViewAnswer } from "./raster";
 
 export interface EngineError {
@@ -97,6 +98,7 @@ export interface EndpointDoc {
   query: { name: string; what: string }[];
 }
 
+/** A plugin: a package of ops (EPANET, AquaCrop) that can be on or off. */
 export interface PluginDoc {
   name: string;
   version: string;
@@ -120,6 +122,8 @@ export interface Describe {
   triggers: TriggerDoc;
   endpoints?: EndpointDoc;
   plugins?: PluginDoc[];
+  /** The twin's `crs:`: the choices an editor lists, `auto` first. */
+  crs?: { summary: string; default: string; choices: { value: string; label: string }[] };
 }
 
 export interface Sector {
@@ -162,6 +166,8 @@ export interface Added {
   triggers: Trigger[];
   endpoints?: Endpoint[];
   scenarios: Record<string, Record<string, Replacement>>;
+  /** How layers stand on the ground in 3D, canonical. */
+  scene?: SceneEntry[];
   /** Each group of the graph described as an op, by node id. */
   groups?: Record<string, OpDoc>;
 }
@@ -233,6 +239,17 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return answer as T;
 }
 
+/** What a run may use of this computer, what it has and the defaults; memory in bytes. */
+export interface Resources {
+  threads: number;
+  memory: number;
+  cores: number;
+  ram: number;
+  defaults: { threads: number; memory: number };
+  set: { threads: number | null; memory: number | null };
+  kept: string | null;
+}
+
 export const api = {
   describe: () => call<Describe>("GET", "/api/describe"),
   add: (graph: Graph) => call<Added>("POST", "/api/add", { graph }),
@@ -301,6 +318,11 @@ export const api = {
   /** Keeps a GeoTIFF as the data of input node `id`; answers the params that place it. */
   importRaster: (id: string, filename: string, data: string) =>
     call<{ params: Record<string, unknown>; file: string; nodes?: string[] }>("POST", "/api/import", { id, filename, data }),
+  /** Downloads the GeoTIFF a link shares (Drive, Dropbox, OneDrive, `s3://`, `https://`...);
+   * `importTicket` then keeps it as an input node's data. */
+  importLink: (url: string) => call<{ filename: string; ticket: string }>("POST", "/api/import/link", { url }),
+  importTicket: (id: string, filename: string, ticket: string) =>
+    call<{ params: Record<string, unknown>; file: string; nodes?: string[] }>("POST", "/api/import", { id, filename, ticket }),
   /** The models added on this computer (`~/agrotwin/models.yaml`), and those that did not load. */
   models: () => call<{ models: { op: string; ref: string }[]; errors: { op: string; ref: string; detail: string }[] }>("GET", "/api/models"),
   /** Adds a model by its HuggingFace link: fetched, pinned to its commit and kept for every twin. */
@@ -311,7 +333,35 @@ export const api = {
   /** Turns a plugin on or off; the server starts again to load its ops. */
   putPlugin: (name: string, enabled: boolean) =>
     call<{ restarting: boolean }>("PUT", "/api/plugins", { name, enabled }),
+  /** What a run may use of this computer (threads, memory in bytes), for every twin. */
+  resources: () => call<Resources>("GET", "/api/resources"),
+  /** Keeps threads and memory (`"8GB"`, bytes; null for the default) in `~/agrotwin/resources.yaml`. */
+  putResources: (threads: number | null, memory: string | number | null) =>
+    call<Resources>("PUT", "/api/resources", { threads, memory }),
   favourites: () => call<{ ops: string[]; kept: boolean }>("GET", "/api/favourites"),
   /** Stars exactly these ops (`~/agrotwin/favourites.yaml`). */
   putFavourites: (ops: string[]) => call<{ ops: string[]; kept: boolean }>("PUT", "/api/favourites", { ops }),
+  /** A step's documentation page (`~/agrotwin/docs/<ns>/<name>.md`, else the built-in one). */
+  opdoc: (op: string) => call<OpPage>("POST", "/api/opdoc", { op }),
+  /** Writes the user's page of a step; empty text removes it. */
+  putOpdoc: (op: string, text: string) => call<OpPage>("PUT", "/api/opdoc", { op, text }),
 };
+
+/** A step's documentation: `text` is null when nobody wrote one yet, `own` when it is the user's
+ * (else built in), `kept` whether this server can save one. */
+export interface OpPage {
+  op: string;
+  text: string | null;
+  own: boolean;
+  kept: boolean;
+  /** The smallest examples using the step, to be drawn and opened. */
+  examples?: OpExample[];
+}
+
+/** An example twin as its top-level steps and the wires between them. */
+export interface OpExample {
+  name: string;
+  about: string;
+  nodes: { id: string; op: string }[];
+  wires: [string, string][];
+}

@@ -17,17 +17,19 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.26" },
     { name = "numpy", marker = "extra == 'train'", specifier = ">=1.26" },
     { name = "onnx", marker = "extra == 'train'", specifier = ">=1.16" },
+    { name = "pycolmap", marker = "extra == 'drone'", specifier = ">=3.12" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "scikit-learn", marker = "extra == 'train'", specifier = ">=1.5" },
     { name = "skl2onnx", marker = "extra == 'train'", specifier = ">=1.17" },
 ]
-provides-extras = ["aquacrop", "hub", "train"]
+provides-extras = ["aquacrop", "drone", "hub", "train"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "aquacrop", specifier = ">=3.1" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "onnx", specifier = ">=1.16" },
+    { name = "pycolmap", specifier = ">=3.12" },
     { name = "pytest", specifier = ">=8" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", specifier = ">=0.8" },

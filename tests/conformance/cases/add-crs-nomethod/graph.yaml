@@ -1,0 +1,6 @@
+ir: agrotwin/1
+nodes:
+  - { id: a, op: core/input@1, params: { units: mm, crs: 25830, resolution: 10m, bbox: [500000, 4200000, 500040, 4200020] } }
+  - { id: b, op: core/input@1, params: { units: mm, crs: 32630, resolution: 20m, bbox: [500000, 4200000, 500040, 4200020] } }
+  # no catalog variable says how to move `b`: the fix says to reproject it with a method
+  - { id: s, op: core/add@1, inputs: [a, b] }

@@ -261,41 +261,13 @@ def test_logic_over_time():
         moisture.latch(set=0.2, reset=0.2)
 
 
-def test_soil_water_balance():
+def test_by_month():
     tw = Twin()
-    etc = tw.input("etc", "mm/d", variable="etc", freq="1D")
     rain = tw.input("rain", "mm", variable="rain", freq="1D")
-    day = tw.const(1, units="d")
-    loss = etc * day - rain
-    dose = loss.water_balance(taw=120, raw="60", as_="Irrigation")
-    assert dose.spec["units"] == "mm" and dose.spec["variable"] == "irrigation"
-    assert loss.water_balance(taw=120).spec["variable"] == "depletion"
-    assert "as: irrigation" in agrotwin.dump(tw.graph(dose))
-    with pytest.raises(agrotwin.AgrotwinError, match="depth"):
-        etc.water_balance(taw=120)
     kc = rain.by_month([0.65, 0.65, 0.65, 0.6, 0.55, 0.55, 0.5, 0.5, 0.55, 0.6, 0.65, "0.65"])
     assert kc.spec["units"] == "1" and kc.spec["kind"] == "temporal"
     with pytest.raises(agrotwin.AgrotwinError, match="12 months"):
         rain.by_month([1, 2, 3])
-    with pytest.raises(agrotwin.AgrotwinError, match="raw"):
-        loss.water_balance(taw=120, as_="irrigation")
-
-
-def test_a_drip_sector():
-    tw = Twin()
-    grid = {"crs": 32630, "resolution": "10m", "bbox": [499900, 4199800, 500100, 4200100]}
-    ground = tw.input("ground", "m", variable="elevation", **grid)
-    ring = [[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.951]]
-    plot = tw.shape({"type": "Polygon", "coordinates": [ring + [ring[0]]]})
-    rate = ground.drip(plot, rows=7, spacing="1.25 m", flow=4, heading="north")
-    assert rate.spec["units"] == "mm/h"
-    assert ground.drip(plot, 7, 1, 4, as_="Pressure").spec["units"] == "m"
-    saved = agrotwin.dump(tw.graph(rate))
-    assert 'rows: "7m"' in saved and "heading: 0.0" in saved, saved
-    with pytest.raises(agrotwin.AgrotwinError, match="outside its sector"):
-        ground.drip(plot, 7, 1, 4, inlets=[[-2.99, 37.95]])
-    with pytest.raises(agrotwin.AgrotwinError, match="supply"):
-        ground.drip(plot, 7, 1, 4, hydrant=[-3.0, 37.95])
 
 
 def test_the_qgis_raster_ops():

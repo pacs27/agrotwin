@@ -9,10 +9,11 @@ nodes:
     op: core/shape@1
     params:
       geometry: { type: Polygon, coordinates: [[[-4.333067, 37.655547], [-4.333583, 37.655593], [-4.334636, 37.65632], [-4.334967, 37.656709], [-4.335275, 37.656924], [-4.335437, 37.657628], [-4.335319, 37.658719], [-4.335365, 37.659243], [-4.33511, 37.659145], [-4.33502, 37.659273], [-4.334428, 37.65906], [-4.334718, 37.658704], [-4.334052, 37.6586], [-4.333981, 37.658661], [-4.331979, 37.658322], [-4.330413, 37.658102], [-4.333067, 37.655547]]] }
-  - id: ndvi
-    op: sentinel2/ndvi@1
+  - id: ndvi_bands
+    op: sentinel2/l2a@2
     inputs: [plot]
     params: { start: "2026-09-01", end: "2026-09-30", cloud_max: 20 }
+  - { id: ndvi, op: core/spectral_index@1, inputs: [ndvi_bands.nir, ndvi_bands.red], params: { index: ndvi } }
   - id: september
     op: core/composite@1
     inputs: [ndvi]

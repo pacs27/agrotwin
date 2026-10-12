@@ -164,6 +164,10 @@ fn bad_in(root: &str, at: &str, detail: impl Into<String>, fix: impl Into<String
 
 /// The params `op` reads, with their schema and default, when the engine knows them.
 fn op_param(op: &str, name: &str, plugins: &Registry) -> Option<(Value, Option<Value>, String)> {
+    // A narrow op takes its general op's params ([`crate::narrow`]).
+    let op = crate::narrow::of(op).map_or(op, |n| n.base);
+    // An op of one output per `product` takes the params of the op each output is.
+    let op = crate::outputs::by_product(op).unwrap_or(op);
     let described = describe::builtin(op)
         .or_else(|| describe::connector_ops().iter().find(|o| o.op == op))
         .and_then(|o| o.params.iter().find(|p| p.name == name));
@@ -300,6 +304,7 @@ impl Flow {
             endpoints: vec![],
             debug: vec![],
             inject: vec![],
+            scene: vec![],
             scenarios: BTreeMap::new(),
             ..graph.clone()
         })?);
@@ -626,7 +631,8 @@ pub fn group(
             ));
         }
     }
-    let inside = |id: &str| ids.iter().any(|i| i == id);
+    // An input names a node, or one output of it (`weather.tmin`).
+    let inside = |input: &str| ids.iter().any(|i| i == node_of(input));
     // The steps after what they read, as a graph's nodes are ordered.
     let chosen: Vec<Node> = graph
         .nodes
@@ -692,8 +698,8 @@ pub fn group(
         graph
             .nodes
             .iter()
-            .any(|n| !inside(&n.id) && n.inputs.iter().any(|i| i == id))
-            || named.iter().any(|x| x == id)
+            .any(|n| !inside(&n.id) && n.inputs.iter().any(|i| node_of(i) == id))
+            || named.iter().any(|x| node_of(x) == id)
     };
     let outside: Vec<&str> = steps
         .iter()
@@ -721,7 +727,11 @@ pub fn group(
             let last: Vec<&str> = steps
                 .iter()
                 .map(|s| s.id.as_str())
-                .filter(|id| !steps.iter().any(|s| s.inputs.iter().any(|i| i == id)))
+                .filter(|id| {
+                    !steps
+                        .iter()
+                        .any(|s| s.inputs.iter().any(|i| node_of(i) == *id))
+                })
                 .collect();
             match last.as_slice() {
                 [one] => one.to_string(),
@@ -762,6 +772,7 @@ pub fn group(
         inputs: ports,
         params: serde_json::Map::new(),
         steps: Some(Value::Object(block)),
+        note: None,
     };
     let mut nodes = Vec::with_capacity(graph.nodes.len());
     for n in &graph.nodes {
@@ -885,7 +896,7 @@ fn split_named(
         taken.insert(new.clone());
         names.insert(n.id.clone(), new);
     }
-    let rename = |x: &String| names.get(x).cloned().unwrap_or_else(|| x.clone());
+    let rename = |x: &String| renamed(&names, x);
     let taken: BTreeMap<String, String> = steps
         .iter()
         .map(|(inner, n)| (inner.clone(), rename(&n.id)))
@@ -913,6 +924,22 @@ fn split_named(
         },
         taken,
     ))
+}
+
+/// The node input `x` reads: `x` itself, or `node` of one of its outputs, `node.output`.
+fn node_of(x: &str) -> &str {
+    x.split_once('.').map_or(x, |(node, _)| node)
+}
+
+/// Input `x` with its node renamed by `names`: `node` or one output of it, `node.output`.
+fn renamed(names: &HashMap<String, String>, x: &String) -> String {
+    if let Some(new) = names.get(x) {
+        return new.clone();
+    }
+    match x.split_once('.') {
+        Some((node, output)) if names.contains_key(node) => format!("{}.{output}", names[node]),
+        _ => x.clone(),
+    }
 }
 
 /// A group opened in the twin ([`enter`]): its node as it was, and the id each of its steps took
@@ -1015,7 +1042,7 @@ pub fn leave(graph: &Graph, inside: &Inside, ids: &[String]) -> Result<Graph, Er
         used.insert(inner.clone());
         names.insert(outer.clone(), inner);
     }
-    let rename = |x: &String| names.get(x).cloned().unwrap_or_else(|| x.clone());
+    let rename = |x: &String| renamed(&names, x);
     steps.inputs = steps.inputs.iter().map(rename).collect();
     steps.output = rename(&steps.output);
     for n in steps.nodes.iter_mut() {
@@ -1134,9 +1161,14 @@ pub fn describe(flow: &Flow) -> describe::Op {
             .map(|n| describe::Step {
                 id: n.id.clone(),
                 op: n.op.clone(),
-                title: describe::builtin(&n.op)
-                    .or_else(|| describe::connector_ops().iter().find(|o| o.op == n.op))
-                    .map_or_else(|| n.op.clone(), |o| o.title.clone()),
+                title: crate::narrow::of(&n.op).map_or_else(
+                    || {
+                        describe::builtin(&n.op)
+                            .or_else(|| describe::connector_ops().iter().find(|o| o.op == n.op))
+                            .map_or_else(|| n.op.clone(), |o| o.title.clone())
+                    },
+                    |narrow| narrow.title.to_string(),
+                ),
                 result: n.id == flow.output,
             })
             .collect(),
@@ -1688,6 +1720,33 @@ nodes:
     }
 
     #[test]
+    fn a_step_read_by_one_of_its_outputs_is_renamed_too() {
+        let names = HashMap::from([("g__weather".to_string(), "weather".to_string())]);
+        let r = |x: &str| renamed(&names, &x.to_string());
+        assert_eq!(r("g__weather"), "weather");
+        assert_eq!(r("g__weather.tmin"), "weather.tmin");
+        assert_eq!(r("other.tmin"), "other.tmin");
+        assert_eq!(r("other"), "other");
+    }
+
+    #[test]
+    fn a_step_read_by_one_of_its_outputs_stays_inside_the_group() {
+        let g = graph(json!([
+            {"id": "a", "op": "core/const@1", "params": {"value": 1}},
+            {"id": "weather", "op": "openmeteo/daily@1", "inputs": ["a"]},
+            {"id": "cold", "op": "core/expr@1", "inputs": ["weather.tmin"],
+             "params": {"expr": "tmin < 0"}},
+            {"id": "show", "op": "core/expr@1", "inputs": ["cold"], "params": {"expr": "cold"}},
+        ]));
+        let ids = ["weather", "cold"].map(String::from);
+        let grouped = group(&g, &ids, None, None).unwrap();
+        let node = grouped.nodes.iter().find(|n| n.id == "cold").unwrap();
+        let steps = node.steps.as_ref().unwrap();
+        assert_eq!(steps["inputs"], json!(["a"]));
+        assert_eq!(steps["output"], "cold");
+    }
+
+    #[test]
     fn a_group_entered_and_left_keeps_its_names_title_and_params() {
         let plugins = Arc::new(Registry::empty());
         // The twin has a `k` of its own: inside, the group's `k` shows as `s_k`.
@@ -1711,6 +1770,7 @@ nodes:
             inputs: vec!["smooth".into()],
             params: json!({"expr": "smooth / 2"}).as_object().unwrap().clone(),
             steps: None,
+            note: None,
         });
         let s = changed.nodes.iter_mut().find(|n| n.id == "s").unwrap();
         s.inputs = vec!["half".into(), "s_k".into()];

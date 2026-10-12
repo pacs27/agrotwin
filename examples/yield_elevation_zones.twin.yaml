@@ -15,19 +15,19 @@ nodes:
     op: core/shape@1
     params:
       geometry: { type: Polygon, coordinates: [[[-4.667638, 42.119177], [-4.668505, 42.119585], [-4.669064, 42.119885], [-4.669658, 42.120257], [-4.670053, 42.12044], [-4.670675, 42.120816], [-4.671697, 42.121522], [-4.672383, 42.122043], [-4.669757, 42.124258], [-4.668412, 42.125292], [-4.665681, 42.124667], [-4.665353, 42.124566], [-4.662993, 42.122956], [-4.665276, 42.120911], [-4.667094, 42.119413], [-4.667266, 42.119512], [-4.667638, 42.119177]]] }
-  - id: ndvi
-    op: sentinel2/ndvi@1
+  - id: ndvi_bands
+    op: sentinel2/l2a@2
     inputs: [field]
     params: { start: "2026-04-10", end: "2026-05-10", cloud_max: 30 }
+  - { id: ndvi, op: core/spectral_index@1, inputs: [ndvi_bands.nir, ndvi_bands.red], params: { index: ndvi } }
   # Each pixel's NDVI around heading: the median of its clear images.
   - id: vigour
     op: core/composite@1
     inputs: [ndvi]
     params: { stat: p50 }
   - id: elevation
-    op: copernicus/dem@1
+    op: copernicus/dem@2
     inputs: [field]
-    params: { product: elevation }
   # The 30 m elevation on the 10 m pixels of the vigour map, smoothly.
   - id: elevation_10m
     op: core/regrid@1
@@ -38,16 +38,16 @@ nodes:
     inputs: [vigour, elevation_10m]
     params: { n: 3 }
   - id: zone_vigour
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [vigour, zones]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }
   - id: zone_elevation
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [elevation_10m, zones]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }
   # What each pixel can be asked for next year: the 75th percentile of its zone.
   - id: zone_target
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [vigour, zones]
-    params: { dim: space, to: zones, stat: p75 }
+    params: { stat: p75 }
   - { id: target, op: core/zones_to_map@1, inputs: [zone_target, zones] }

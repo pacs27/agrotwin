@@ -11,19 +11,15 @@ nodes:
     params:
       geometry: { type: Polygon, coordinates: [[[-3.70, 39.06], [-3.60, 39.06], [-3.60, 39.13], [-3.70, 39.13], [-3.70, 39.06]]] }
   # The near-infrared and red bands of the same images, as reflectance; NDVI from them below.
-  - id: nir
-    op: sentinel2/l2a@1
+  - id: s2
+    op: sentinel2/l2a@2
     inputs: [area]
-    params: { product: nir, start: "2025-07-01", end: "2025-08-31", cloud_max: 10 }
-  - id: red
-    op: sentinel2/l2a@1
-    inputs: [area]
-    params: { product: red, start: "2025-07-01", end: "2025-08-31", cloud_max: 10 }
+    params: { start: "2025-07-01", end: "2025-08-31", cloud_max: 10 }
   # NDVI from the two bands, from -1 to 1.
   - id: ndvi
     op: core/expr@1
-    inputs: [nir, red]
-    params: { expr: "(nir - red) / (nir + red)" }
+    inputs: [s2.nir, s2.red]
+    params: { expr: "(s2.nir - s2.red) / (s2.nir + s2.red)" }
   - id: summer
     op: core/composite@1
     inputs: [ndvi]
@@ -40,6 +36,6 @@ nodes:
     inputs: [irrigated]
     params: { value: 1, min_area: 10000m2 }
   - id: irrigated_share
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [irrigated, area]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }

@@ -1,0 +1,7 @@
+fmt: true
+text: |
+  ir: agrotwin/1
+  crs: "EPSG:25830"
+
+  nodes:
+    - { id: a, op: core/const@1, params: { value: 1 } }

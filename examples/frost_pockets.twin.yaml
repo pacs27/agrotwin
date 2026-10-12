@@ -14,9 +14,8 @@ nodes:
   # The ground around them, so the hollows and the slopes above are measured too.
   - { id: around, op: core/buffer@1, inputs: [vineyards], params: { distance: 600m } }
   - id: elevation
-    op: copernicus/dem@1
+    op: copernicus/dem@2
     inputs: [around]
-    params: { product: elevation }
   - id: surroundings
     op: core/focal@1
     inputs: [elevation]
@@ -35,6 +34,6 @@ nodes:
   # The pockets inside the vineyards, and the share of the vineyards they cover.
   - { id: frost_pocket, op: core/mask@1, inputs: [pocket_around, vineyards] }
   - id: pocket_share
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [frost_pocket, vineyards]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }

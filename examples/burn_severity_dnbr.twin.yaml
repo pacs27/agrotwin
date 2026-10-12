@@ -11,38 +11,30 @@ nodes:
     op: core/shape@1
     params:
       geometry: { type: Polygon, coordinates: [[[-6.05, 41.84], [-5.98, 41.84], [-5.98, 41.88], [-6.05, 41.88], [-6.05, 41.84]]] }
-  - id: nir_before
-    op: sentinel2/l2a@1
+  - id: s2
+    op: sentinel2/l2a@2
     inputs: [area]
-    params: { product: nir, start: "2022-05-20", end: "2022-06-14", cloud_max: 20, resolution: 20m }
-  - id: swir_before
-    op: sentinel2/l2a@1
+    params: { start: "2022-05-20", end: "2022-06-14", cloud_max: 20, resolution: 20m }
+  - id: s2_2
+    op: sentinel2/l2a@2
     inputs: [area]
-    params: { product: swir22, start: "2022-05-20", end: "2022-06-14", cloud_max: 20, resolution: 20m }
-  - id: nir_after
-    op: sentinel2/l2a@1
-    inputs: [area]
-    params: { product: nir, start: "2022-08-01", end: "2022-08-25", cloud_max: 20, resolution: 20m }
-  - id: swir_after
-    op: sentinel2/l2a@1
-    inputs: [area]
-    params: { product: swir22, start: "2022-08-01", end: "2022-08-25", cloud_max: 20, resolution: 20m }
+    params: { start: "2022-08-01", end: "2022-08-25", cloud_max: 20, resolution: 20m }
   # One cloud-free image of each period: the median of every clear pixel.
   - id: nir_pre
     op: core/composite@1
-    inputs: [nir_before]
+    inputs: [s2.nir]
     params: { stat: p50 }
   - id: swir_pre
     op: core/composite@1
-    inputs: [swir_before]
+    inputs: [s2.swir22]
     params: { stat: p50 }
   - id: nir_post
     op: core/composite@1
-    inputs: [nir_after]
+    inputs: [s2_2.nir]
     params: { stat: p50 }
   - id: swir_post
     op: core/composite@1
-    inputs: [swir_after]
+    inputs: [s2_2.swir22]
     params: { stat: p50 }
   - id: nbr_before
     op: core/expr@1
@@ -72,6 +64,6 @@ nodes:
     inputs: [dnbr]
     params: { expr: "dnbr > 0.27" }
   - id: burned_share
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [badly_burned, area]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }

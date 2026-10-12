@@ -1,6 +1,7 @@
 // The top bar: the brand and Home (everyone's flows), the twin's file (new, the twin open by name,
 // its sync with the cloud and whether it is public, save, share), Run, the scenario on show, the
-// colour scheme and, top right, one's agrotwin cloud account.
+// colour scheme and, top right, one's agrotwin cloud account. On a narrow screen the buttons are
+// icons and the occasional ones (Home, New, Plugins, colour scheme, the scenario) go in a ⋮ menu.
 
 import {
   ActionIcon,
@@ -10,6 +11,7 @@ import {
   Divider,
   Group,
   Kbd,
+  Menu,
   Modal,
   Select,
   Text,
@@ -17,24 +19,30 @@ import {
   useComputedColorScheme,
   useMantineColorScheme,
 } from "@mantine/core";
+import { useMediaQuery } from "@mantine/hooks";
 import { useEffect, useState } from "react";
 import {
+  IconBrandGoogleFilled,
   IconDeviceFloppy,
+  IconDotsVertical,
   IconDownload,
   IconFilePlus,
   IconHome,
   IconLayoutSidebarRight,
   IconMoon,
   IconPlug,
+  IconCpu,
   IconPlayerPlayFilled,
   IconPlayerStopFilled,
   IconSun,
 } from "@tabler/icons-react";
+import { signIn, useCloud } from "../cloud";
 import { go as goTo, type HubPage } from "../route";
-import { onTwinPasted, openEmpty, openText, runAll, save, showScenario, stop, type State } from "../store";
+import { onTwinPasted, openEmpty, openText, runAll, save, showScenario, status, stop, type State } from "../store";
 import { CloudAccount, CloudSync } from "./CloudBar";
 import { FlowsHub } from "./FlowsHub";
 import { PluginsDialog } from "./PluginsDialog";
+import { ResourcesDialog } from "./ResourcesDialog";
 import { ShareMenu } from "./ShareMenu";
 import { TwinPicker } from "./TwinPicker";
 
@@ -51,6 +59,7 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
   // What waits for "lose the changes?" (New, or opening another twin), when there are some.
   const [pending, setPending] = useState<{ title: string; go: () => void } | null>(null);
   const [plugins, setPlugins] = useState(false);
+  const [resources, setResources] = useState(false);
   // The flows hub is a page of its own, in the address (`?hub=explore`, route.ts).
   const openHub = (hub: HubPage) => goTo({ hub });
   const { setColorScheme } = useMantineColorScheme();
@@ -62,33 +71,59 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
   // ⌘V of a twin copied as text opens it, asking first like Open.
   useEffect(() => onTwinPasted((text) => careful("Open the pasted twin?", () => void openText(text, "the twin from the clipboard"))));
   const twins = state.twins;
+  // Below md the side panels are drawers (the burger and the inspector button); below xs it is a phone.
+  const narrow = useMediaQuery("(max-width: 62em)") ?? false;
+  const phone = useMediaQuery("(max-width: 36em)") ?? false;
+  const dark = scheme === "dark";
+  // On a phone the wide "Sign in" button waits in the ⋮ menu; the avatar, once in, stays in the bar.
+  const { configured, person } = useCloud();
+  const signInLater = phone && configured && !person;
+  const flipScheme = () => setColorScheme(dark ? "light" : "dark");
+  const scenario = scenarios.length > 0 && (
+    <Select
+      size="xs"
+      w={phone ? undefined : 170}
+      aria-label="Scenario on show"
+      leftSection={<Text size="xs" c="violet" fw={700}>⇄</Text>}
+      data={[{ value: "", label: "Base twin" }, ...scenarios.map((s) => ({ value: s, label: s }))]}
+      value={state.scenario ?? ""}
+      onChange={(v) => showScenario(v || undefined)}
+      allowDeselect={false}
+      styles={state.scenario ? { input: { borderColor: "var(--mantine-color-violet-5)" } } : undefined}
+    />
+  );
 
   return (
-    <Group h="100%" px="md" gap="sm" wrap="nowrap">
+    <Group h="100%" px={phone ? 8 : "md"} gap={phone ? 6 : "sm"} wrap="nowrap">
       <Burger opened={palette} onClick={togglePalette} hiddenFrom="md" size="sm" />
-      <Group gap={10} wrap="nowrap" mr={4}>
+      <Group gap={10} wrap="nowrap" mr={4} visibleFrom="xs" style={{ flexShrink: 0 }}>
         <img src="/logo.svg" alt="" width={30} height={30} />
-        <Text fw={700} size="lg" style={{ letterSpacing: "-0.02em" }} visibleFrom="xs">
+        <Text fw={700} size="lg" style={{ letterSpacing: "-0.02em" }} visibleFrom="md">
           <span style={{ color: "#4C9A2A" }}>agro</span>
           <span style={{ color: "#1F9E89" }}>twin</span>
         </Text>
       </Group>
-      <Tooltip label="Home: everyone's flows, to find, rate and open">
-        <ActionIcon variant="subtle" color="gray" size="lg" onClick={() => openHub("explore")} aria-label="Home">
-          <IconHome size={18} />
-        </ActionIcon>
-      </Tooltip>
+      {!narrow && (
+        <>
+          <Tooltip label="Home: everyone's flows, to find, rate and open">
+            <ActionIcon variant="subtle" color="gray" size="lg" onClick={() => openHub("explore")} aria-label="Home">
+              <IconHome size={18} />
+            </ActionIcon>
+          </Tooltip>
+          <Divider orientation="vertical" my={14} />
+        </>
+      )}
 
-      <Divider orientation="vertical" my={14} visibleFrom="sm" />
-
-      <Group gap={4} wrap="nowrap">
-        <Tooltip label="Start an empty twin">
-          <Button variant="subtle" color="gray" size="compact-sm" leftSection={<IconFilePlus size={16} />} onClick={fresh}>
-            New
-          </Button>
-        </Tooltip>
+      <Group gap={4} wrap="nowrap" miw={0} style={{ flexShrink: 1 }}>
+        {!narrow && (
+          <Tooltip label="Start an empty twin">
+            <Button variant="subtle" color="gray" size="compact-sm" leftSection={<IconFilePlus size={16} />} onClick={fresh}>
+              New
+            </Button>
+          </Tooltip>
+        )}
         <TwinPicker state={state} careful={careful} />
-        <CloudSync state={state} />
+        {!phone && <CloudSync state={state} />}
         <Tooltip
           label={
             <>
@@ -97,17 +132,30 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
             </>
           }
         >
-          <Button
-            variant={state.dirty || state.copyOf ? "light" : "subtle"}
-            color={state.dirty || state.copyOf ? "teal" : "gray"}
-            size="compact-sm"
-            leftSection={state.twinFile ? <IconDeviceFloppy size={16} /> : <IconDownload size={16} />}
-            onClick={() => void save()}
-          >
-            {state.twinFile ? "Save" : "Download"}
-          </Button>
+          {narrow ? (
+            <ActionIcon
+              variant={state.dirty || state.copyOf ? "light" : "subtle"}
+              color={state.dirty || state.copyOf ? "teal" : "gray"}
+              size="lg"
+              onClick={() => void save()}
+              aria-label={state.twinFile ? "Save" : "Download"}
+              style={{ flexShrink: 0 }}
+            >
+              {state.twinFile ? <IconDeviceFloppy size={18} /> : <IconDownload size={18} />}
+            </ActionIcon>
+          ) : (
+            <Button
+              variant={state.dirty || state.copyOf ? "light" : "subtle"}
+              color={state.dirty || state.copyOf ? "teal" : "gray"}
+              size="compact-sm"
+              leftSection={state.twinFile ? <IconDeviceFloppy size={16} /> : <IconDownload size={16} />}
+              onClick={() => void save()}
+            >
+              {state.twinFile ? "Save" : "Download"}
+            </Button>
+          )}
         </Tooltip>
-        <ShareMenu state={state} />
+        <ShareMenu state={state} compact={narrow} />
         {state.copyOf && !state.dirty && (
           <Tooltip label={`The example ${state.copyOf.replace(/\.twin\.yaml$/, "")}, not one of your twins: change it freely; Save keeps it in ${twins?.folder ?? "your folder"} as ${twins?.current ?? "a twin"}`}>
             <Badge variant="dot" color="blue" size="sm" visibleFrom="sm">
@@ -122,61 +170,126 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
         )}
       </Group>
 
-      <Group gap="sm" ml="auto" wrap="nowrap">
+      <Group gap={phone ? 6 : "sm"} ml="auto" wrap="nowrap" style={{ flexShrink: 0 }}>
         <Tooltip label="Compute every step; then click any box to see its result on the map">
-          <Button
-            leftSection={<IconPlayerPlayFilled size={14} />}
-            loading={state.busy}
-            disabled={!state.graph.nodes.length}
-            onClick={() => void runAll()}
-            radius="xl"
-            px="lg"
-          >
-            Run
-          </Button>
+          {phone ? (
+            <ActionIcon
+              variant="filled"
+              size="lg"
+              radius="xl"
+              loading={state.busy}
+              disabled={!state.graph.nodes.length}
+              onClick={() => void runAll()}
+              aria-label="Run"
+            >
+              <IconPlayerPlayFilled size={14} />
+            </ActionIcon>
+          ) : (
+            <Button
+              leftSection={<IconPlayerPlayFilled size={14} />}
+              loading={state.busy}
+              disabled={!state.graph.nodes.length}
+              onClick={() => void runAll()}
+              radius="xl"
+              px="lg"
+            >
+              Run
+            </Button>
+          )}
         </Tooltip>
         {state.busy && (
           <Tooltip label="Stop now: the server starts again and frees its memory; the twin stays as it is">
-            <Button
-              color="red"
-              variant="light"
-              leftSection={<IconPlayerStopFilled size={14} />}
-              onClick={() => void stop()}
-              radius="xl"
-            >
-              Stop
-            </Button>
+            {phone ? (
+              <ActionIcon color="red" variant="light" size="lg" radius="xl" onClick={() => void stop()} aria-label="Stop">
+                <IconPlayerStopFilled size={14} />
+              </ActionIcon>
+            ) : (
+              <Button
+                color="red"
+                variant="light"
+                leftSection={<IconPlayerStopFilled size={14} />}
+                onClick={() => void stop()}
+                radius="xl"
+              >
+                Stop
+              </Button>
+            )}
           </Tooltip>
         )}
-        {scenarios.length > 0 && (
-          <Select
-            size="xs"
-            w={170}
-            aria-label="Scenario on show"
-            leftSection={<Text size="xs" c="violet" fw={700}>⇄</Text>}
-            data={[{ value: "", label: "Base twin" }, ...scenarios.map((s) => ({ value: s, label: s }))]}
-            value={state.scenario ?? ""}
-            onChange={(v) => showScenario(v || undefined)}
-            allowDeselect={false}
-            styles={state.scenario ? { input: { borderColor: "var(--mantine-color-violet-5)" } } : undefined}
-          />
+        {!phone && scenario}
+        {!narrow && (
+          <>
+            <Tooltip label="Plugins: turn the steps of EPANET, AquaCrop... on or off">
+              <ActionIcon size="lg" onClick={() => setPlugins(true)} aria-label="Plugins">
+                <IconPlug size={18} />
+              </ActionIcon>
+            </Tooltip>
+            <Tooltip label="Resources: how many cores and how much memory a run may use">
+              <ActionIcon size="lg" onClick={() => setResources(true)} aria-label="Resources">
+                <IconCpu size={18} />
+              </ActionIcon>
+            </Tooltip>
+            <Tooltip label={dark ? "Light mode" : "Dark mode"}>
+              <ActionIcon size="lg" onClick={flipScheme} aria-label="Colour scheme">
+                {dark ? <IconSun size={18} /> : <IconMoon size={18} />}
+              </ActionIcon>
+            </Tooltip>
+          </>
         )}
-          <ActionIcon size="lg" onClick={() => setPlugins(true)} aria-label="Plugins">
-            <IconPlug size={18} />
+        {narrow && (
+          <ActionIcon size="lg" onClick={toggleInspector} aria-label="Inspector">
+            <IconLayoutSidebarRight size={18} />
           </ActionIcon>
-        </Tooltip>
-        <Tooltip label={scheme === "dark" ? "Light mode" : "Dark mode"}>
-          <ActionIcon size="lg" onClick={() => setColorScheme(scheme === "dark" ? "light" : "dark")} aria-label="Colour scheme">
-            {scheme === "dark" ? <IconSun size={18} /> : <IconMoon size={18} />}
-          </ActionIcon>
-        </Tooltip>
-        <ActionIcon size="lg" hiddenFrom="md" onClick={toggleInspector} aria-label="Inspector">
-          <IconLayoutSidebarRight size={18} />
-        </ActionIcon>
-        <CloudAccount onHub={openHub} />
+        )}
+        {!signInLater && <CloudAccount onHub={openHub} />}
+        {narrow && (
+          <Menu position="bottom-end" shadow="md" width={240} keepMounted>
+            <Menu.Target>
+              <ActionIcon variant="subtle" color="gray" size="lg" aria-label="More">
+                <IconDotsVertical size={18} />
+              </ActionIcon>
+            </Menu.Target>
+            <Menu.Dropdown>
+              {signInLater && (
+                <>
+                  <Menu.Item leftSection={<IconBrandGoogleFilled size={16} />} onClick={() => void signIn().catch((e) => status(`${(e as Error).message}`, "bad"))}>
+                    Sign in to agrotwin cloud
+                  </Menu.Item>
+                  <Menu.Divider />
+                </>
+              )}
+              <Menu.Item leftSection={<IconHome size={16} />} onClick={() => openHub("explore")}>
+                Home: everyone's flows
+              </Menu.Item>
+              <Menu.Item leftSection={<IconFilePlus size={16} />} onClick={fresh}>
+                New twin
+              </Menu.Item>
+              {phone && (
+                <>
+                  <Menu.Divider />
+                  <Group px="sm" py={6}>
+                    <CloudSync state={state} />
+                  </Group>
+                  {scenario && <div style={{ padding: "4px 12px 8px" }}>{scenario}</div>}
+                </>
+              )}
+              <Menu.Divider />
+              <Menu.Item leftSection={<IconPlug size={16} />} onClick={() => setPlugins(true)}>
+                Plugins
+              </Menu.Item>
+              <Menu.Item leftSection={<IconCpu size={16} />} onClick={() => setResources(true)}>
+                Resources
+              </Menu.Item>
+              <Menu.Item leftSection={dark ? <IconSun size={16} /> : <IconMoon size={16} />} onClick={flipScheme}>
+                {dark ? "Light mode" : "Dark mode"}
+              </Menu.Item>
+            </Menu.Dropdown>
+          </Menu>
+        )}
       </Group>
 
       <PluginsDialog opened={plugins} onClose={() => setPlugins(false)} />
+      <ResourcesDialog opened={resources} onClose={() => setResources(false)} />
       <FlowsHub state={state} careful={careful} />
       <Modal opened={!!pending} onClose={() => setPending(null)} title={pending?.title} centered size="sm">
         <Text size="sm" c="dimmed">

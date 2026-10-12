@@ -49,6 +49,6 @@ nodes:
     params: { expr: "canopy * percent" }
   # The share of the plot under canopy, in %.
   - id: cover
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [canopy_percent, plot]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }

@@ -54,10 +54,11 @@ nodes:
     inputs: [grain_unstressed, grain]
     params: { expr: "grain_unstressed - grain" }
   # The crop as Sentinel-2 sees it, at each clear pass over the season.
-  - id: ndvi
-    op: sentinel2/ndvi@1
+  - id: ndvi_bands
+    op: sentinel2/l2a@2
     inputs: [field]
     params: { start: { from: sowing }, end: { from: harvest }, cloud_max: 30 }
+  - { id: ndvi, op: core/spectral_index@1, inputs: [ndvi_bands.nir, ndvi_bands.red], params: { index: ndvi } }
   - { id: slope, op: core/const@1, params: { value: 126, units: "%" } }
   - { id: offset, op: core/const@1, params: { value: 18, units: "%" } }
   - id: cover_from_ndvi
@@ -70,9 +71,9 @@ nodes:
     params: { min: 0, max: 100 }
   # The field over the season, one value per clear pass, to set beside `model_cover`.
   - id: field_seen
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [seen_cover, field]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }
   # At its peak: the canopy the weather allowed against the one each pixel reached.
   - id: model_peak
     op: core/composite@1

@@ -1,15 +1,26 @@
 //! The EPANET plugin: the solver for pressurized water networks (EPANET 2.3, built from source,
-//! which needs CMake), apart from any one way of laying a network. A plugin that lays a network
-//! crate for the pressure at its nodes.
+//! which needs CMake), apart from any one way of laying a network. Its ops ([`ops`]) make a
+//! network from pipes drawn on the map or read one from an EPANET `.inp`, and solve it for the
+//! pressure at its nodes and the flow in its links. A plugin that lays networks its own way
+//! (drip sectors, centre pivots, lateral moves) writes them as an `.inp` and asks this crate
+//! for the pressure at their nodes ([`solve`], [`solve_law`]).
 
 use agrotwin_engine::describe::Op as OpDoc;
+use std::collections::BTreeMap;
+
+use agrotwin_engine::graph::{Error, Rewrite};
+use agrotwin_engine::ir::Node;
 use agrotwin_engine::plugin::{Native, PluginError, PluginInfo, Registry};
+
+pub mod network;
+pub mod ops;
 
 /// The exponent of the emitters EPANET solves a stiff network with.
 pub const SOLVER_EXPONENT: f64 = 0.5;
 /// The most refits of a stiff network's emitters, and the head the refit reads at least, m.
 const MAX_REFITS: usize = 60;
 /// The trials EPANET has to balance a network of pressure-compensating drippers solved with
+/// their own law.
 const DIRECT_TRIALS: f64 = 3000.0;
 const MIN_HEAD: f64 = 0.1;
 /// EPANET's warning that the network did not balance within its trials.
@@ -23,7 +34,7 @@ pub fn solve(inp: &str, names: &[String]) -> Result<Vec<f64>, PluginError> {
 
 /// As `solve`, with the emitters' true law `(coefficient, exponent)` when the network was
 /// written with square-root emitters in its place (`Sector::stiff`). EPANET is first given the
-/// law itself and up to `DIRECT_TRIALS` trials (a pressure-compensating dripper takes many, as
+/// law itself and up to `DIRECT_TRIALS` trials (a pressure-compensating dripper takes many). Only when that does not balance, each emitter goes back to its square root
 /// and, after each solve, its coefficient moves towards the one that gives the law's flow at its
 /// pressure (a geometric mean of the two, to damp it), until no pressure changes by a
 /// millimetre. Either way each emitter ends giving `coefficient * pressure^exponent`.
@@ -159,10 +170,54 @@ impl Native for Epanet {
         &INFO
     }
 
-    fn register(&self, _registry: &mut Registry) {}
+    fn register(&self, registry: &mut Registry) {
+        ops::register(registry);
+    }
 
     fn docs(&self) -> &[OpDoc] {
-        &[]
+        static DOCS: std::sync::OnceLock<Vec<OpDoc>> = std::sync::OnceLock::new();
+        DOCS.get_or_init(ops::docs)
+    }
+
+    fn sectors(&self) -> &[(&'static str, &'static str, &'static str)] {
+        &[(
+            ops::SECTOR,
+            "EPANET",
+            "Pressurized water networks with EPANET: draw the pipes or paste an .inp, and read the pressure at each node and the flow in each pipe.",
+        )]
+    }
+
+    fn groups(&self) -> &[(&'static str, &'static str, &'static str, &'static str)] {
+        &[
+            (
+                "network",
+                ops::SECTOR,
+                "Networks",
+                "A water network made from pipes drawn on the map, or read from an EPANET file.",
+            ),
+            (
+                "results",
+                ops::SECTOR,
+                "Results",
+                "A network solved with EPANET: the pressure, head or water drawn at each node, the flow, speed or head loss in each link.",
+            ),
+        ]
+    }
+
+    fn normalize(
+        &self,
+        node: &mut Node,
+        changed: &mut BTreeMap<String, Rewrite>,
+    ) -> Result<(), Error> {
+        ops::normalize(node, changed)
+    }
+
+    fn shape_members(&self) -> &[&'static str] {
+        &[ops::MEMBER]
+    }
+
+    fn accepts(&self, op: &str, j: usize) -> Option<&'static [agrotwin_engine::shape::Dim]> {
+        ops::accepts(op, j)
     }
 }
 
@@ -180,4 +235,38 @@ pub static INFO: PluginInfo = PluginInfo {
 pub fn install() {
     static PLUGIN: Epanet = Epanet;
     agrotwin_engine::plugin::install(&PLUGIN);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_op_is_registered_documented_and_in_a_group_of_its_section() {
+        let plugin = Epanet;
+        let mut registry = Registry::empty();
+        plugin.register(&mut registry);
+        let groups: Vec<&str> = plugin.groups().iter().map(|g| g.0).collect();
+        assert_eq!(registry.ids().len(), plugin.docs().len());
+        for op in plugin.docs() {
+            assert!(registry.get(&op.op).is_some(), "{}", op.op);
+            assert_eq!((op.origin, op.sector), ("plugin", ops::SECTOR), "{}", op.op);
+            assert!(op.group.is_some_and(|g| groups.contains(&g)), "{}", op.op);
+            assert!(!op.title.is_empty() && !op.help.is_empty() && !op.summary.is_empty());
+            assert_eq!(op.inputs.max, Some(op.inputs.names.len()), "{}", op.op);
+            for p in &op.params {
+                assert!(p.summary.ends_with('.'), "{} {}", op.op, p.name);
+                assert!(p.schema.get("type").is_some(), "{} {}", op.op, p.name);
+            }
+        }
+    }
+
+    #[test]
+    fn once_installed_a_registry_has_its_ops_and_their_ports_take_shapes() {
+        install();
+        assert!(Registry::new().get(ops::NODES).is_some());
+        assert!(agrotwin_engine::shape::takes_shape(ops::NETWORK, 1));
+        assert!(agrotwin_engine::shape::takes_shape(ops::NODES, 0));
+        assert!(!agrotwin_engine::shape::takes_shape(ops::NODES, 1));
+    }
 }

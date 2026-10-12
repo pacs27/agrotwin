@@ -8,10 +8,15 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Reprojection (shapes in WGS 84, networks in metres) and the tests that need it.
+gdal = ["agrotwin-engine/gdal"]
+
 [dependencies]
 agrotwin-engine = { path = "../../engine", version = "0.0.0" }
 # The EPANET 2.3 C library (built from source, which needs CMake) and its safe bindings.
 epanet = "0.3"
+serde_json = "1"
 
 [lints]
 workspace = true

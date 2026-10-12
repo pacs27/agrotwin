@@ -26,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 PACKAGE = HERE / "python" / "agrotwin"
 # Staged into the package only while the wheel builds, and gone after (they are gitignored).
-STAGED = (PACKAGE / "web", PACKAGE / "share", PACKAGE / "examples")
+STAGED = (PACKAGE / "web", PACKAGE / "share", PACKAGE / "examples", PACKAGE / "docs")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -65,12 +65,14 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _stage() -> None:
-    web, share, examples = STAGED
+    web, share, examples, docs = STAGED
     shutil.copytree(ROOT / "web" / "dist", web)
     # The example twins the editor offers to start from (`serve.EXAMPLES`).
     examples.mkdir()
     for twin in (ROOT / "examples").glob("*.twin.yaml"):
         shutil.copy(twin, examples / twin.name)
+    # The steps' documentation the editor shows (`serve.OP_DOCS`).
+    shutil.copytree(ROOT / "docs" / "ops", docs)
     shutil.copytree(_output("gdal-config", "--datadir"), share / "gdal")
     shutil.copytree(
         _output("pkg-config", "--variable=datadir", "proj"),

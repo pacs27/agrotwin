@@ -1,0 +1,8 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.951], [-3.001, 37.949]]]}
+  # the rain of each day, mm; a date is read as its first instant in UTC
+  - {id: rain, op: chirps/daily@1, inputs: [plot], params: {start: "2025-01-01", end: "2025-06-30"}}

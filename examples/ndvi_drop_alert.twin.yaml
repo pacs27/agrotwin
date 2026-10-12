@@ -17,10 +17,11 @@ nodes:
     op: core/shape@1
     params:
       geometry: { type: Polygon, coordinates: [[[0.469936, 41.546456], [0.469428, 41.546532], [0.468747, 41.546892], [0.467598, 41.547413], [0.467253, 41.547634], [0.46821, 41.548692], [0.468738, 41.548582], [0.468983, 41.548602], [0.469144, 41.548657], [0.469331, 41.548669], [0.469581, 41.54856], [0.469805, 41.548392], [0.47059, 41.548257], [0.470166, 41.547548], [0.470093, 41.547361], [0.470031, 41.546978], [0.470101, 41.546803], [0.470032, 41.546571], [0.469936, 41.546456]]] }
-  - id: ndvi
-    op: sentinel2/ndvi@1
+  - id: ndvi_bands
+    op: sentinel2/l2a@2
     inputs: [orchard]
     params: { start: "now-P60D", end: "now", cloud_max: 30 }
+  - { id: ndvi, op: core/spectral_index@1, inputs: [ndvi_bands.nir, ndvi_bands.red], params: { index: ndvi } }
   - id: usual
     op: core/composite@1
     inputs: [ndvi]
@@ -31,9 +32,9 @@ nodes:
     inputs: [usual, ndvi, drop]
     params: { expr: "usual - ndvi > drop" }
   - id: dropped_share
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [dropped, orchard]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }
   - { id: too_much, op: core/const@1, params: { value: 0.1 } }
   - id: alarm
     op: core/expr@1

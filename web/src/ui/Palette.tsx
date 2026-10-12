@@ -17,7 +17,6 @@ import {
   IconBug,
   IconClock,
   IconFileExport,
-  IconFileImport,
   IconPlayerPlay,
   IconPlugConnected,
   IconPlus,
@@ -25,13 +24,14 @@ import {
   IconStar,
   IconStarFilled,
 } from "@tabler/icons-react";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { opTip, sectorColor } from "../explain";
 import type { OpDoc } from "../api";
 import { hidden, opName, sections, starred, topTags } from "../palette";
 import { OUT_CARDS } from "../graph";
-import { add, addModel, HTTP_IN, importRaster, outCard, SIDES, toggleFavourite, type State } from "../store";
+import { add, addModel, HTTP_IN, outCard, SIDES, toggleFavourite, type State } from "../store";
 import { OP_DRAG } from "./drag";
+import { ImportRaster } from "./ImportRaster";
 import { Tip } from "../tip";
 import { opIcon } from "./opIcons";
 
@@ -116,36 +116,6 @@ function Tags({ tags, query, setQuery }: { tags: string[]; query: string; setQue
         </Badge>
       ))}
     </Group>
-  );
-}
-
-/** The first card of the raster sector: a GeoTIFF from the computer, as a new layer. */
-function ImportRaster() {
-  const file = useRef<HTMLInputElement>(null);
-  const color = sectorColor("raster");
-  return (
-    <>
-      <UnstyledButton className="op" onClick={() => file.current?.click()} aria-label="Import a raster" title="A GeoTIFF from your computer (a drone flight, a soil map, a DEM) as a new layer.">
-        <Box className="op-icon" style={{ color, background: `color-mix(in srgb, ${color} 16%, transparent)` }}>
-          <IconFileImport size={15} stroke={1.8} />
-        </Box>
-        <Text size="sm" truncate style={{ flex: 1 }}>
-          Import raster (GeoTIFF)
-        </Text>
-        <IconPlus size={14} className="op-add" />
-      </UnstyledButton>
-      <input
-        ref={file}
-        type="file"
-        accept=".tif,.tiff,image/tiff"
-        hidden
-        onChange={(e) => {
-          const chosen = e.currentTarget.files?.[0];
-          e.currentTarget.value = "";
-          if (chosen) void importRaster(chosen);
-        }}
-      />
-    </>
   );
 }
 

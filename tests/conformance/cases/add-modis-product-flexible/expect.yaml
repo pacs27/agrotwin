@@ -1,0 +1,9 @@
+add: true
+specs:
+  plot: {kind: shape, crs: "EPSG:4326"}
+  leaves: {kind: source, variable: lai, units: m2/m2, crs: "EPSG:32630", resolution: 50m}
+  heat: {kind: source, variable: surface_temperature, units: K, crs: "EPSG:32630", resolution: 50m}
+  green: {kind: source, variable: ndvi, units: "1", crs: "EPSG:32630", resolution: 50m}
+normalized:
+  leaves: {product: lai, start: "2026-06-01T00:00:00Z"}
+  heat: {product: lst_day, mask: none}

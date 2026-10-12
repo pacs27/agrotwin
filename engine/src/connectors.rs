@@ -33,6 +33,14 @@
 //!   latest aerial photograph at 25 cm, from the IGN's WMS, with no time (see [`crate::pnoa`]).
 //! - `pnoa/ortho@2`: the same, of the flight of a `date` (that year's, or the latest before it)
 //!   from the IGN's WMS of past flights.
+//! - `modis/c61@1`: a MODIS Collection 6.1 composite (`product`: `ndvi` by default, `evi`, `lst_day`,
+//!   `lst_night`, `lai`, `fpar`) through Microsoft Planetary Computer's STAC, from 2000 (see
+//!   [`crate::scenes`]).
+//! - `ecostress/v2@1`: ECOSTRESS Collection 2 at 70 m (`product`: `lst` by default, `et`, `esi`)
+//!   through NASA's CMR-STAC; like HLS, reading it needs the user's Earthdata login (see
+//!   [`crate::scenes`]).
+//! - `chirps/daily@1`: the rain of each day from CHIRPS 2.0 (satellite and gauges, about 5 km,
+//!   from 1981; see [`crate::chirps`]).
 //!
 //! They share their params: where (`boundary`, a GeoJSON polygon of the field, or `crs` and
 //! `bbox`), at what pixel size (`resolution`, 10 m by default; 30 m for Landsat and the DEM) and
@@ -67,18 +75,21 @@ pub const OPS: &[&str] = &[
     "pnoa/ortho@1",
     "pnoa/ortho@2",
     "soilgrids/texture@1",
+    "modis/c61@1",
+    "ecostress/v2@1",
+    "chirps/daily@1",
 ];
 
 pub fn is_connector(op: &str) -> bool {
     OPS.contains(&op)
-        || crate::outputs::is_outputs(op)
+        || crate::outputs::OPS.contains(&op)
         || crate::plugin::natives()
             .iter()
             .any(|n| n.connectors().contains(&op))
 }
 
 /// The params every connector reads, in the order `describe` lists them.
-pub(crate) const AREA_PARAMS: &[&str] = &["boundary", "crs", "resolution", "bbox", "start", "end"];
+pub const AREA_PARAMS: &[&str] = &["boundary", "crs", "resolution", "bbox", "start", "end"];
 
 /// Pixel size when `resolution` is not given: Sentinel-2's finest bands.
 pub(crate) const DEFAULT_RESOLUTION: &str = "10m";
@@ -251,6 +262,26 @@ pub fn register(registry: &mut Registry) {
         registry
             .register(Arc::new(crate::soilgrids::texture(crate::soilgrids::FILES)))
             .expect("built-in connector");
+        registry
+            .register(Arc::new(crate::scenes::modis(
+                crate::landsat::PLANETARY_COMPUTER,
+                Some(crate::landsat::PLANETARY_COMPUTER_SAS),
+                fetch.clone(),
+            )))
+            .expect("built-in connector");
+        registry
+            .register(Arc::new(crate::scenes::ecostress(
+                crate::hls::CMR_STAC,
+                fetch.clone(),
+                crate::stac::earthdata_login,
+            )))
+            .expect("built-in connector");
+        registry
+            .register(Arc::new(crate::chirps::daily(
+                crate::chirps::FILES,
+                fetch.clone(),
+            )))
+            .expect("built-in connector");
     }
     #[cfg(not(feature = "gdal"))]
     let _ = registry;
@@ -409,7 +440,7 @@ pub(crate) const BOUNDARY_FIX: &str =
     "write `boundary` as a GeoJSON Polygon or MultiPolygon in WGS 84 (`[longitude, latitude]`)";
 
 /// `(start, end)` in seconds since the epoch, from canonical params.
-pub(crate) fn period(params: &Params) -> Result<(i64, i64), Error> {
+pub fn period(params: &Params) -> Result<(i64, i64), Error> {
     let at = |key: &str| -> Result<i64, Error> {
         let text = params.get(key).and_then(Value::as_str).ok_or_else(|| {
             invalid(

@@ -24,10 +24,11 @@ nodes:
   - { id: tank, op: core/const@1, params: { value: 2000, units: L } }
   # Each Sentinel-2 pixel is 10 m x 10 m.
   - { id: pixel_area, op: core/const@1, params: { value: 100, units: m2 } }
-  - id: ndvi
-    op: sentinel2/ndvi@1
+  - id: ndvi_bands
+    op: sentinel2/l2a@2
     inputs: [block]
     params: { start: "2026-07-01", end: "2026-07-31", cloud_max: 30 }
+  - { id: ndvi, op: core/spectral_index@1, inputs: [ndvi_bands.nir, ndvi_bands.red], params: { index: ndvi } }
   - id: canopy
     op: core/composite@1
     inputs: [ndvi]
@@ -60,9 +61,9 @@ nodes:
     inputs: [tanks_per_pixel]
     params: { to: "1" }
   - id: tanks
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [tanks_per_pixel_1, block]
-    params: { dim: space, to: zones, stat: sum }
+    params: { stat: sum }
   - id: product_per_pixel
     op: core/expr@1
     inputs: [product, pixel_area]
@@ -72,10 +73,10 @@ nodes:
     inputs: [product_per_pixel]
     params: { to: L }
   - id: product_total
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [product_per_pixel_l, block]
-    params: { dim: space, to: zones, stat: sum }
+    params: { stat: sum }
   - id: zone_ndvi
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [canopy, zones]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }

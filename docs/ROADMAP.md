@@ -74,6 +74,7 @@ The change from the initial idea ("Python first, Rust at the end") is that the *
 **Goal:** join agronomy and hydraulics.
 
 - `Network` domain in the engine and `.on()` (transfer) between domains.
+- Network generators and EPANET: EPANET as a native plugin (C library through FFI).
 - Irrigation scheduling per sector.
 
 **Done when:** **case 11.5** (NDVI → EPANET → real irrigation) closes the balance.

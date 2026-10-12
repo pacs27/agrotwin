@@ -1,0 +1,4 @@
+add: true
+specs:
+  s: {crs: "EPSG:25830", resolution: 10m}
+  s~crs1: {crs: "EPSG:25830", resolution: 10m, kind: regrid}

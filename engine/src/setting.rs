@@ -2,8 +2,8 @@
 //! date, start and end or the irrigation method are written in one place and every node that
 //! needs them reads the same one.
 //!
-//! A setting is a node of its own (`core/date@1`, `core/number@1`, `core/choice@1`) with one
-//! param, `value`. Any param of any other node is either written in its box or wired from a
+//! A setting is a node of its own (`core/date@1`, `core/number@1`, `core/choice@1`,
+//! `core/data@1`) with one param, `value`. Any param of any other node is either written in its box or wired from a
 //! setting: `start: {from: sowing}`. That is the one form a wire is written in (the id is
 //! trimmed). [`crate::graph::Session::add`] puts the setting's value in place of the wire before
 //! the node is read, so the param is checked by the op it belongs to, as if it had been written
@@ -19,9 +19,12 @@ use crate::ir::{Graph, Node};
 pub const DATE: &str = "core/date@1";
 pub const NUMBER: &str = "core/number@1";
 pub const CHOICE: &str = "core/choice@1";
+/// A table or a record: what a param that takes many values at once reads (a crop's parameters,
+/// a soil's layers, an irrigation schedule).
+pub const DATA: &str = "core/data@1";
 
 /// The ops of settings.
-pub const OPS: [&str; 3] = [DATE, NUMBER, CHOICE];
+pub const OPS: [&str; 4] = [DATE, NUMBER, CHOICE, DATA];
 
 pub fn is_setting(op: &str) -> bool {
     OPS.contains(&op)
@@ -95,6 +98,7 @@ pub fn normalize(node: &mut Node) -> Result<Option<(String, String)>, Error> {
             match node.op.as_str() {
                 DATE => "set `value` to a date, e.g. `2026-04-01`",
                 NUMBER => "set `value` to a number, e.g. `60`",
+                DATA => "set `value` to a record or a table, e.g. `{preset: maize, CCx: 0.9}`",
                 _ => "set `value` to a word, e.g. `drip`",
             },
         ));
@@ -112,6 +116,14 @@ pub fn normalize(node: &mut Node) -> Result<Option<(String, String)>, Error> {
         other => other.to_string(),
     };
     let canonical = match (node.op.as_str(), value) {
+        (DATA, value) => data(value).map_err(|detail| {
+            error(
+                Code::InvalidParam,
+                "/params/value",
+                detail,
+                "write a record (`{preset: maize, CCx: 0.9}`) or a table (a list of records), as YAML, JSON or CSV with a header row",
+            )
+        })?,
         (DATE, Value::String(t)) => {
             let at = crate::time::When::parse(t).map_err(|detail| {
                 error(
@@ -161,12 +173,79 @@ pub fn normalize(node: &mut Node) -> Result<Option<(String, String)>, Error> {
         }
     };
     let rewrite = match &canonical {
+        Value::Object(_) | Value::Array(_) if canonical != *value => {
+            Some((written, canonical.to_string()))
+        }
         Value::String(to) if *to != written => Some((written, to.clone())),
         Value::Number(n) if !value.is_number() => Some((written, n.to_string())),
         _ => None,
     };
     node.params.insert("value".to_string(), canonical);
     Ok(rewrite)
+}
+
+/// A data setting's value in its one form: a record or a table (a list of records), as written
+/// or read from text in JSON, YAML or CSV (a header row, then a row per record; a cell that is a
+/// number is a number).
+pub fn data(value: &Value) -> Result<Value, String> {
+    let read = match value {
+        Value::Object(_) | Value::Array(_) => value.clone(),
+        Value::String(text) => {
+            let text = text.trim();
+            if let Ok(v) = serde_json::from_str::<Value>(text) {
+                v
+            } else if let Some(table) = csv(text) {
+                table
+            } else {
+                serde_yaml_ng::from_str::<Value>(text)
+                    .map_err(|e| format!("the data cannot be read as JSON, YAML or CSV: {e}"))?
+            }
+        }
+        other => return Err(format!("`{other}` is not a record or a table")),
+    };
+    match &read {
+        Value::Object(_) => Ok(read),
+        Value::Array(rows) if rows.iter().all(Value::is_object) => Ok(read),
+        Value::Array(_) => {
+            Err("a table is a list of records (`- {date: 2026-05-01, depth: 30}`)".into())
+        }
+        other => Err(format!("`{other}` is not a record or a table")),
+    }
+}
+
+/// A table from CSV text: a header row of names and a row per record, all of the same length,
+/// separated by commas or semicolons; `None` for text that is not one.
+fn csv(text: &str) -> Option<Value> {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let header = lines.next()?;
+    let sep = if header.contains(';') { ';' } else { ',' };
+    let names: Vec<&str> = header.split(sep).map(str::trim).collect();
+    let named = |n: &&str| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_');
+    if names.len() < 2 || !names.iter().all(named) {
+        return None;
+    }
+    let mut rows = Vec::new();
+    for line in lines {
+        let cells: Vec<&str> = line.split(sep).map(str::trim).collect();
+        if cells.len() != names.len() {
+            return None;
+        }
+        let row: Map<String, Value> = names
+            .iter()
+            .zip(cells)
+            .map(|(n, c)| {
+                let v = c
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|x| x.is_finite())
+                    .and_then(|x| serde_json::Number::from_f64(x).map(Value::Number))
+                    .unwrap_or_else(|| Value::String(c.to_string()));
+                (n.to_string(), v)
+            })
+            .collect();
+        rows.push(Value::Object(row));
+    }
+    (!rows.is_empty()).then_some(Value::Array(rows))
 }
 
 /// What a setting's spec is: a value for other nodes' params, with no grid and no data.
@@ -212,7 +291,7 @@ pub fn put_values(
                     Code::WrongInputKind,
                     &at,
                     format!("`{key}` is wired from `{from}`, a layer, and a param takes a setting's value"),
-                    "wire a setting (Date core/date@1, Number core/number@1, Choice core/choice@1), or connect the layer as an input",
+                    "wire a setting (Date core/date@1, Number core/number@1, Choice core/choice@1, Data core/data@1), or connect the layer as an input",
                 ))
             }
             None => {
@@ -287,10 +366,35 @@ pub fn unwire(graph: &Graph) -> Result<Graph, Error> {
         if let Some(j) = node.inputs.iter().position(|id| values.contains_key(id)) {
             return Err(at(i)(input_error(j, &node.inputs[j])));
         }
-        let (n, _) = put_values(node, &look).map_err(at(i))?;
+        let (mut n, _) = put_values(node, &look).map_err(at(i))?;
+        // A group's steps read the twin's settings too: they are dropped with them.
+        if let Some(steps) = &mut n.steps {
+            put_in_steps(steps, &values);
+        }
         out.nodes.push(n);
     }
     Ok(out)
+}
+
+/// The params of a group's steps (steps inside steps too) wired from one of `values` replaced by
+/// its value; the others are left for the group's own checks.
+fn put_in_steps(steps: &mut Value, values: &Map<String, Value>) {
+    let Some(nodes) = steps.get_mut("nodes").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for step in nodes {
+        if let Some(params) = step.get_mut("params").and_then(Value::as_object_mut) {
+            for v in params.values_mut() {
+                let from = v.get("from").and_then(Value::as_str);
+                if let Some(value) = from.and_then(|id| values.get(id)) {
+                    *v = value.clone();
+                }
+            }
+        }
+        if let Some(inner) = step.get_mut("steps") {
+            put_in_steps(inner, values);
+        }
+    }
 }
 
 fn any_wire(graph: &Graph) -> bool {
@@ -323,6 +427,7 @@ mod tests {
             inputs: vec![],
             params: params.as_object().cloned().unwrap_or_default(),
             steps: None,
+            note: None,
         }
     }
 
@@ -426,5 +531,65 @@ nodes:
             (e.code, e.r#where.as_str()),
             (Code::WrongInputKind, "/nodes/1/inputs/0")
         );
+    }
+
+    #[test]
+    fn unwire_puts_the_values_in_a_groups_steps() {
+        let graph = crate::ir::load(
+            "ir: agrotwin/1
+nodes:
+  - { id: turns, op: core/number@1, params: { value: 2 } }
+  - { id: x, op: core/const@1, params: { value: 4 } }
+  - id: half
+    op: core/group@1
+    inputs: [x]
+    steps:
+      inputs: [x]
+      output: half
+      nodes:
+        - { id: n, op: core/const@1, params: { value: { from: turns } } }
+        - { id: half, op: core/expr@1, inputs: [x, n], params: { expr: x / n } }
+",
+        )
+        .unwrap();
+        let out = unwire(&graph).unwrap();
+        assert_eq!(out.nodes.len(), 2);
+        assert_eq!(
+            out.nodes[1].steps.as_ref().unwrap()["nodes"][0]["params"]["value"],
+            json!(2)
+        );
+    }
+
+    #[test]
+    fn data_is_a_record_or_a_table_from_json_yaml_or_csv() {
+        let read = |v: Value| {
+            let mut n = node("d", DATA, json!({ "value": v }));
+            normalize(&mut n).map(|_| n.params["value"].clone())
+        };
+        let record = json!({"preset": "maize", "CCx": 0.9});
+        assert_eq!(read(record.clone()).unwrap(), record);
+        assert_eq!(read(json!("preset: maize\nCCx: 0.9")).unwrap(), record);
+        assert_eq!(
+            read(json!(r#"{"preset": "maize", "CCx": 0.9}"#)).unwrap(),
+            record
+        );
+        assert_eq!(
+            read(json!("date,depth\n2026-05-01,30\n2026-05-15, 25.5")).unwrap(),
+            json!([{"date": "2026-05-01", "depth": 30.0}, {"date": "2026-05-15", "depth": 25.5}])
+        );
+        assert_eq!(
+            read(json!("date;depth\n2026-05-01;30")).unwrap(),
+            json!([{"date": "2026-05-01", "depth": 30.0}])
+        );
+        for bad in [
+            json!(60),
+            json!("just words"),
+            json!([1, 2]),
+            json!("a: [1"),
+        ] {
+            let e = read(bad.clone()).unwrap_err();
+            assert_eq!(e.r#where, "/params/value", "{bad}");
+            assert!(e.fix[0].contains("CSV"), "{:?}", e.fix);
+        }
     }
 }

@@ -1,0 +1,6 @@
+# A machine moves only where a layout node laid one: a plain polygon has none.
+ir: agrotwin/1
+nodes:
+  - {id: field, op: core/shape@1, params: {geometry: {type: Polygon, coordinates: [[[0, 0], [0.001, 0], [0.001, 0.001], [0, 0.001], [0, 0]]]}}}
+scene:
+  - {node: field, as: machine}

@@ -1,0 +1,4 @@
+ir: agrotwin/1
+nodes:
+  # a single number is a Number setting, not data
+  - { id: refill, op: core/data@1, params: { value: 60 } }

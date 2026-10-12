@@ -1,0 +1,5 @@
+add: true
+specs:
+  range: {units: Cel}
+normalized:
+  range: {expr: tmax - tmin}

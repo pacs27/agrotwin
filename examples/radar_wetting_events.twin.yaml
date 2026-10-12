@@ -24,9 +24,9 @@ nodes:
     inputs: [vv]
     params: { expr: "4.3429 * ln(vv)" }
   - id: field_vv_db
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [vv_db, field]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }
   - id: smooth
     op: core/focal@1
     inputs: [vv_db]
@@ -37,14 +37,14 @@ nodes:
     inputs: [smooth]
     params: { by: 3 }
   - id: changed_share
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [soil_changed, field]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }
   - id: rain
     op: openmeteo/rain@1
     inputs: [field]
     params: { start: "2025-09-01", end: "2025-12-15" }
   - id: weekly_rain
-    op: core/aggregate@1
+    op: core/period_stats@1
     inputs: [rain]
-    params: { dim: time, to: P1W, stat: sum }
+    params: { to: P1W, stat: sum }

@@ -105,6 +105,7 @@ fn strings_yaml_would_read_as_something_else_are_quoted() {
         area: Some("file://farm.geojson".into()),
         period: Some("2026".into()),
         crop: Some("yes".into()),
+        crs: Some("EPSG:25830".into()),
         requires: Default::default(),
         uses: Default::default(),
         flow: None,
@@ -112,6 +113,7 @@ fn strings_yaml_would_read_as_something_else_are_quoted() {
         endpoints: vec![],
         debug: vec![],
         inject: vec![],
+        scene: vec![],
         scenarios: Default::default(),
         nodes: vec![
             Node {
@@ -120,6 +122,7 @@ fn strings_yaml_would_read_as_something_else_are_quoted() {
                 inputs: vec![],
                 params,
                 steps: None,
+                note: Some("Rain over 10 mm: \"wet\" day.\nSecond line, # not a comment".into()),
             },
             Node {
                 id: "b".into(),
@@ -127,6 +130,7 @@ fn strings_yaml_would_read_as_something_else_are_quoted() {
                 inputs: vec!["a".into()],
                 params: Map::new(),
                 steps: None,
+                note: None,
             },
         ],
     };
@@ -156,6 +160,7 @@ fn short_nodes_take_one_line_and_long_ones_one_field_per_line() {
         inputs: vec![],
         params,
         steps: None,
+        note: None,
     };
     let text = ir::dump(&Graph {
         nodes: vec![node],

@@ -36,19 +36,19 @@ flow:
   inputs: [area]
   params:
     spring_from:
-      set: spring.start
+      set: spring_bands.start
       summary: First day of the spring window, when winter crops are greenest.
     spring_to:
-      set: spring.end
+      set: spring_bands.end
       summary: Last day of the spring window.
     summer_from:
-      set: summer.start
+      set: summer_bands.start
       summary: First day of the summer window, when summer crops are greenest and winter ones harvested.
     summer_to:
-      set: summer.end
+      set: summer_bands.end
       summary: Last day of the summer window.
     cloud_max:
-      set: [spring.cloud_max, summer.cloud_max]
+      set: [spring_bands.cloud_max, summer_bands.cloud_max]
       summary: The most cloud a scene may have, in %, to be read.
     green:
       set: green.value
@@ -66,8 +66,10 @@ nodes:
         type: Polygon
         coordinates: [[[-5.3, 37.68], [-5.27, 37.68], [-5.27, 37.7], [-5.3, 37.7], [-5.3, 37.68]]]
   # The NDVI history: every clear image of each window.
-  - { id: spring, op: sentinel2/ndvi@1, inputs: [area], params: { start: "2026-02-01", end: "2026-04-30", cloud_max: 30 } }
-  - { id: summer, op: sentinel2/ndvi@1, inputs: [area], params: { start: "2026-07-01", end: "2026-08-31", cloud_max: 30 } }
+  - { id: spring_bands, op: sentinel2/l2a@2, inputs: [area], params: { start: "2026-02-01", end: "2026-04-30", cloud_max: 30 } }
+  - { id: spring, op: core/spectral_index@1, inputs: [spring_bands.nir, spring_bands.red], params: { index: ndvi } }
+  - { id: summer_bands, op: sentinel2/l2a@2, inputs: [area], params: { start: "2026-07-01", end: "2026-08-31", cloud_max: 30 } }
+  - { id: summer, op: core/spectral_index@1, inputs: [summer_bands.nir, summer_bands.red], params: { index: ndvi } }
   # How green each pixel got in each window.
   - { id: spring_peak, op: core/composite@1, inputs: [spring], params: { stat: p90 } }
   - { id: summer_peak, op: core/composite@1, inputs: [summer], params: { stat: p90 } }
@@ -78,13 +80,13 @@ nodes:
     params: { n: 6 }
   # One spring and one summer peak per zone: the median of its pixels, back over the zone's pixels.
   - id: spring_zone
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [spring_peak, zones]
-    params: { dim: space, to: zones, stat: p50 }
+    params: { stat: p50 }
   - id: summer_zone
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [summer_peak, zones]
-    params: { dim: space, to: zones, stat: p50 }
+    params: { stat: p50 }
   - { id: spring_map, op: core/zones_to_map@1, inputs: [spring_zone, zones] }
   - { id: summer_map, op: core/zones_to_map@1, inputs: [summer_zone, zones] }
   - { id: green, op: core/const@1, params: { value: 0.5 } }

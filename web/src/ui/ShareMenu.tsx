@@ -3,13 +3,14 @@
 // with Open ▸ From the clipboard; or the text is copied to paste anywhere. The engine writes the twin
 // when the menu opens, so each click acts at once (browsers only share and open windows on a click).
 
-import { Button, Menu, Tooltip } from "@mantine/core";
+import { ActionIcon, Button, Menu, Tooltip } from "@mantine/core";
 import { useState } from "react";
 import { IconBrandWhatsapp, IconCopy, IconShare } from "@tabler/icons-react";
 import { MAX_MESSAGE, shareMessage, shareName, whatsappLink } from "../share";
 import { status, twinText, type State } from "../store";
 
-export function ShareMenu({ state }: { state: State }) {
+/** `compact`: just the icon, for a narrow top bar. */
+export function ShareMenu({ state, compact }: { state: State; compact?: boolean }) {
   const [text, setText] = useState<string>();
   const [opened, setOpened] = useState(false);
   const name = shareName(state.file);
@@ -67,15 +68,21 @@ export function ShareMenu({ state }: { state: State }) {
     >
       <Menu.Target>
         <Tooltip label="Send this twin to someone: WhatsApp, mail, or as text" openDelay={300} disabled={opened}>
-          <Button
-            variant="subtle"
-            color="gray"
-            size="compact-sm"
-            leftSection={<IconShare size={16} />}
-            disabled={!state.graph.nodes.length}
-          >
-            Share
-          </Button>
+          {compact ? (
+            <ActionIcon variant="subtle" color="gray" size="lg" disabled={!state.graph.nodes.length} aria-label="Share" style={{ flexShrink: 0 }}>
+              <IconShare size={18} />
+            </ActionIcon>
+          ) : (
+            <Button
+              variant="subtle"
+              color="gray"
+              size="compact-sm"
+              leftSection={<IconShare size={16} />}
+              disabled={!state.graph.nodes.length}
+            >
+              Share
+            </Button>
+          )}
         </Tooltip>
       </Menu.Target>
       <Menu.Dropdown>

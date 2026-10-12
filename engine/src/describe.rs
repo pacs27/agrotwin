@@ -311,7 +311,7 @@ pub const GROUPS: &[(&str, &str, &str, &str)] = &[
         "raster_projections",
         "raster",
         "Raster projections and extraction",
-        "Pixel size, projection, and clip a raster by a shape.",
+        "Pixel size, projection, clip a raster by a shape, and polygons painted onto a raster.",
     ),
     (
         "prescription",
@@ -348,6 +348,77 @@ const ALSO: &[(&str, &[&str])] = &[];
 /// Other words each op is looked for by (see [`Op::tags`]): what it is for, synonyms and the
 /// names other tools give it. Ops not listed have their own (`terrain/*`) or none.
 const TAGS: &[(&str, &[&str])] = &[
+    (
+        "core/zonal_stats@1",
+        &[
+            "summary",
+            "statistics",
+            "mean",
+            "sum",
+            "per zone",
+            "per field",
+            "total",
+        ],
+    ),
+    (
+        "core/period_stats@1",
+        &[
+            "time",
+            "weekly",
+            "monthly",
+            "yearly",
+            "total",
+            "mean",
+            "over time",
+        ],
+    ),
+    (
+        "core/interpolate@1",
+        &[
+            "interpolation",
+            "points",
+            "sensors",
+            "samples",
+            "yield monitor",
+            "map from points",
+        ],
+    ),
+    (
+        "core/spectral_index@1",
+        &[
+            "NDVI",
+            "NDRE",
+            "NDMI",
+            "NDWI",
+            "GNDVI",
+            "EVI",
+            "SAVI",
+            "vegetation index",
+            "greenness",
+        ],
+    ),
+    (
+        "copernicus/dem@2",
+        &["elevation", "height", "DEM", "DTM", "terrain", "altitude"],
+    ),
+    (
+        "sentinel2/l2a@2",
+        &["satellite", "bands", "red", "NIR", "reflectance", "S2"],
+    ),
+    (
+        "landsat/c2l2@2",
+        &[
+            "satellite",
+            "bands",
+            "thermal",
+            "temperature",
+            "reflectance",
+        ],
+    ),
+    (
+        "hls/v2@2",
+        &["satellite", "bands", "harmonized", "Landsat", "Sentinel-2"],
+    ),
     (
         "core/const@1",
         &[
@@ -393,6 +464,21 @@ const TAGS: &[(&str, &[&str])] = &[
             "method",
             "crop",
             "word",
+        ],
+    ),
+    (
+        "core/data@1",
+        &[
+            "setting",
+            "parameter",
+            "json",
+            "yaml",
+            "csv",
+            "table",
+            "record",
+            "schedule",
+            "crop parameters",
+            "soil profile",
         ],
     ),
     (
@@ -639,6 +725,18 @@ const TAGS: &[(&str, &[&str])] = &[
         &["clip", "crop", "cut", "field boundary", "extract by mask"],
     ),
     (
+        "core/rasterize@1",
+        &[
+            "rasterize",
+            "burn",
+            "polygons to raster",
+            "soil map",
+            "soil units",
+            "zones",
+            "paint",
+        ],
+    ),
+    (
         "core/management_zones@1",
         &[
             "zones",
@@ -809,6 +907,46 @@ const TAGS: &[(&str, &[&str])] = &[
             "altitude",
             "relief",
             "30 m",
+        ],
+    ),
+    (
+        "chirps/daily@1",
+        &[
+            "rain",
+            "precipitation",
+            "rainfall",
+            "satellite",
+            "history",
+            "since 1981",
+            "drought",
+            "water balance",
+        ],
+    ),
+    (
+        "ecostress/v2@1",
+        &[
+            "satellite",
+            "thermal",
+            "land surface temperature",
+            "evapotranspiration",
+            "water stress",
+            "ESI",
+            "irrigation",
+            "70 m",
+        ],
+    ),
+    (
+        "modis/c61@1",
+        &[
+            "satellite",
+            "NDVI",
+            "EVI",
+            "LAI",
+            "FPAR",
+            "land surface temperature",
+            "history",
+            "since 2000",
+            "anomaly",
         ],
     ),
     (
@@ -1022,8 +1160,11 @@ const QGIS: &[(&str, &str)] = &[
     ("core/regrid@1", "Align rasters / Resample"),
     ("core/reproject@1", "Warp (reproject)"),
     ("core/mask@1", "Clip raster by mask layer"),
+    ("core/rasterize@1", "Rasterize (vector to raster)"),
     ("core/on@1", "IDW interpolation"),
     ("core/on@2", "IDW interpolation"),
+    ("core/interpolate@1", "IDW interpolation"),
+    ("core/zonal_stats@1", "Zonal statistics"),
     (
         "core/zones_to_map@1",
         "Join attributes by field value + Rasterize",
@@ -1040,6 +1181,8 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
      "A number set once, a threshold or a target, wired into the params of every node that needs it (`threshold: {from: refill}`)."),
     ("core/choice@1", "settings", "Enum",
      "A word set once, the irrigation method or the crop, wired into the params of every node that needs it (`irrigation: {from: method}`); the words it can be are those of the params it is wired into."),
+    ("core/data@1", "settings", "Data",
+     "A record or a table set once, written as YAML, JSON or CSV: a crop's parameters, a soil's layers, an irrigation schedule; wired into the params that take many values at once (`crop: {from: my_maize}`)."),
     ("core/input@1", "mine", "Input layer",
      "Your own data, given when the twin runs: a map (a drone flight, a soil map) or readings at points (sensors, samples)."),
     ("http/webhook@1", "live", "Webhook",
@@ -1058,6 +1201,8 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
      "Your own formula over the connected layers, by name: `1.44 * ndvi - 0.1`. Units are checked for you."),
     ("core/where@1", "raster_calculator", "Conditional (if / then)",
      "Chooses between two layers spot by spot: where the condition holds the first, elsewhere the second."),
+    ("core/spectral_index@1", "raster_calculator", "Spectral index",
+     "NDVI and the other vegetation and water indices from a satellite's bands: connect the bands the index needs (red and near infrared for NDVI) and pick the index."),
     ("core/clip@1", "raster_calculator", "Clamp",
      "Keeps values between a lowest and a highest one, for example a dose between 0 and 200 kg/ha."),
     ("core/aggregate@1", "raster_analysis", "Zonal statistics",
@@ -1102,6 +1247,8 @@ const ABOUT: &[(&str, &str, &str, &str)] = &[
      "The first shape without the second, for example the plot without its pond (join several to cut them all out)."),
     ("core/buffer@1", "vector_geometry", "Buffer",
      "The shape a few metres larger, or smaller with a negative distance, for example the plot without 10 m of headland."),
+    ("core/rasterize@1", "raster_projections", "Rasterize",
+     "A map from polygons you draw, each with its own number: a soil map of a few soil units, each its texture class; zones you know of, each with its dose."),
     ("core/mask@1", "raster_projections", "Clip raster by mask layer",
      "Keeps a map, or points, only inside a shape; outside it, they are empty. With a field made smaller by a negative Buffer, it drops the yield readings of the headland."),
     ("core/clean@1", "vector_analysis", "Clean yield data",
@@ -1445,6 +1592,25 @@ fn build() -> Vec<Op> {
             .reads(&[(json!(" Drip "), json!("drip"))])],
         ),
         op(
+            crate::setting::DATA,
+            "A record or a table wired into other nodes' params (`{from: <id>}`): the params that take many values at once.",
+            &[Param],
+            inputs(0, Some(0), &[]),
+            vec![param(
+                "value",
+                "A record (`{preset: maize, CCx: 0.9}`) or a table (a list of records), written as YAML, JSON or CSV with a header row; a CSV cell that is a number is a number.",
+                json!({"type": ["object", "array"]}),
+            )
+            .required()
+            .reads(&[
+                (json!("preset: maize\nCCx: 0.9"), json!({"preset": "maize", "CCx": 0.9})),
+                (
+                    json!("date,depth\n2026-05-01,30"),
+                    json!([{"date": "2026-05-01", "depth": 30.0}]),
+                ),
+            ])],
+        ),
+        op(
             "core/input@1",
             "Data bound when the graph runs: a grid (`crs`, `resolution`, `bbox`) or points.",
             &[Source],
@@ -1507,6 +1673,31 @@ fn build() -> Vec<Op> {
             &[Pointwise],
             inputs(3, Some(3), &["condition", "then", "else"]),
             vec![],
+        ),
+        op(
+            "core/spectral_index@1",
+            "A normalized index of the bands connected (surface reflectance, any order, each found by its variable): `ndvi` (nir - red) / (nir + red), `ndre` (nir08 - rededge1) / (nir08 + rededge1), `ndmi` (nir08 - swir16) / (nir08 + swir16), `ndwi` (green - nir) / (green + nir), `gndvi` (nir - green) / (nir + green), `evi` 2.5 (nir - red) / (nir + 6 red - 7.5 blue + 1), `savi` 1.5 (nir - red) / (nir + red + 0.5); the narrow near infrared stands in for the near infrared where only it is connected.",
+            &[Pointwise],
+            inputs(2, None, &["bands"]),
+            vec![param(
+                "index",
+                &format!(
+                    "The index: {}.",
+                    crate::spectral::indices()
+                        .iter()
+                        .map(|p| format!("`{}` {}", p.name(), crate::spectral::Mission::Sentinel2.about(*p)))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+                words(
+                    &crate::spectral::indices()
+                        .iter()
+                        .map(|p| p.name())
+                        .collect::<Vec<_>>(),
+                ),
+            )
+            .required()
+            .reads(&[(json!(" NDVI "), json!("ndvi"))])],
         ),
         op(
             "core/clip@1",
@@ -1831,6 +2022,37 @@ fn build() -> Vec<Op> {
                 "The shape as GeoJSON in WGS 84, when no shape is connected.",
                 json!({"type": "object"}),
             )],
+        ),
+        op(
+            "core/rasterize@1",
+            "Each polygon of a shape (`[layer, shape]`) painted with its own value on the grid of the layer (a pixel takes the polygon its centre is in, a later polygon over an earlier one); nodata outside them, and no time.",
+            &[Pointwise],
+            inputs(1, Some(2), &["layer", "shape"]),
+            vec![
+                param(
+                    "values",
+                    "The value of each polygon of the shape, in its order: one number each.",
+                    json!({"type": "array", "minItems": 1, "items": {"type": "number"}}),
+                )
+                .required()
+                .reads(&[(json!("3, 8"), json!([3.0, 8.0])), (json!(3), json!([3]))]),
+                param(
+                    "units",
+                    "UCUM units of the values (`kg/ha`, `mm`); no units when not given (a class).",
+                    json!({"type": "string", "format": "ucum", "examples": ["1", "kg/ha", "mm", "%"]}),
+                )
+                .reads(&[(json!(" mm "), json!("mm"))]),
+                param(
+                    "variable",
+                    "What the values are, a catalog alias (`soil_texture` for USDA texture classes, which the crop model reads); its units when `units` is not given.",
+                    json!({"type": "string", "examples": ["soil_texture", "irrigation"]}),
+                ),
+                param(
+                    "boundary",
+                    "The polygons as GeoJSON in WGS 84, when no shape is connected.",
+                    json!({"type": "object"}),
+                ),
+            ],
         ),
         op(
             "core/management_zones@1",
@@ -2304,6 +2526,66 @@ fn live_ops() -> Vec<Op> {
     ]
 }
 
+/// Ops that do several things, and the single-purpose op a palette lists instead (invariant
+/// 12); each still runs.
+const REPLACED_BY: &[(&str, &str)] = &[
+    ("core/aggregate@1", "core/zonal_stats@1"),
+    ("sentinel2/ndvi@1", "sentinel2/l2a@2"),
+    ("sentinel2/l2a@1", "sentinel2/l2a@2"),
+    ("landsat/c2l2@1", "landsat/c2l2@2"),
+    ("hls/v2@1", "hls/v2@2"),
+    ("core/on@1", "core/interpolate@1"),
+    ("core/on@2", "core/interpolate@1"),
+    ("copernicus/dem@1", "copernicus/dem@2"),
+];
+
+/// A narrow op ([`crate::narrow`]) as `describe` tells it: its general op's, with its own name
+/// and words, without the params it fixes.
+fn narrowed(base: &Op, n: &crate::narrow::Narrow) -> Op {
+    Op {
+        op: n.op.to_string(),
+        title: n.title.to_string(),
+        summary: n.summary.to_string(),
+        help: n.help.to_string(),
+        params: n.params(&base.params),
+        qgis: QGIS.iter().find(|q| q.0 == n.op).map(|q| q.1),
+        replaced_by: None,
+        tags: &[],
+        ..base.clone()
+    }
+}
+
+/// An optical mission's op of one output per band ([`crate::spectral::Mission::bands_op`]):
+/// its op of one `product`, without `product`, with the bands as its outputs.
+fn bands_op(base: &Op, m: crate::spectral::Mission) -> Op {
+    let help = match m {
+        crate::spectral::Mission::Sentinel2 => "Free European satellite images of the field every 5 days or so at 10 m, every band an output (red, near infrared…): connect the ones you need, to a Spectral index for NDVI and the others or to a Raster calculator. Spots under cloud are left empty.",
+        crate::spectral::Mission::Landsat => "Free NASA/USGS satellite images of the field every 8 days or so at 30 m, every band an output, with the surface temperature of the ground and the crop: connect the ones you need, to a Spectral index for NDVI and the others or to a Raster calculator. Spots under cloud are left empty.",
+        crate::spectral::Mission::Hls => "Landsat and Sentinel-2 together on one 30 m grid, an image every 2 or 3 days, every band an output: connect the ones you need, to a Spectral index for NDVI and the others. Needs a free NASA Earthdata login.",
+    };
+    let summary = match m {
+        crate::spectral::Mission::Sentinel2 => "Every band (surface reflectance) of Sentinel-2 L2A scenes found through STAC (Earth Search), one output each, one time per day of acquisition; clouds, their shadows and cirrus are nodata.",
+        crate::spectral::Mission::Landsat => "Every band (surface reflectance) and the surface temperature (kelvin) of Landsat 8 and 9 Collection 2 Level-2 scenes found through STAC (Microsoft Planetary Computer, signed URLs with a free anonymous token), one output each, one time per day of acquisition; fill, clouds, their shadows and cirrus (`qa_pixel`) are nodata.",
+        crate::spectral::Mission::Hls => "Every band (surface reflectance) of NASA's Harmonized Landsat Sentinel-2 v2.0 (`HLSL30` and `HLSS30`, 30 m, one grid and one set of bands for both), found through NASA's CMR-STAC (`LPCLOUD`), one output each, one time per day of each half; clouds, next to clouds and their shadows (`Fmask` bits 0-3) are nodata.",
+    }
+    .to_string();
+    Op {
+        op: m.bands_op().to_string(),
+        summary,
+        help: help.to_string(),
+        params: base
+            .params
+            .iter()
+            .filter(|p| p.name != "product")
+            .cloned()
+            .collect(),
+        replaced_by: None,
+        tags: &[],
+        outputs: m.band_outputs(),
+        ..base.clone()
+    }
+}
+
 /// The built-in ops, in the order errors list them.
 pub fn builtin_ops() -> &'static [Op] {
     static OPS: OnceLock<Vec<Op>> = OnceLock::new();
@@ -2761,6 +3043,90 @@ fn build_connectors() -> Vec<Op> {
         r.default = Some(json!(Mission::Hls.resolution()));
     }
     ops.push(hls);
+    use crate::gridded::Family;
+    let gridded = |family: Family, reads: &[(Value, Value)]| {
+        let layers = family.layers();
+        param(
+            "product",
+            &format!(
+                "What to give: {}.",
+                layers
+                    .iter()
+                    .map(|l| format!("`{}` {}", l.name, l.about))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+            words(&layers.iter().map(|l| l.name).collect::<Vec<_>>()),
+        )
+        .default(json!(layers[0].name))
+        .reads(reads)
+    };
+    let quality_mask = || {
+        param(
+            "mask",
+            "What is left out: `clouds` (the default) makes nodata the pixels the product's own quality band says are cloudy, snowy or unreliable; `none` keeps every pixel with a value.",
+            words(&["clouds", "none"]),
+        )
+        .default(json!("clouds"))
+        .reads(&[(json!(" RAW "), json!("none")), (json!(false), json!("none"))])
+    };
+    let with_resolution = |mut op: Op, resolution: &str| {
+        if let Some(r) = op.params.iter_mut().find(|p| p.name == "resolution") {
+            r.default = Some(json!(resolution));
+        }
+        op
+    };
+    ops.push(with_resolution(
+        connector(
+            "modis/c61@1",
+            (
+                "A MODIS Collection 6.1 product (Terra and Aqua) from STAC (Microsoft Planetary Computer, signed URLs with a free anonymous token), from 2000: 16-day vegetation indices at 250 m (`MOD13Q1`), 8-day land surface temperature at 1 km (`MOD11A2`), 8-day leaf area index and FPAR at 500 m (`MOD15A2H`). One time per composite, dated by its first day (Terra's and Aqua's of the same days are mosaicked); fill codes are nodata, and with `mask: clouds` so are the pixels the vegetation indices' reliability band calls cloudy or snowy. Read by nearest pixel onto the field's grid, so its coarse pixels show whole.",
+                "MODIS",
+                "Twenty-five years of coarse but daily-revisited images: vegetation, leaf area and land temperature to compare this season with past ones.",
+            ),
+            ("satellite", "MODIS"),
+            vec![
+                gridded(
+                    Family::Modis,
+                    &[(json!(" LST "), json!("lst_day")), (json!("Lai_500m"), json!("lai"))],
+                ),
+                quality_mask(),
+            ],
+        ),
+        Family::Modis.resolution(),
+    ));
+    ops.push(with_resolution(
+        connector(
+            "ecostress/v2@1",
+            (
+                "An ECOSTRESS Collection 2 tiled product (70 m, thermal, from the International Space Station at varying times of day), found through NASA's CMR-STAC (`LPCLOUD`): land surface temperature (`ECO_L2T_LSTE`), daily actual evapotranspiration (`ECO_L3T_JET`, `ETdaily`) or the evaporative stress index (`ECO_L4T_ESI`). One time per day of overpass (tiles of one overpass are mosaicked); with `mask: clouds` the tile's cloud band makes nodata. Reading the tiles needs a free NASA Earthdata login: `EARTHDATA_TOKEN` in the engine's environment, or a `~/.netrc` entry for `urs.earthdata.nasa.gov`.",
+                "ECOSTRESS",
+                "Thermal images at 70 m: how hot the crop is and how much water it really gives off, to see water stress before it shows in the green; needs a free NASA Earthdata account.",
+            ),
+            ("satellite", "ECOSTRESS"),
+            vec![
+                gridded(
+                    Family::Ecostress,
+                    &[(json!("ETdaily"), json!("et")), (json!(" ESI "), json!("esi"))],
+                ),
+                quality_mask(),
+            ],
+        ),
+        Family::Ecostress.resolution(),
+    ));
+    ops.push(with_resolution(
+        connector(
+            "chirps/daily@1",
+            (
+                "The rain of each day from CHIRPS 2.0 (Climate Hazards Center, UC Santa Barbara), in mm: satellite infrared blended with rain gauges, 0.05° (about 5 km), 50° S to 50° N, from 1981, one cloud-optimized GeoTIFF per day read over HTTP with no account. One time per day at 00:00 UTC; final days come out two to three months late. Read by nearest pixel onto the field's grid; the sea is nodata.",
+                "CHIRPS",
+                "Daily rain since 1981 from satellites and rain gauges, where there is no gauge of your own; final days come two to three months late.",
+            ),
+            ("weather", "CHIRPS"),
+            vec![],
+        ),
+        "50m",
+    ));
     ops
 }
 
@@ -2776,7 +3142,18 @@ pub fn terrain_ops() -> &'static [Op] {
     OPS.get_or_init(crate::hydro::docs)
 }
 
+/// The description of `id`: a built-in op, a connector, a native plugin's or one of `registry`.
+pub fn op_with(registry: &Registry, id: &str) -> Option<Op> {
+    builtin(id).cloned().or_else(|| plugin_op(registry, id))
+}
+
 fn plugin_op(registry: &Registry, id: &str) -> Option<Op> {
+    if let Some(n) = crate::narrow::of(id) {
+        return Some(narrowed(&plugin_op(registry, n.base)?, n));
+    }
+    if let Some(m) = crate::spectral::Mission::of_bands_op(id) {
+        return Some(bands_op(&plugin_op(registry, m.op())?, m));
+    }
     if let Some(op) = connector_ops().iter().find(|o| o.op == id) {
         return Some(op.clone());
     }
@@ -2963,6 +3340,29 @@ pub fn describe(catalog: &Catalog, plugins: &Arc<Registry>) -> Value {
             .filter(|id| plugins.ids().iter().any(|p| ns(p) == ns(id)))
             .filter_map(|id| plugin_op(plugins, id)),
     );
+    // A plugin's op of several outputs is there when the op of each of its outputs is.
+    ops.extend(
+        crate::plugin::natives()
+            .iter()
+            .flat_map(|n| n.outputs())
+            .filter(|s| plugins.get(s.one).is_some())
+            .filter_map(|s| crate::plugin::native_doc(s.op)),
+    );
+    // A narrow op ([`crate::narrow`]) is there when its general op is, which it replaces in a
+    // palette.
+    let narrow: Vec<Op> = crate::narrow::ALL
+        .iter()
+        .filter_map(|n| Some(narrowed(ops.iter().find(|o| o.op == n.base)?, n)))
+        .collect();
+    ops.extend(narrow);
+    let present: Vec<String> = ops.iter().map(|o| o.op.clone()).collect();
+    for op in ops.iter_mut() {
+        if let Some(r) = REPLACED_BY.iter().find(|r| r.0 == op.op) {
+            if present.iter().any(|p| p == r.1) {
+                op.replaced_by = Some(r.1);
+            }
+        }
+    }
     ops.extend(
         plugins
             .flow_ids()
@@ -3019,7 +3419,9 @@ pub fn describe(catalog: &Catalog, plugins: &Arc<Registry>) -> Value {
         "endpoints": crate::endpoint::describe(),
         "debug": crate::debug::describe(),
         "inject": crate::inject::describe(),
+        "scene": crate::scene3d::describe(),
         "live": crate::live::describe(),
+        "crs": crate::align::describe(),
     })
 }
 
@@ -3098,7 +3500,11 @@ mod tests {
     fn ports_and_params_are_described() {
         assert_eq!(
             connector_ops().len(),
-            crate::connectors::OPS.len() + crate::outputs::OPS.len()
+            crate::connectors::OPS.len()
+                + crate::outputs::OPS
+                    .iter()
+                    .filter(|o| crate::spectral::Mission::of_bands_op(o).is_none())
+                    .count()
         );
         for (id, ..) in ABOUT {
             assert!(builtin(id).is_some(), "{id} is not a built-in op");
@@ -3107,6 +3513,8 @@ mod tests {
         for (id, tags) in TAGS {
             let known = builtin(id).is_some()
                 || connector_ops().iter().any(|o| o.op == *id)
+                || crate::narrow::of(id).is_some()
+                || crate::spectral::Mission::of_bands_op(id).is_some()
                 || plugins.flow(id).is_some();
             assert!(known && !tags.is_empty(), "{id} is tagged but is not an op");
         }

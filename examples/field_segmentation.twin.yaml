@@ -14,10 +14,11 @@ nodes:
       geometry:
         type: Polygon
         coordinates: [[[-5.2, 37.53], [-5.18, 37.53], [-5.18, 37.545], [-5.2, 37.545], [-5.2, 37.53]]]
-  - id: ndvi
-    op: sentinel2/ndvi@1
+  - id: ndvi_bands
+    op: sentinel2/l2a@2
     inputs: [area]
     params: { start: "2026-03-01", end: "2026-04-30", cloud_max: 30 }
+  - { id: ndvi, op: core/spectral_index@1, inputs: [ndvi_bands.nir, ndvi_bands.red], params: { index: ndvi } }
   # One image out of the season: each pixel the median of its clear values.
   - id: spring
     op: core/composite@1

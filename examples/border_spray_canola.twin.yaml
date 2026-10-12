@@ -27,10 +27,11 @@ nodes:
     op: core/difference@1
     inputs: [field, inner]
   # The young crop in October; it gives the map its grid.
-  - id: ndvi
-    op: sentinel2/ndvi@1
+  - id: ndvi_bands
+    op: sentinel2/l2a@2
     inputs: [field]
     params: { start: "2023-10-01", end: "2023-10-31", cloud_max: 30 }
+  - { id: ndvi, op: core/spectral_index@1, inputs: [ndvi_bands.nir, ndvi_bands.red], params: { index: ndvi } }
   - id: crop
     op: core/composite@1
     inputs: [ndvi]
@@ -52,6 +53,6 @@ nodes:
     inputs: [per_pixel]
     params: { to: L }
   - id: total
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [per_pixel_l, field]
-    params: { dim: space, to: zones, stat: sum }
+    params: { stat: sum }

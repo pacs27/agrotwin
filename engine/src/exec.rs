@@ -283,6 +283,8 @@ struct Run<'a> {
     exprs: HashMap<usize, Expr>,
     /// The old grid, the new one and the method of each `core/regrid@1` node, by node index.
     regrids: HashMap<usize, (Grid, Grid, Method)>,
+    /// The index and the input of each of its bands of each `core/spectral_index@1` node.
+    indices: HashMap<usize, (crate::spectral::Product, Vec<usize>)>,
     /// The points, the grid and the method of each `core/on@*` node, by node index.
     ons: HashMap<usize, (Vec<Point>, Grid, PointMethod)>,
     /// The points (in the grid's CRS), the grid read and the method of each `core/sample@1` node.
@@ -307,6 +309,9 @@ struct Run<'a> {
     reliefs: HashMap<usize, Ground>,
     /// The grid (bbox and pixel size) and the strips of each `core/strips@1` node.
     strips: HashMap<usize, (grid::Bbox, f64, Strips)>,
+    /// Each polygon of a `core/rasterize@1` node, in the CRS of its grid, with its value, and
+    /// that grid.
+    paints: HashMap<usize, Paint>,
     /// Whole results of the global nodes (kind `global`), computed once by the first tile that
     /// reads them, by node index (one lock each: a global node may read another).
     whole: Vec<std::sync::Mutex<Option<std::sync::Arc<Vec<f64>>>>>,
@@ -393,7 +398,12 @@ pub fn execute(
     let mut tables = HashMap::new();
     let mut reliefs = HashMap::new();
     let mut strips = HashMap::new();
+    let mut paints = HashMap::new();
     for (i, node) in graph.nodes.iter().enumerate() {
+        if node.op == "core/rasterize@1" {
+            paints.insert(i, paint_of(node, &specs[&node.id])?);
+            continue;
+        }
         if node.op == "core/strips@1" {
             let spec = &specs[&node.id];
             let (Some(b), Some(r)) = (&spec.bbox, &spec.resolution) else {
@@ -635,11 +645,28 @@ pub fn execute(
             Expr::parse(text, &n.inputs).ok().map(|e| (i, e))
         })
         .collect();
+    let indices = graph
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.op == "core/spectral_index@1")
+        .filter_map(|(i, n)| {
+            let index = crate::spectral::index_of(&n.params).ok()?;
+            let variables: Vec<Option<&str>> = n
+                .inputs
+                .iter()
+                .map(|id| specs.get(id).and_then(|s| s.variable.as_deref()))
+                .collect();
+            let order = crate::spectral::index_inputs(index, &variables).ok()?;
+            Some((i, (index, order)))
+        })
+        .collect();
     let mut run = Run {
         graph,
         index,
         units,
         exprs,
+        indices,
         regrids,
         ons,
         samples,
@@ -653,6 +680,7 @@ pub fn execute(
         tables,
         reliefs,
         strips,
+        paints,
         whole: graph.nodes.iter().map(|_| Default::default()).collect(),
         shapes,
         fallback,
@@ -788,9 +816,10 @@ fn lowered(graph: &Graph, want: &[&str], options: &Options) -> Result<Graph, Err
         ));
     }
     let graph = graph::normalize_graph(graph)?;
-    let specs = Session::builtin()
-        .with_plugins(options.plugins.clone())
-        .add_graph(&graph)?;
+    let mut session = Session::builtin().with_plugins(options.plugins.clone());
+    let specs = session.add_graph(&graph)?;
+    // Sources in the twin's CRS and the reprojections the engine puts in (`crate::align`).
+    let graph = session.lower(&graph);
     if let Some(id) = want
         .iter()
         .find(|id| specs.get(**id).is_some_and(|s| s.kind == Kind::Outputs))
@@ -819,6 +848,7 @@ fn lowered(graph: &Graph, want: &[&str], options: &Options) -> Result<Graph, Err
     }
     let mut graph = crate::flow::expand(&graph, &options.plugins);
     crate::outputs::lower(&mut graph, want);
+    crate::narrow::lower(&mut graph);
     crate::live::lower(&mut graph);
     let now = options.now.unwrap_or_else(crate::time::now);
     crate::connectors::resolve_relative(&mut graph, now);
@@ -830,6 +860,22 @@ struct Strips {
     width: f64,
     heading: f64,
     rates: Vec<f64>,
+}
+
+/// What a `core/rasterize@1` node paints: each polygon (in the CRS of its grid) with its value,
+/// and that grid.
+type Paint = (Vec<(crate::field::Boundary, f64)>, grid::Bbox, f64);
+
+fn paint_of(node: &Node, spec: &Spec) -> Result<Paint, Error> {
+    let (whole, bbox, res) = mask_of(node, spec)?;
+    let values = graph::rasterize_values(&node.params["values"]).expect("checked by graph.add");
+    let polygons = whole
+        .polygons
+        .into_iter()
+        .zip(values)
+        .map(|(p, v)| (crate::field::Boundary { polygons: vec![p] }, v))
+        .collect();
+    Ok((polygons, bbox, res))
 }
 
 /// What a `core/mask@1` node keeps: its `boundary` in the CRS of its grid.
@@ -1288,6 +1334,7 @@ fn as_input(node: &Node, spec: &Spec) -> Node {
         inputs: vec![],
         params,
         steps: None,
+        note: None,
     }
 }
 
@@ -1705,6 +1752,7 @@ fn stage_per_zone(
         inputs: vec![],
         params,
         steps: None,
+        note: None,
     };
     let mut bound = inputs.clone();
     bound.insert(agg.id.clone(), values.clone());
@@ -2165,17 +2213,10 @@ impl Zonal {
 
 type Memo = HashMap<(usize, Region), std::sync::Arc<Vec<f64>>>;
 
-/// How many threads a run uses: one per core, or `AGROTWIN_THREADS` when set (1 runs everything
-/// on the calling thread).
-fn threads() -> usize {
-    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *THREADS.get_or_init(|| {
-        std::env::var("AGROTWIN_THREADS")
-            .ok()
-            .and_then(|v| v.trim().parse().ok())
-            .filter(|&n| n > 0)
-            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
-    })
+/// How many threads a run uses: the user's Resources setting (`crate::resources`; half the cores
+/// by default, `AGROTWIN_THREADS` for one program; 1 runs everything on the calling thread).
+pub fn threads() -> usize {
+    crate::resources::threads()
 }
 
 /// `work(0)`, ..., `work(n - 1)` on up to one thread per core, results in order. On a failure
@@ -2352,6 +2393,27 @@ impl Run<'_> {
                 crate::field::mask(&mut values, shape, bbox, *res, at);
                 values
             }
+            "core/rasterize@1" => {
+                // Polygon by polygon, a later one over an earlier where they overlap.
+                let (polygons, bbox, res) = &self.paints[&i];
+                let at = crate::plugin::Window {
+                    x: region.x0,
+                    y: region.y0,
+                    width: w,
+                    height: h,
+                };
+                let mut values = vec![f64::NAN; w * h];
+                for (polygon, v) in polygons {
+                    let mut one = vec![*v; w * h];
+                    crate::field::mask(&mut one, polygon, bbox, *res, at);
+                    for (out, x) in values.iter_mut().zip(one) {
+                        if !x.is_nan() {
+                            *out = x;
+                        }
+                    }
+                }
+                values
+            }
             "core/add@1" | "core/mul@1" => {
                 let a = self.eval(self.index[node.inputs[0].as_str()], region, cache)?;
                 let b = self.eval(self.index[node.inputs[1].as_str()], region, cache)?;
@@ -2374,6 +2436,22 @@ impl Run<'_> {
                 let cols = self.inputs_of(node, region, cache)?;
                 let cols: Vec<&[f64]> = cols.iter().map(|c| c.as_slice()).collect();
                 self.exprs[&i].eval_columns(&cols, w * h)
+            }
+            "core/spectral_index@1" => {
+                let c = self.inputs_of(node, region, cache)?;
+                let (index, order) = &self.indices[&i];
+                let mut bands = vec![0.0; order.len()];
+                (0..w * h)
+                    .map(|p| {
+                        for (b, &j) in bands.iter_mut().zip(order) {
+                            *b = c[j][p];
+                        }
+                        if bands.iter().any(|b| b.is_nan()) {
+                            return f64::NAN;
+                        }
+                        index.value(&bands).unwrap_or(f64::NAN)
+                    })
+                    .collect()
             }
             "core/where@1" => {
                 let c = self.inputs_of(node, region, cache)?;

@@ -11,31 +11,23 @@ nodes:
     op: core/shape@1
     params:
       geometry: { type: Polygon, coordinates: [[[-1.901666, 39.087975], [-1.902057, 39.088556], [-1.902619, 39.089235], [-1.902829, 39.089573], [-1.902955, 39.089982], [-1.903026, 39.0907], [-1.902991, 39.09142], [-1.902837, 39.09213], [-1.902682, 39.092558], [-1.902006, 39.093772], [-1.90157, 39.094356], [-1.900911, 39.095025], [-1.900232, 39.095538], [-1.899689, 39.09587], [-1.898868, 39.09624], [-1.89772, 39.096657], [-1.896642, 39.096887], [-1.895824, 39.096978], [-1.894674, 39.090701], [-1.894686, 39.090666], [-1.894784, 39.090712], [-1.89496, 39.090713], [-1.894701, 39.090621], [-1.894713, 39.090582], [-1.901412, 39.087624], [-1.901473, 39.087614], [-1.901666, 39.087975]], [[-1.901938, 39.093676], [-1.901897, 39.093712], [-1.901851, 39.093846], [-1.901873, 39.093858], [-1.901977, 39.093795], [-1.901938, 39.093676]]] }
-  - id: surface_temperature
-    op: landsat/c2l2@1
+  - id: landsat
+    op: landsat/c2l2@2
     inputs: [plot]
-    params: { start: "2026-06-01", end: "2026-09-30", cloud_max: 20, product: surface_temperature }
+    params: { start: "2026-06-01", end: "2026-09-30", cloud_max: 20 }
   # The near-infrared and red bands of the same images, as reflectance; NDVI from them below.
-  - id: nir
-    op: landsat/c2l2@1
-    inputs: [plot]
-    params: { product: nir08, start: "2026-06-01", end: "2026-09-30", cloud_max: 20 }
-  - id: red
-    op: landsat/c2l2@1
-    inputs: [plot]
-    params: { product: red, start: "2026-06-01", end: "2026-09-30", cloud_max: 20 }
   # NDVI from the two bands, from -1 to 1.
   - id: ndvi
     op: core/expr@1
-    inputs: [nir, red]
-    params: { expr: "(nir - red) / (nir + red)" }
+    inputs: [landsat.nir08, landsat.red]
+    params: { expr: "(landsat.nir08 - landsat.red) / (landsat.nir08 + landsat.red)" }
   - id: cwsi
     op: code/python@1
-    inputs: [surface_temperature, ndvi]
+    inputs: [landsat.surface_temperature, ndvi]
     params:
       units: "1"
       code: |
-        t = surface_temperature
+        t = landsat_surface_temperature  # the output `landsat.surface_temperature`
         green = (ndvi > 0.3) & ~np.isnan(t)
         if green.sum() < 10:
             return np.full(t.shape, np.nan)  # too few clear crop pixels on this date
@@ -43,6 +35,6 @@ nodes:
         dry = np.nanpercentile(t, 95)
         return np.clip((t - wet) / max(dry - wet, 0.5), 0, 1)
   - id: mean_cwsi
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [cwsi, plot]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }

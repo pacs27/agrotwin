@@ -601,6 +601,7 @@ mod tests {
             inputs: vec!["a".into()],
             params: params.as_object().unwrap().clone(),
             steps: None,
+            note: None,
         })
         .unwrap();
         node
@@ -646,6 +647,7 @@ mod tests {
                 inputs: vec!["a".into()],
                 params: params.as_object().unwrap().clone(),
                 steps: None,
+                note: None,
             })
             .unwrap_err()
             .r#where
@@ -745,6 +747,7 @@ mod tests {
             inputs: vec!["a".into()],
             params: json!({"values": [1, 2, 3]}).as_object().unwrap().clone(),
             steps: None,
+            note: None,
         })
         .unwrap_err();
         assert_eq!(refused.r#where, "/params/values");

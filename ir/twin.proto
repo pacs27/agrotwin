@@ -22,6 +22,8 @@ message Graph {
   repeated Inject inject = 12;                         // test messages for its live inputs
   map<string, string> requires = 13;   // the user's functions it runs -> "sha256:<hex>" of their code
   map<string, string> uses = 14;       // shared models it runs -> "hf://owner/repo@<commit>"
+  repeated SceneObject scene = 15;     // how layers stand on the ground in 3D
+  string crs = 16;               // optional CRS the twin computes in, "EPSG:25830"; absent = auto (the field's UTM zone)
 }
 
 // A twin used as one step. The engine checks what it means.
@@ -76,6 +78,16 @@ message Debug {
   repeated double point = 3;     // [lon, lat] in WGS 84, for `as: point`
 }
 
+// A layer drawn as objects in 3D. The engine checks what it means.
+message SceneObject {
+  string node = 1;               // the layer drawn
+  string as = 2;                 // tree | dripper | block | tube | pivot
+  string colour = 3;             // a layer read under each object
+  string height = 4;             // metres, "4m"
+  string size = 5;               // metres across, "0.3m"
+  string turn = 6;               // a pivot's lap, an ISO 8601 duration, "PT20H"
+}
+
 // A test message for a live input, sent by hand. The engine reads it as the node would.
 message Inject {
   string node = 1;               // an http/webhook@1 or mqtt/subscribe@1 node
@@ -89,6 +101,7 @@ message Node {
   repeated string inputs = 3;    // ids of other nodes, or `node.output` of a node with several outputs; order is defined by the operation's manifest
   google.protobuf.Struct params = 4;
   Steps steps = 5;               // only on a group (core/group@1): the nodes it is made of
+  string note = 6;               // what the node is there for, in the author's words; never read by the engine
 }
 
 // The steps of a group, a node made of nodes, written in the node and copied whole with it.

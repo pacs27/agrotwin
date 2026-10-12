@@ -1,0 +1,11 @@
+ir: agrotwin/1
+nodes:
+  - id: plot
+    op: core/shape@1
+    params:
+      geometry: {type: Polygon, coordinates: [[[-3.001, 37.949], [-2.999, 37.949], [-2.999, 37.951], [-3.001, 37.951], [-3.001, 37.949]]]}
+  # a product by its archive name, in any case: `Lai_500m` is `lai`; " LST " is the day's temperature
+  - {id: leaves, op: modis/c61@1, inputs: [plot], params: {product: Lai_500m, start: "2026-06-01", end: "2026-06-30"}}
+  - {id: heat, op: modis/c61@1, inputs: [plot], params: {product: " LST ", mask: " RAW ", start: "2026-06-01", end: "2026-06-30"}}
+  # no product: NDVI
+  - {id: green, op: modis/c61@1, inputs: [plot], params: {start: "2026-06-01", end: "2026-06-30"}}

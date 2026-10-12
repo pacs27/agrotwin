@@ -29,10 +29,11 @@ nodes:
     params:
       geometry: { type: Polygon, coordinates: [[[-5.287404, 37.703709], [-5.287862, 37.703885], [-5.288462, 37.704047], [-5.288754, 37.704094], [-5.288409, 37.705256], [-5.287958, 37.706956], [-5.286924, 37.706697], [-5.286548, 37.706555], [-5.28616, 37.706375], [-5.286073, 37.70633], [-5.285978, 37.706231], [-5.286068, 37.705877], [-5.28629, 37.705279], [-5.286335, 37.704728], [-5.28694, 37.704718], [-5.286936, 37.70459], [-5.287296, 37.703916], [-5.287278, 37.703901], [-5.287404, 37.703709]]] }
   # The last month of Sentinel-2 over it; an answer is its latest clear image.
-  - id: ndvi
-    op: sentinel2/ndvi@1
+  - id: ndvi_bands
+    op: sentinel2/l2a@2
     inputs: [plot]
     params: { start: now-P30D, end: now, cloud_max: 20 }
+  - { id: ndvi, op: core/spectral_index@1, inputs: [ndvi_bands.nir, ndvi_bands.red], params: { index: ndvi } }
 
 endpoints:
   - { path: ndvi/map, layer: ndvi, format: map, options: { palette: vegetation, min: 0, max: 1 }, shape: plot }

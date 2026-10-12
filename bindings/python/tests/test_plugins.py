@@ -138,8 +138,10 @@ def test_registering_checks_the_op_id():
         p.register("core/mul@2", infer, compute)
     assert e.value.fix
     p.register("acme/scale@1", infer, compute)
-    # Every registry also holds the connectors and the terrain, drip and texture ops built into
-    # the engine.
+    # Every registry also holds the connectors and the terrain ops built into the engine, and
+    # the ops of the native plugins that are on (EPANET, AquaCrop, Earth Engine).
+    native = [i for i in p.ids() if i.startswith(("terrain/", "epanet/", "aquacrop/", "gee/"))]
+    assert "terrain/wetness@1" in native and any(i.startswith("epanet/") for i in native)
     assert p.ids() == sorted(["acme/scale@1", *agrotwin.connectors(), *native])
     with pytest.raises(agrotwin.AgrotwinError):
         p.register("acme/scale@1", infer, compute)

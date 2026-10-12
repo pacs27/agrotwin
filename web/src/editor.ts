@@ -240,6 +240,24 @@ function dot(x: number, y: number, r: number, fill: string, square: boolean | "d
     : `<circle cx="${x}" cy="${y}" r="${r}" fill="${fill}" />`;
 }
 
+/** A node's note under its card: at most two lines of `n` characters, cut with an ellipsis. */
+function noteLines(note: string, n: number): string[] {
+  const lines: string[] = [];
+  let line = "";
+  for (const word of note.split(/\s+/).filter(Boolean)) {
+    if (line && line.length + 1 + word.length > n) {
+      lines.push(line);
+      line = "";
+      if (lines.length === 2) break;
+    }
+    line = line ? `${line} ${word}` : word;
+  }
+  if (lines.length < 2 && line) lines.push(line);
+  const all = note.split(/\s+/).filter(Boolean).join(" ");
+  if (lines.join(" ").length < all.length) lines[lines.length - 1] = clip(`${lines[lines.length - 1]} …`, n);
+  return lines.map((l) => clip(l, n));
+}
+
 function clip(text: string, n: number): string {
   return text.length > n ? `${text.slice(0, n - 1)}…` : text;
 }
@@ -629,6 +647,7 @@ export class Editor {
         <text class="id" x="22" y="${small ? 21 + dy : 19}">${esc(clip(n.id, small ? 18 : 22))}</text>
         <text class="op-title${isSetting(n.op) ? " setting" : inRoute ? " route" : ""}" x="22" y="${small ? 35 + dy : 32}">${esc(clip(inRoute ?? op?.title ?? n.op, small ? 24 : 28))}</text>
         ${body(step, n.id === view.selected, h)}
+        ${n.note ? `<text class="note">${noteLines(n.note, 34).map((l, i) => `<tspan x="4" y="${h + 15 + i * 13}">${esc(l)}</tspan>`).join("")}</text>` : ""}
         ${replaced}
         ${ports}
         ${pinNames}

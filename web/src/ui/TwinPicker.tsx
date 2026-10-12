@@ -148,8 +148,8 @@ export function TwinPicker({ state, careful }: Props) {
   };
 
   return (
-    <Group gap={0} wrap="nowrap">
-      <Popover opened={opened} onChange={setOpened} position="bottom-start" width={360} shadow="md" trapFocus>
+    <Group gap={0} wrap="nowrap" miw={0}>
+      <Popover opened={opened} onChange={setOpened} position="bottom-start" width="min(360px, calc(100vw - 16px))" shadow="md" trapFocus>
         <Popover.Target>
           <Button
             variant="subtle"
@@ -160,7 +160,8 @@ export function TwinPicker({ state, careful }: Props) {
             onClick={() => setOpened((o) => !o)}
             onDoubleClick={renameCurrent}
             maw={260}
-            styles={{ label: { overflow: "hidden", textOverflow: "ellipsis" } }}
+            miw={0}
+            styles={{ inner: { minWidth: 0 }, label: { overflow: "hidden", textOverflow: "ellipsis" } }}
           >
             {current ? bare(current) : "Open"}
           </Button>
@@ -301,7 +302,7 @@ export function TwinPicker({ state, careful }: Props) {
       </Popover>
       {current && (
         <Tooltip label="Rename this twin" openDelay={400}>
-          <ActionIcon variant="subtle" color="gray" size="sm" onClick={renameCurrent} aria-label={`Rename ${bare(current)}`}>
+          <ActionIcon variant="subtle" color="gray" size="sm" onClick={renameCurrent} aria-label={`Rename ${bare(current)}`} visibleFrom="xs">
             <IconPencil size={14} />
           </ActionIcon>
         </Tooltip>

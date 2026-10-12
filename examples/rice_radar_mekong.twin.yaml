@@ -29,10 +29,10 @@ nodes:
     inputs: [vh, vv]
     params: { expr: "4.3429 * ln(vh / vv)" }
   - id: mean_vh_db
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [vh_db, area]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }
   - id: mean_ratio_db
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [ratio_db, area]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }

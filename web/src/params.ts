@@ -34,9 +34,10 @@ export function placeholder(param: Param | undefined): string {
   return example === undefined ? "" : `e.g. ${show(example)}`;
 }
 
-/** Whether a param is better edited over several lines (GeoJSON, long formulas). */
+/** Whether a param is better edited over several lines (GeoJSON, long formulas, a Data setting's
+ * record or table, whose schema type is `["object", "array"]`). */
 export function multiline(param: Param | undefined, value: unknown): boolean {
-  return param?.schema?.type === "object" || (typeof value === "object" && value !== null && !Array.isArray(value));
+  return String(param?.schema?.type ?? "").includes("object") || (typeof value === "object" && value !== null && !Array.isArray(value));
 }
 
 /**

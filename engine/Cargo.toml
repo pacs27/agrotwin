@@ -15,6 +15,8 @@ geos = { version = "11", optional = true, features = ["v3_8_0"] }
 sha2 = { version = "0.10", features = ["asm"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Plugins read from a folder at start ([`dynamic`]): a shared library each.
+libloading = "0.8"
 serde_yaml_ng = "0.10"
 ort = { version = "=2.0.0-rc.13", optional = true }
 

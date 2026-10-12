@@ -1,4 +1,4 @@
-"""`aquacrop/season@1`, `season@2` and `fit_canopy@1`: the engine's words for FAO's AquaCrop, run
+"""`aquacrop/model@1`, `season@1`, `season@2` and `fit_canopy@1`: the engine's words for FAO's AquaCrop, run
 with AquaCrop-OSPy."""
 
 import math
@@ -173,3 +173,100 @@ def test_the_ladder_is_read_between_rungs():
     assert aquacrop._invert(89.5, peaks) == aquacrop.LADDER[-1]
     assert aquacrop._invert(5.0, peaks) == pytest.approx(0.075)
     assert aquacrop._invert(60.0, peaks) == pytest.approx(0.6 + 0.1 * 5 / 9)
+
+
+MODEL = "aquacrop/model@1"
+
+
+def test_the_model_is_one_node_with_an_output_per_variable():
+    doc = agrotwin.describe(agrotwin.plugins.new())
+    ops = {o["op"]: o for o in doc["ops"]}
+    outputs = [o["name"] for o in ops[MODEL]["outputs"]]
+    assert sorted(outputs) == sorted(aquacrop.MODEL_OUTPUTS)
+    assert ops[aquacrop.MODEL]["hidden"]
+    assert [p["name"] for p in ops[aquacrop.MODEL]["params"]] == aquacrop.MODEL_PARAMS
+    tw = Twin()
+    crop = tw.op(MODEL, *weather(tw), crop="Maize", irrigation="interval", interval="7 days")
+    assert crop.spec["kind"] == "outputs"
+    with pytest.raises(agrotwin.AgrotwinError, match="every output"):
+        tw.op(MODEL, *weather(tw), output="yield")
+    with pytest.raises(agrotwin.AgrotwinError, match="not read when"):
+        tw.op(MODEL, *weather(tw), interval=7)
+    # A way of irrigating wired from a setting is read with the rest.
+    method = tw.op("core/choice@1", value="refill", name="method")
+    tw.op(MODEL, *weather(tw), irrigation={"from": method.id}, threshold=60)
+    with pytest.raises(agrotwin.AgrotwinError, match="not read when"):
+        tw.op(MODEL, *weather(tw), irrigation={"from": method.id}, interval=7)
+    with pytest.raises(agrotwin.AgrotwinError, match="there is none"):
+        tw.op(MODEL, *weather(tw), irrigation="schedule")
+
+
+def test_the_model_is_managed_by_its_params():
+    pytest.importorskip("aquacrop")
+    tw = Twin()
+    inputs = weather(tw)
+
+    def total(output, **params):
+        layer = tw.op(aquacrop.MODEL, *inputs, crop="wheat_gdd", output=output, **params)
+        _, _, values, times = layer.load(season())
+        return values[0::3], times
+
+    rainfed, _ = total("irrigation")
+    every_week, _ = total("irrigation", irrigation="interval", interval=7)
+    assert sum(rainfed) == 0 and sum(every_week) > 0
+    dry, _ = total("yield", initial_water=0)
+    wet, _ = total("yield")
+    assert dry[-1] <= wet[-1]
+    late, _ = total("canopy_cover", sowing="2025-12-15")
+    assert late[:30] == [0.0] * 30 and max(late) > 60
+    bare, _ = total("evaporation")
+    covered, _ = total("evaporation", field={"mulch": 80})
+    assert sum(covered) < sum(bare)
+    with pytest.raises(agrotwin.AgrotwinError, match="sowing day"):
+        total("yield", sowing="2027-01-01")
+
+
+def test_the_crop_and_the_soil_are_records_from_a_data_setting():
+    tw = Twin()
+    maize = tw.op("core/data@1", value="preset: maize_gdd\nccx: 0.85\nMaturity: 1600")
+    assert maize.spec["kind"] == "param"
+    graph = agrotwin.dump(tw.graph(maize))
+    assert "preset: maize_gdd" in graph and "ccx: 0.85" in graph, graph
+    with pytest.raises(agrotwin.AgrotwinError, match="nitrogen"):
+        tw.op(aquacrop.MODEL, *weather(tw), crop={"preset": "maize", "nitrogen": 1}, output="yield")
+    with pytest.raises(agrotwin.AgrotwinError, match="layer 1"):
+        tw.op(
+            aquacrop.MODEL,
+            *weather(tw),
+            soil={"layers": [{"thickness": 1, "sand": 30}]},
+            output="yield",
+        )
+
+
+def test_every_input_reaches_the_model():
+    pytest.importorskip("aquacrop")
+    tw = Twin()
+    inputs = weather(tw)
+
+    def run(output, **params):
+        layer = tw.op(aquacrop.MODEL, *inputs, output=output, **params)
+        _, _, values, _ = layer.load(season())
+        return values[0::3]
+
+    base = {"crop": "wheat_gdd"}
+    lower = run("canopy_cover", crop={"preset": "wheat_gdd", "CCx": 0.5})
+    assert max(lower) < 0.8 * max(run("canopy_cover", **base))
+    own_soil = {
+        "layers": [
+            {"thickness": 0.4, "sand": 20, "clay": 35, "organic_matter": 2},
+            {"thickness": 1.6, "wp": 0.2, "fc": 0.35, "sat": 0.48, "ksat": 120},
+        ]
+    }
+    assert max(run("yield", soil=own_soil, **base)) > 0
+    schedule = "date,depth\n2026-02-01,40\n2026-03-01,40"
+    given = run("irrigation", irrigation="schedule", schedule=schedule, max_irrigation=40, **base)
+    assert sum(given) == pytest.approx(80, abs=1) and sum(v > 0 for v in given) == 2
+    shallow = run("root_zone_water", water_table=1.0, **base)
+    assert max(v for v in shallow if not math.isnan(v)) > 0
+    assert max(run("yield", co2=700, **base)) > max(run("yield", co2=300, **base))
+    assert max(run("yield", co2="ssp585", **base)) > 0

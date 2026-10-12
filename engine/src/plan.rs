@@ -83,10 +83,13 @@ pub fn plan(graph: &Graph) -> Result<Plan, Error> {
 /// Like [`plan`], for a graph that also uses the ops of `plugins`.
 pub fn plan_with(graph: &Graph, plugins: std::sync::Arc<Registry>) -> Result<Plan, Error> {
     let graph = &graph::normalize_graph(graph)?;
-    let specs = Session::builtin().with_plugins(plugins).add_graph(graph)?;
+    let mut session = Session::builtin().with_plugins(plugins);
+    let specs = session.add_graph(graph)?;
+    let graph = &session.lower(graph);
     // A node of several outputs is planned as the outputs something reads.
     let mut lowered = graph.clone();
     crate::outputs::lower(&mut lowered, &[]);
+    crate::narrow::lower(&mut lowered);
     let graph = &lowered;
     let index: HashMap<&str, usize> = graph
         .nodes

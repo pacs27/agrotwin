@@ -30,7 +30,7 @@ def test_the_engine_lists_and_describes_its_connectors():
     assert params["start"]["required"] and params["resolution"]["default"] == "10m"
     assert {"from": "20%", "to": 20.0} in params["cloud_max"]["spellings"]
     # NDVI alone is kept for twins that use it; the palette shows the op with every band and index.
-    assert ndvi["replaced_by"] == "sentinel2/l2a@1"
+    assert ndvi["replaced_by"] == "sentinel2/l2a@2"
     product = {p["name"]: p for p in described["sentinel2/l2a@1"]["params"]}["product"]
     assert product["default"] == "ndvi" and {"nir", "ndre"} <= set(product["schema"]["enum"])
 

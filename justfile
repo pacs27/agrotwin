@@ -42,12 +42,18 @@ live:
 bench side="2000" filter="":
     cargo run --release -p agrotwin-engine --example bench -- {{side}} {{filter}}
 
+# The drone plugin's alignment of a synthetic flight with COLMAP (needs pycolmap for the binding's
+# Python; a minute). Not part of `check`.
+drone:
+    AGROTWIN_PYTHON="$(uv run --project bindings/python python -c 'import sys; print(sys.executable)')" cargo test --release -p agrotwin-drone --test flight -- --ignored --nocapture
+
 deny:
     if [ -f Cargo.toml ]; then cargo deny check; fi
 
+# The tests and conformance read no plugin of the user's folder (`AGROTWIN_PLUGINS` empty).
 test:
     if [ -f Cargo.toml ]; then cargo test --workspace --all-features; fi
-    uv run --project bindings/python pytest -q bindings/python
+    AGROTWIN_PLUGINS= uv run --project bindings/python pytest -q bindings/python
     uv run --project plugins/python pytest -q plugins/python
     uv run --with pytest --with pyyaml --with jsonschema pytest -q catalog
     uv run --with pytest --with pyyaml --with jsonschema --with grpcio-tools pytest -q ir
@@ -55,8 +61,13 @@ test:
 
 conformance:
     uv run tests/conformance/run.py
-    if [ -f Cargo.toml ]; then uv run tests/conformance/run.py --impl rust; fi
-    uv run --project bindings/python --with pyyaml --with jsonschema python tests/conformance/run.py --impl python-binding
+    if [ -f Cargo.toml ]; then AGROTWIN_PLUGINS= uv run tests/conformance/run.py --impl rust; fi
+    AGROTWIN_PLUGINS= uv run --project bindings/python --with pyyaml --with jsonschema python tests/conformance/run.py --impl python-binding
+
+# Builds every plugin crate in the plugins folder (`AGROTWIN_PLUGINS`, else ~/agrotwin/plugins):
+# each `<name>/Cargo.toml` as a shared library the CLI and the binding load at start.
+plugins:
+    dir="${AGROTWIN_PLUGINS:-${AGROTWIN_HOME:-$HOME/agrotwin}/plugins}"; for c in "$dir"/*/Cargo.toml; do [ -f "$c" ] || continue; echo "building $(dirname "$c")"; cargo build --release --manifest-path "$c"; done
 
 # The web editor: types, tests and a build to `web/dist`.
 web:
@@ -68,9 +79,10 @@ web:
 # The Console tab under the map is a shell in ~/agrotwin (made with an AGENTS.md if missing), where
 # a coding assistant (`codex`, `claude`...) builds the twin with you; its field.twin.yaml is the
 # twin when no file is given. The flows hub is the hosted one in cloud/hub.remote (`just
-# cloud-remote`) when there is one, else the local one in cloud/hub.local (`just cloud`).
+# cloud-remote`) when there is one, else the local one in cloud/hub.local (`just cloud`). A build
+# keeps watching web/src while it runs, and an open editor reloads itself with each new build.
 editor *args: web
-    for f in cloud/hub.local cloud/hub.remote; do if [ -f $f ]; then set -a; . ./$f; set +a; fi; done; uv run --project bindings/python --with "huggingface_hub>=0.24" agrotwin serve --web web/dist --cache ~/.cache/agrotwin --console ~/agrotwin {{args}}
+    for f in cloud/hub.local cloud/hub.remote; do if [ -f $f ]; then set -a; . ./$f; set +a; fi; done; pnpm --dir web exec vite build --watch --logLevel error & trap "kill $! 2>/dev/null" EXIT; uv run --project bindings/python --with "huggingface_hub>=0.24" agrotwin serve --web web/dist --cache ~/.cache/agrotwin --console ~/agrotwin {{args}}
 
 # The flows hub (`cloud/`): Supabase in Docker, where twins are kept private or public, found,
 # rated and commented on. Writes its address and public key to cloud/hub.local, which

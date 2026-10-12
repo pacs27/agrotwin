@@ -66,9 +66,9 @@ nodes:
     op: core/region_centres@1
     inputs: [photo_patches]
   - id: by_photo
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [photo_tops, plot]
-    params: { dim: space, to: zones, stat: sum }
+    params: { stat: sum }
 
   # 2. The LiDAR heights: each tree is the highest spot within a few metres.
   - id: height
@@ -95,9 +95,9 @@ nodes:
     op: core/region_centres@1
     inputs: [lidar_patches]
   - id: by_lidar
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [lidar_tops, plot]
-    params: { dim: space, to: zones, stat: sum }
+    params: { stat: sum }
 
   # 3. The same heights in Python, by crown area: every patch of crown (2 m or taller) is
   # numbered with scipy's `ndimage.label`; a patch of touching crowns holds as many trees as
@@ -119,6 +119,6 @@ nodes:
             trees[int(round(row)), int(round(col))] = max(1, round(area[patch - 1] / typical))
         return np.where(np.isnan(height), np.nan, trees)
   - id: by_python
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [python_trees, plot]
-    params: { dim: space, to: zones, stat: sum }
+    params: { stat: sum }

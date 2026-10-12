@@ -1,0 +1,9 @@
+ir: agrotwin/1
+nodes:
+  - { id: red, op: core/input@1, params: { variable: red_reflectance, units: "1" } }
+  - { id: nir, op: core/input@1, params: { variable: nir_reflectance, units: "1" } }
+  - { id: zones, op: core/input@1, params: { units: "1" } }
+  # the index in any case, its bands in any order: " NDVI " is `ndvi`
+  - { id: ndvi, op: core/spectral_index@1, inputs: [nir, red], params: { index: " NDVI " } }
+  # one statistic per zone; `dim` and `to` are not written
+  - { id: per_zone, op: core/zonal_stats@1, inputs: [ndvi, zones], params: { stat: " Mean " } }

@@ -57,10 +57,12 @@ import {
   type Trigger,
 } from "./graph";
 import type { ResultMap } from "./map";
-import { addAfter, givesShapeOut, nextOps, starting } from "./next";
+import { addAfter, givesShapeOut, starting } from "./next";
 import { decode, paintAll, rangeText, scaleOf, type Raster } from "./raster";
 import { defaultPalette, spanOf, stopsOf } from "./colors";
+import { addPin, compareUrl, pinKey, setTwinLayers, twinKey, type Pin } from "./compare";
 import { DRAWN, readGeoJson, type ShapeKind } from "./shapes";
+import { merge, thingsOf, type Layer, type SceneEntry, type Things } from "./scene3d";
 import { isTwinText, twinFromText } from "./share";
 import { kindFor, nearest, xAt, ofRaster, ofZones, paths, type Kind, type Series } from "./series";
 import { isSetting, paramsFor, SETTINGS, unwire, wire as wireParam } from "./settings";
@@ -138,6 +140,12 @@ export const state = {
   chartKinds: rememberedChoices(CHART_KINDS_KEY),
   /** The ops starred in the palette, names without version (`~/agrotwin/favourites.yaml`). */
   favourites: [] as string[],
+  /** Counts the times a step's ⓘ asked for its documentation: the Docs tab opens on each. */
+  docsAsked: 0,
+  /** How the twin's layers stand on the ground in 3D (`scene:`), as the engine wrote them back. */
+  scene: [] as SceneEntry[],
+  /** Whether the map is in 3D: the scene stands on the ground only then. */
+  relief: false,
   /** A setting dropped on a node with several params it fits: which one it goes into is asked. */
   pick: undefined as { from: string; to: string; params: string[] } | undefined,
   /** The day chosen on the map or the chart (ISO 8601): both show the time nearest to it. */
@@ -146,7 +154,45 @@ export const state = {
   picked: [] as string[],
   /** The groups open, the outermost first: the canvas shows the steps of the last one. */
   inside: [] as Level[],
+  /** The output on show of each node of several outputs, when the user chose one (else its first). */
+  outputOnShow: {} as Record<string, string>,
 };
+
+/** The outputs of node `id`, when its op has several (`sentinel2/l2a@2`: one per band). */
+export function outputsOf(id: string): { name: string; title: string }[] {
+  const n = node(state.graph, id);
+  return (n && state.ops.get(opKey(n))?.outputs) ?? [];
+}
+
+/** What the map and the node's box show of node `id`: the node, or its output on show. */
+export function outputOnShow(id: string): string | undefined {
+  const outs = outputsOf(id);
+  if (!outs.length) return undefined;
+  const chosen = state.outputOnShow[id];
+  return outs.some((o) => o.name === chosen) ? chosen : outs[0].name;
+}
+
+/** The layer computed for node `id`: `<node>.<output>` for a node of several outputs. */
+function layerOf(id: string): string {
+  const out = outputOnShow(id);
+  return out ? `${id}.${out}` : id;
+}
+
+/** What a result of node `id` was computed for: its graph upstream, and the output on show. */
+function sigOf(id: string): string {
+  const sig = signature(state.graph, id, state.scenario);
+  const out = outputOnShow(id);
+  return out ? `${sig}.${out}` : sig;
+}
+
+/** Shows output `name` of node `id` on the map, computing it when it has not been. */
+export async function showOutput(id: string, name: string): Promise<void> {
+  state.outputOnShow = { ...state.outputOnShow, [id]: name };
+  emit();
+  const had = fresh(id);
+  if (had?.raster) return showOnMap(id, had.raster);
+  await run(id);
+}
 
 /** A group open in the canvas: its steps are nodes of the twin until it is left. */
 export interface Level {
@@ -173,6 +219,7 @@ const listeners = new Set<() => void>();
 
 function emit(): void {
   version++;
+  showGroupsInUrl();
   for (const l of listeners) l();
 }
 
@@ -265,7 +312,90 @@ export function setPalette(id: string, palette: string): void {
 /** Puts node `id`'s pixels on the map, in its palette; tree tops and what a count counted as dots. */
 function showOnMap(id: string, raster: Raster): Promise<void> | undefined {
   const marks = state.results[id]?.marks || ["core/peaks@1", "core/region_centres@1"].includes(opOf(id) ?? "");
-  return map?.show(id, raster, state.specs[id], stopsOf(paletteOf(id)), spanOf(paletteOf(id)), marks);
+  return map
+    ?.show(id, raster, state.specs[id], stopsOf(paletteOf(id)), spanOf(paletteOf(id)), marks)
+    ?.then(() => {
+      move();
+      followMapTab();
+    });
+}
+
+/** The scene's machines move, and its pipes flow, when the layer on show is computed from them. */
+function move(): void {
+  const on = map?.showing();
+  map?.setMoving(on ? upstreamOf(state.graph, on.split(".")[0]) : new Set());
+}
+
+/** The name the twin open goes by in Compare's lists, without its extension. */
+function twinName(): string | undefined {
+  return (state.twins?.current ?? state.file)?.replace(TWIN_EXT, "");
+}
+
+/** Layer `layer` of node `id` as Compare reads it (`compare.ts`): the graph as it is now, and its colours. */
+function pinOf(id: string, layer: string, units: string | undefined, key: string, marks: boolean): Pin {
+  const twin = twinName();
+  const scenario = state.scenario;
+  const palette = paletteOf(id);
+  return {
+    key,
+    label: `${twin ? `${twin} · ` : ""}${layer}${scenario ? ` (${scenario})` : ""}`,
+    twin,
+    layer,
+    scenario,
+    graph: toIr(state.graph),
+    units: units && units !== "1" ? units : "",
+    stops: stopsOf(palette),
+    span: spanOf(palette),
+    marks,
+    at: new Date().toISOString(),
+  };
+}
+
+/** Whether node `id` draws dots (tree tops, centres) rather than colours. */
+function dotted(id: string): boolean {
+  return !!state.results[id]?.marks || ["core/peaks@1", "core/region_centres@1"].includes(opOf(id) ?? "");
+}
+
+/** Pins the layer on the map to compare (`compare.ts`): its twin's graph as it is now, and its colours. */
+export function pinShown(): void {
+  const id = map?.showing();
+  const r = id ? state.results[id] : undefined;
+  if (!id || !r?.raster) return status("Show a layer on the map first: Compare pins the layer on show.", "bad");
+  const counted = state.specs[id]?.kind === "reduce" ? countedOf(id) : undefined;
+  const layer = counted ?? layerOf(id);
+  const pin = pinOf(id, layer, state.specs[counted ?? id]?.units, pinKey(twinName(), layer, state.scenario), dotted(id));
+  if (!addPin(pin)) return status("This browser keeps nothing (private window?): the layer could not be pinned.", "bad");
+  status(`Pinned ${pin.label} to compare: open Compare to put it beside another layer, of this twin or any other.`, "ok");
+}
+
+/** Every layer of the twin open that Compare can draw: each node on a grid, each output of a node of several. */
+function twinLayers(): Pin[] {
+  const out: Pin[] = [];
+  const twin = twinName();
+  for (const n of state.graph.nodes) {
+    const kind = state.specs[n.id]?.kind;
+    if (!kind || ["shape", "param"].includes(kind)) continue;
+    const outputs = outputsOf(n.id);
+    const spec = state.ops.get(opKey(n))?.outputs;
+    if (outputs.length) {
+      for (const o of outputs) {
+        const layer = `${n.id}.${o.name}`;
+        out.push(pinOf(n.id, layer, spec?.find((s) => s.name === o.name)?.units, twinKey(twin, layer), false));
+      }
+      continue;
+    }
+    const counted = kind === "reduce" ? countedOf(n.id) : undefined;
+    if (kind === "reduce" && !counted) continue;
+    const layer = counted ?? n.id;
+    out.push(pinOf(n.id, layer, state.specs[layer]?.units, twinKey(twin, layer), dotted(n.id)));
+  }
+  return out;
+}
+
+/** Opens Compare (`?view=compare`) with the layers of the twin open to pick from, beside the pinned ones. */
+export function openCompare(): void {
+  setTwinLayers(twinLayers());
+  window.open(compareUrl(), "agrotwin-compare");
 }
 
 /** The op of node `id`, or of a step inside a flow node (`<node>__<step>`). */
@@ -286,7 +416,7 @@ function countedOf(id: string): string | undefined {
   if (!n) return undefined;
   const grid = (x: string | undefined) => x && state.specs[x] && !["shape", "reduce"].includes(state.specs[x].kind ?? "");
   const sums = (op: string | undefined, params?: Record<string, unknown>) =>
-    op === "core/aggregate@1" && (!params || ["sum", "count"].includes(String(params.stat ?? "")));
+    (op === "core/aggregate@1" || op === "core/zonal_stats@1") && (!params || ["sum", "count"].includes(String(params.stat ?? "")));
   if (sums(n.op, n.params)) return grid(n.inputs?.[0]) ? n.inputs![0] : undefined;
   const steps = state.ops.get(opKey(n))?.steps;
   if (!steps || !sums(steps.find((s) => s.result)?.op)) return undefined;
@@ -363,7 +493,8 @@ function dropSetting(from: string, to: string): void {
   const params = paramsFor(state.graph, state.ops, from, to);
   if (!params.length) {
     const kind = SETTINGS[node(state.graph, from)?.op ?? ""];
-    return status(`${to} has no param a ${kind === "choice" ? "word" : kind} can go into.`, "bad");
+    const what = kind === "choice" ? "word" : kind === "data" ? "record or table" : kind;
+    return status(`${to} has no param a ${what} can go into.`, "bad");
   }
   if (params.length === 1) return wireSetting(to, params[0].name, from);
   state.pick = { from, to, params: params.map((p) => p.name) };
@@ -407,7 +538,7 @@ export function select(id: string | undefined, edge?: string): void {
 /** The node's result, if it was computed for the graph as it is now. */
 export function fresh(id: string): Result | undefined {
   const r = state.results[id];
-  return r && r.sig === signature(state.graph, id, state.scenario) ? r : undefined;
+  return r && r.sig === sigOf(id) ? r : undefined;
 }
 
 /** What each node's card shows under its name. */
@@ -459,18 +590,28 @@ function pointsText(raster: Raster, id: string): string {
   return `${values.length.toLocaleString()} points: ${fmt(lo)} – ${fmt(hi)}${tail}`;
 }
 
+/** Pixels a side of a node's thumbnail at most. */
+const THUMB = 512;
+
 /** A thumbnail of the last time of a raster, as a data URL, and its range in words. */
 function thumbnail(raster: Raster, id: string): { thumb?: string; range: string } {
   const units = state.specs[id]?.units;
   const scale = scaleOf(raster.steps, stopsOf(paletteOf(id)), spanOf(paletteOf(id)));
   const range = rangeText(scale, units && units !== "1" ? (unitsWords(units) ?? "") : "");
   if (scale.kind === "empty" || !raster.width || !raster.height) return { range };
-  const canvas = document.createElement("canvas");
-  canvas.width = raster.width;
-  canvas.height = raster.height;
-  const ctx = canvas.getContext("2d");
+  const full = document.createElement("canvas");
+  full.width = raster.width;
+  full.height = raster.height;
+  const ctx = full.getContext("2d");
   if (!ctx) return { range };
   ctx.putImageData(new ImageData(paintAll(raster, raster.steps.length - 1, scale), raster.width, raster.height), 0, 0);
+  // A node's box draws it small: encoding a large layer whole would hold the page for seconds.
+  const fit = Math.min(1, THUMB / Math.max(raster.width, raster.height));
+  if (fit === 1) return { thumb: full.toDataURL(), range };
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(raster.width * fit));
+  canvas.height = Math.max(1, Math.round(raster.height * fit));
+  canvas.getContext("2d")?.drawImage(full, 0, 0, canvas.width, canvas.height);
   return { thumb: canvas.toDataURL(), range };
 }
 
@@ -498,7 +639,7 @@ export function setTime(at: string | undefined): void {
 
 /** Computes node `id` (the engine reads what it can from its cache) and keeps its result. */
 async function compute(id: string): Promise<Result> {
-  const sig = signature(state.graph, id, state.scenario);
+  const sig = sigOf(id);
   state.computing.add(id);
   emit();
   try {
@@ -512,7 +653,7 @@ async function compute(id: string): Promise<Result> {
       state.results = { ...state.results, [id]: r };
       return r;
     }
-    const answer = await api.view(toIr(state.graph), id, state.scenario);
+    const answer = await api.view(toIr(state.graph), layerOf(id), state.scenario);
     const raster = decode(answer);
     // A points layer (each dripper of a network) says its values in words; the map draws its dots.
     const series = ofRaster(raster);
@@ -566,7 +707,7 @@ async function computeSteps(ids: string[]): Promise<void> {
       await compute(id);
     } catch (e) {
       const why = e instanceof ApiError ? e.error.detail : String(e);
-      state.results = { ...state.results, [id]: { sig: signature(state.graph, id, state.scenario), why } };
+      state.results = { ...state.results, [id]: { sig: sigOf(id), why } };
       emit();
     }
   }
@@ -619,10 +760,10 @@ async function check(): Promise<void> {
     return emit();
   }
   try {
-    const { specs, triggers, endpoints, groups } = await api.add(sent);
+    const { specs, triggers, endpoints, groups, scene } = await api.add(sent);
     if (ticket !== checking) return;
     describeGroups(groups ?? {});
-    Object.assign(state, { specs, canonical: triggers, served: endpoints ?? [], error: undefined, failed: undefined });
+    Object.assign(state, { specs, canonical: triggers, served: endpoints ?? [], scene: scene ?? [], error: undefined, failed: undefined });
     status(`${sent.nodes.length} node${sent.nodes.length === 1 ? "" : "s"}, all checked by the engine`, "ok");
   } catch (e) {
     if (ticket !== checking) return;
@@ -645,6 +786,7 @@ async function check(): Promise<void> {
   }
   // The map may still be loading; a later check (another change meanwhile) draws over this one.
   await showFields();
+  void showScene();
 }
 
 /** The groups' descriptions, under their own keys in the ops (`opKey`). */
@@ -659,6 +801,73 @@ function refused(e: unknown, id?: string): void {
     state.failed = nodeAt(toIr(state.graph), e.error.where) ?? (e.error.where || !id ? undefined : id);
     status(`${e.error.code}: ${e.error.detail}`, "bad");
   } else status(String(e), "bad");
+}
+
+/** 2D or 3D: in 3D the map tilts over the relief and the twin's `scene:` stands on it. */
+export async function setRelief(on: boolean): Promise<void> {
+  state.relief = on;
+  emit();
+  await map?.setRelief(on, state.scene.length > 0);
+  await showScene();
+}
+
+let staged = "";
+/**
+ * The twin's `scene:` on the map, in 3D: each entry's layer (computed when it was not yet, its
+ * values read from the cache after) or shape, coloured by the layer it names.
+ */
+async function showScene(): Promise<void> {
+  const entries = state.relief ? state.scene : [];
+  const key = JSON.stringify(entries);
+  if (!entries.length) {
+    staged = key;
+    return map?.setScene(undefined);
+  }
+  const ids = [...new Set(entries.flatMap((e) => [e.node, ...(e.colour ? [e.colour] : [])]))];
+  const missing = ids.filter((id) => state.specs[id]?.kind !== "shape" && !fresh(id)?.raster);
+  const sigs = key + ids.map((id) => fresh(id)?.sig ?? "").join();
+  if (!missing.length && sigs === staged) return;
+  if (missing.length) status(`Computing ${missing.join(", ")} for the 3D scene…`, "busy");
+  try {
+    for (const id of missing) await compute(id);
+  } catch (e) {
+    return refused(e);
+  }
+  const layerOf3d = (id: string): Layer => {
+    const spec = state.specs[id];
+    if (spec?.kind === "shape") return { shape: spec.shape };
+    const raster = state.results[id]?.raster;
+    const palette = paletteOf(id);
+    return { name: id, raster, units: spec?.units, scale: raster ? scaleOf(raster.steps, stopsOf(palette), spanOf(palette)) : undefined };
+  };
+  const things = merge(entries.map((e) => thingsOf(e, layerOf3d(e.node), e.colour ? layerOf3d(e.colour) : undefined)));
+  staged = key + ids.map((id) => fresh(id)?.sig ?? "").join();
+  await map?.setScene(things);
+  move();
+  status(`In 3D: ${sceneWords(entries, things)}.`, "ok");
+}
+
+/** What the scene holds, in words: `812 trees (colour: ndvi), 1 pivot`. */
+function sceneWords(entries: SceneEntry[], things: Things): string {
+  const counts: [SceneEntry["as"], number, string, string][] = [
+    ["tree", things.trees.length, "tree", "trees"],
+    ["dripper", things.drippers.length, "dripper", "drippers"],
+    ["tube", things.tubes.length, "pipe", "pipes"],
+    ["block", things.buildings.length, "building", "buildings"],
+    ["pivot", things.pivots.length, "pivot", "pivots"],
+    ["machine", things.linears.length, "lateral move", "lateral moves"],
+    ["water", things.waters.length, "pond", "ponds"],
+    ["pump", things.pumps.length, "pump", "pumps"],
+  ];
+  const words = counts
+    .filter(([, n]) => n > 0)
+    .map(([as, n, one, many]) => {
+      const by = entries.find((e) => e.as === as && e.colour)?.colour;
+      return `${n} ${n === 1 ? one : many}${by ? ` (colour: ${by})` : ""}`;
+    });
+  const point = things.trees.length || things.drippers.length ? ". Point at a tree or a dripper to read its value" : "";
+  const moves = things.pivots.length || things.linears.length ? ". The machines move on the layers computed from them (what they apply, their speed)" : "";
+  return `${words.join(", ") || "nothing on the ground yet"}${point}${moves}`;
 }
 
 export async function run(id: string): Promise<void> {
@@ -932,20 +1141,7 @@ export async function add(op: string, client?: Point): Promise<void> {
     change(graph, id);
     return drawField(id, "geometry");
   }
-  // Added after what it can read: the selected node, else the only shape there is.
-  if (doc) {
-    const shapeOf = (id: string) => {
-      const n = state.graph.nodes.find((m) => m.id === id);
-      return givesShapeOut(state.ops.get(n ? opKey(n) : ""), state.specs[id]);
-    };
-    const shapes = state.graph.nodes.filter((n) => shapeOf(n.id)).map((n) => n.id);
-    const fits = (id: string | undefined) => id !== undefined && nextOps([doc], shapeOf(id)).length > 0;
-    const from = [state.selected, shapes.length === 1 ? shapes[0] : undefined].find(fits);
-    if (from) {
-      addNext(from, doc, place);
-      return;
-    }
-  }
+  // Added on its own: the user wires it (the inspector's next steps add a node already wired).
   const [graph, id] = addNode(state.graph, op, doc ? starting(doc, new Date()) : {});
   editor.at.set(id, place ?? editor.centre());
   change(graph, id);
@@ -956,6 +1152,12 @@ export async function add(op: string, client?: Point): Promise<void> {
  * server fetches its card and weights, pins the commit and keeps it for every twin; it then shows
  * in the palette's Models and a node of it lands on the canvas. Saving pins it in the twin's `uses:`.
  */
+/** Opens the Docs tab under the canvas on the selected step's documentation. */
+export function showDocs(): void {
+  state.docsAsked++;
+  emit();
+}
+
 /** Stars or unstars an op in the palette; the server keeps the stars in the user's folder. */
 export async function toggleFavourite(op: string): Promise<void> {
   const name = op.split("@")[0];
@@ -1000,16 +1202,50 @@ function base64(bytes: Uint8Array): string {
  * A GeoTIFF as a new `core/input` node named after the file: the server keeps it as that node's
  * data and says the grid it is on, which becomes the node's params. Its units start as `1`.
  */
-export async function importRaster(file: File, client?: Point): Promise<void> {
+export async function importRaster(file: File, client?: Point): Promise<boolean> {
+  return keepRaster(file.name, async (id) => api.importRaster(id, file.name, base64(new Uint8Array(await file.arrayBuffer()))), client);
+}
+
+/** GeoTIFFs as new layers, one after the other (a folder of drone flights, several files). */
+export async function importRasters(files: File[]): Promise<number> {
+  const rasters = files.filter((f) => /\.tiff?$/i.test(f.name));
+  if (!rasters.length) {
+    status("There is no GeoTIFF (.tif, .tiff) there.", "bad");
+    return 0;
+  }
+  let done = 0;
+  for (const f of rasters) if (await importRaster(f)) done++;
+  if (rasters.length > 1) status(`Imported ${done} of ${rasters.length} GeoTIFFs.`, done === rasters.length ? "ok" : "bad");
+  return done;
+}
+
+/** The GeoTIFF a link shares (Google Drive, Dropbox, OneDrive, `s3://`, any `https://`), downloaded
+ * by the server, as a new layer. */
+export async function importLink(url: string): Promise<boolean> {
+  status(`Downloading ${url}…`, "busy");
+  let got: { filename: string; ticket: string };
+  try {
+    got = await api.importLink(url);
+  } catch (e) {
+    status(e instanceof ApiError ? `${e.error.detail} (${e.error.fix.join("; ")})` : String(e), "bad");
+    return false;
+  }
+  return keepRaster(got.filename, (id) => api.importTicket(id, got.filename, got.ticket));
+}
+
+async function keepRaster(
+  name: string,
+  keep: (id: string) => Promise<{ params: Record<string, unknown>; nodes?: string[] }>,
+  client?: Point,
+): Promise<boolean> {
   const place = client ? editor.dropAt(client) : undefined;
   // A base no node id starts with, so the band nodes (`<id>_red`…) and their files are new too.
-  const stem = file.name.replace(/\.[^.]*$/, "");
+  const stem = name.replace(/\.[^.]*$/, "");
   let id = newId(state.graph, `raster/${stem}`);
   for (let i = 2; state.graph.nodes.some((n) => n.id.startsWith(`${id}_`)); i++) id = newId(state.graph, `raster/${stem}_${i}`);
-  status(`Reading ${file.name}…`, "busy");
+  status(`Reading ${name}…`, "busy");
   try {
-    const data = base64(new Uint8Array(await file.arrayBuffer()));
-    const { params, nodes } = await api.importRaster(id, file.name, data);
+    const { params, nodes } = await keep(id);
     // A multi-band file (an RGB orthophoto) is one input per band, each its own node.
     const ids = nodes?.length ? nodes : [id];
     const taken = new Set(state.graph.nodes.map((n) => n.id));
@@ -1022,9 +1258,11 @@ export async function importRaster(file: File, client?: Point): Promise<void> {
     });
     change({ ...state.graph, nodes: [...state.graph.nodes, ...added] }, ids[0]);
     const what = ids.length > 1 ? `${ids.length} bands: ${ids.join(", ")}` : ids[0];
-    status(`Imported ${file.name} as ${what}. Set the units if they have any.`, "ok");
+    status(`Imported ${name} as ${what}. Set the units if they have any.`, "ok");
+    return true;
   } catch (e) {
-    status(`${file.name}: ${e instanceof ApiError ? `${e.error.detail} (${e.error.fix.join("; ")})` : String(e)}`, "bad");
+    status(`${name}: ${e instanceof ApiError ? `${e.error.detail} (${e.error.fix.join("; ")})` : String(e)}`, "bad");
+    return false;
   }
 }
 
@@ -1676,6 +1914,32 @@ function showInUrl(file: string | undefined): void {
   if (url.href !== location.href) window.history.replaceState(null, "", url);
 }
 
+// The groups open are in the address too (`?group=sector/valves`, outermost first): the link,
+// or a reload, opens the twin and goes into them again.
+const askedGroups = (new URL(location.href).searchParams.get("group") ?? "").split("/").filter(Boolean);
+function showGroupsInUrl(): void {
+  // The map and compare pages show no groups (and are set up after this).
+  if (new URLSearchParams(location.search).get("view")) return;
+  const url = new URL(location.href);
+  const path = state.inside.map((l) => l.id).join("/");
+  if (path) url.searchParams.set("group", path);
+  else url.searchParams.delete("group");
+  if (url.href !== location.href) window.history.replaceState(window.history.state, "", url);
+}
+
+/** Goes into the groups the address named when the page was loaded, as far as they are there. */
+async function enterAskedGroups(): Promise<void> {
+  for (const id of askedGroups) {
+    if (!state.graph.nodes.some((n) => n.id === id && n.op === GROUP)) {
+      return status(`No group ${id} here: showing ${state.inside.at(-1)?.title ?? "the twin"}.`, "bad");
+    }
+    // The check that names the groups may not have come back yet: their titles, asked now.
+    if (!state.ops.has(`group:${id}`)) describeGroups(await api.groups(toIr(state.graph)).catch(() => ({})));
+    await enterGroup(id);
+    if (state.inside.at(-1)?.id !== id) return;
+  }
+}
+
 function open(graph: Graph, what: string, file?: string): void {
   state.file = file;
   showInUrl(state.twinFile ? file : undefined);
@@ -1871,9 +2135,117 @@ function followDraft(): void {
   draftTimer = setTimeout(sendDraft, 600);
 }
 
+// --- the map in a tab of its own -----------------------------------------------------------
+
+// `?view=map` is a page with only the map, for a second screen: it shows what the map of the
+// editor's page shows (the same step, output, time and scenario), told over a channel of the
+// browser. The editor's page says what it shows a moment after it changes, and again when a map
+// page opens; the map page computes from the engine's cache what it has not got yet.
+
+/** Whether this page is only the map, following the editor's page. */
+export const mapOnly = new URLSearchParams(location.search).get("view") === "map";
+/** Whether this page is the comparison of pinned layers (`compare.ts`): no twin is open in it. */
+export const comparing = new URLSearchParams(location.search).get("view") === "compare";
+const mapChannel = typeof BroadcastChannel === "undefined" ? undefined : new BroadcastChannel("agrotwin.map");
+
+interface MapView {
+  graph: Graph;
+  file?: string;
+  selected?: string;
+  showing?: string;
+  scenario?: string;
+  at?: string;
+  outputOnShow: Record<string, string>;
+  palettes: Record<string, string>;
+}
+
+/** The address of the map page of the twin open. */
+export function mapTabUrl(): string {
+  const url = new URL(location.href);
+  for (const k of [...url.searchParams.keys()]) if (k !== "twin") url.searchParams.delete(k);
+  url.searchParams.set("view", "map");
+  return url.href;
+}
+
+let mapSent = "";
+let mapTimer: ReturnType<typeof setTimeout> | undefined;
+
+function sendMapView(): void {
+  const view: MapView = {
+    graph: state.graph,
+    file: state.file,
+    selected: state.selected,
+    showing: map?.showing(),
+    scenario: state.scenario,
+    at: state.at,
+    outputOnShow: state.outputOnShow,
+    palettes: state.palettes,
+  };
+  const text = JSON.stringify(view);
+  if (text === mapSent) return;
+  mapSent = text;
+  mapChannel?.postMessage(JSON.parse(text));
+}
+
+function followMapTab(): void {
+  if (mapOnly || !mapChannel) return;
+  clearTimeout(mapTimer);
+  mapTimer = setTimeout(sendMapView, 150);
+}
+
+let followedIr = "";
+let latestView: MapView | undefined;
+let following = Promise.resolve();
+
+/** The map page shows what the editor's page said its map shows. */
+async function followEditor(view: MapView): Promise<void> {
+  if (view !== latestView) return;
+  Object.assign(state, { file: view.file, scenario: view.scenario, outputOnShow: view.outputOnShow, palettes: view.palettes });
+  const ir = JSON.stringify(view.graph);
+  if (ir !== followedIr) {
+    if (!followedIr) focusShapes = true;
+    followedIr = ir;
+    state.graph = view.graph;
+    markSaved();
+    await check();
+    if (view !== latestView) return;
+  }
+  state.selected = view.selected;
+  void map?.fields(state.graph, state.specs, view.selected);
+  const want = view.showing;
+  if (!want) map?.clear();
+  else if (want !== map?.showing() || !fresh(want)) {
+    try {
+      const r = fresh(want) ?? (await compute(want));
+      if (view === latestView && r.raster) await showOnMap(want, r.raster);
+    } catch (e) {
+      refused(e, want);
+    }
+  }
+  if (view.at) setTime(view.at);
+  emit();
+}
+
+if (mapChannel) {
+  mapChannel.onmessage = (e: MessageEvent<MapView | { hello: true }>) => {
+    if ("hello" in e.data) {
+      // A map page opened: it is told at once what the map shows.
+      if (mapOnly) return;
+      mapSent = "";
+      return sendMapView();
+    }
+    if (!mapOnly) return;
+    const view = e.data;
+    latestView = view;
+    following = following.then(() => followEditor(view));
+  };
+}
+
 // --- keys ----------------------------------------------------------------------------------
 
 document.addEventListener("keydown", (e) => {
+  // The map and compare pages show no groups (and are set up after this).
+  if (new URLSearchParams(location.search).get("view")) return;
   const typing = (e.target as HTMLElement).closest("input, textarea, select, [contenteditable]");
   const mod = e.metaKey || e.ctrlKey;
   if (mod && e.key.toLowerCase() === "s") {
@@ -1924,6 +2296,8 @@ document.addEventListener("keydown", (e) => {
 // ⌘V: a twin copied as text (Share ▸ Copy as text, a chat message) opens; anything else pastes
 // the steps copied here.
 document.addEventListener("paste", (e) => {
+  // The map and compare pages show no groups (and are set up after this).
+  if (new URLSearchParams(location.search).get("view")) return;
   const typing = (e.target as HTMLElement).closest("input, textarea, select, [contenteditable]");
   if (typing || state.drawing) return;
   const text = e.clipboardData?.getData("text/plain") ?? "";
@@ -1951,6 +2325,12 @@ export async function start(): Promise<void> {
   } catch (e) {
     return status(e instanceof ApiError ? `${e.error.detail}: ${e.error.fix[0]}` : String(e), "bad");
   }
+  if (mapOnly) {
+    status("Showing what the map of the editor's page shows.");
+    mapChannel?.postMessage({ hello: true });
+    return;
+  }
+  subscribe(followMapTab);
   // Stars are a convenience: an older server without them leaves the palette as it is.
   api
     .favourites()
@@ -1976,6 +2356,7 @@ export async function start(): Promise<void> {
     else if (example) await openExample(example);
     else open(graph, state.twins?.current ?? "the twin file of the server", state.twins?.current);
     if (asked && !file && !example && !same(state.twins?.current ?? "")) status(`No twin ${asked} in ${state.twins?.folder ?? "the server's folder"}: opened ${state.twins?.current}.`, "bad");
+    else await enterAskedGroups();
     setInterval(() => void followTwin(), 1500);
     subscribe(followDraft);
     sendDraft();

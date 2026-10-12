@@ -32,16 +32,17 @@ nodes:
         - [-7.60001, 42.98849]
         - [-7.59945, 42.98848]
   # Any clear image of the field gives the 10 m grid the samples are spread on.
-  - id: ndvi
-    op: sentinel2/ndvi@1
+  - id: ndvi_bands
+    op: sentinel2/l2a@2
     inputs: [field]
     params: { start: "now-P60D", end: "now", cloud_max: 30 }
+  - { id: ndvi, op: core/spectral_index@1, inputs: [ndvi_bands.nir, ndvi_bands.red], params: { index: ndvi } }
   - id: grid
     op: core/composite@1
     inputs: [ndvi]
     params: { stat: p50 }
   - id: ph_map
-    op: core/on@2
+    op: core/interpolate@1
     inputs: [ph, grid]
     params: { method: idw, power: 2 }
   - { id: target_ph, op: core/const@1, params: { value: 6.5 } }
@@ -65,9 +66,9 @@ nodes:
     params: { expr: "lime_rate * pixel_area" }
   - { id: lime_per_pixel_t, op: core/convert@1, inputs: [lime_per_pixel], params: { to: t } }
   - id: lime_total
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [lime_per_pixel_t, field]
-    params: { dim: space, to: zones, stat: sum }
+    params: { stat: sum }
 # The prescription for the lime spreader: a Shapefile of 12 m cells (its spread width), written
 # into `prescriptions/` next to this file each time new soil samples arrive when the twin runs
 # (`agrotwin run`). In the editor select the output and press Download.

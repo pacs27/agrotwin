@@ -21,10 +21,11 @@ nodes:
       units: m3/m3
       crs: "EPSG:4326"
       points: [[-4.3459, 37.65921], [-4.34422, 37.66032], [-4.34506, 37.65977]]
-  - id: ndvi
-    op: sentinel2/ndvi@1
+  - id: ndvi_bands
+    op: sentinel2/l2a@2
     inputs: [grove]
     params: { start: "2026-06-01T00:00:00Z", end: "2026-08-31T00:00:00Z", cloud_max: 20 }
+  - { id: ndvi, op: core/spectral_index@1, inputs: [ndvi_bands.nir, ndvi_bands.red], params: { index: ndvi } }
   - id: summer
     op: core/composite@1
     inputs: [ndvi]
@@ -47,9 +48,9 @@ nodes:
     inputs: [summer]
     params: { expr: "summer == summer" }
   - id: grove_median
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [summer, inside]
-    params: { dim: space, to: zones, stat: p50 }
+    params: { stat: p50 }
   - { id: typical, op: core/zones_to_map@1, inputs: [grove_median, inside] }
   - id: typical_at_probes
     op: core/sample@1

@@ -189,7 +189,7 @@ impl Login {
                 Ok(options)
             }
             Login::Missing => Err(PluginError::new(
-                "HLS scenes are on NASA's Earthdata archive, which asks for a login: `EARTHDATA_TOKEN` is not set and `~/.netrc` has no `urs.earthdata.nasa.gov` entry",
+                "these scenes (HLS, ECOSTRESS) are on NASA's Earthdata archive, which asks for a login: `EARTHDATA_TOKEN` is not set and `~/.netrc` has no `urs.earthdata.nasa.gov` entry",
                 "create a free account at https://urs.earthdata.nasa.gov, generate a token there (Generate Token), and set it as `EARTHDATA_TOKEN` in the environment the engine runs in (e.g. `export EARTHDATA_TOKEN=...` before `agrotwin serve`)",
             )),
         }

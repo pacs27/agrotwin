@@ -14,7 +14,9 @@ use std::sync::Once;
 
 use gdal_sys as sys;
 
+mod photo;
 mod vector;
+pub use photo::{metadata, read_band, size, write_gray8, write_photo};
 pub use vector::{polygonize, write_polygons, Rings, Vector};
 
 /// One band of `f64`, row-major, with what places it on the ground. Nodata is `NaN`.
@@ -611,10 +613,11 @@ impl RasterHttp {
         let mut set = Vec::new();
         for (key, value) in [
             (c"CPL_VSIL_CURL_USE_HEAD", c"NO"),
-            // A VRT (SoilGrids') is read with the GeoTIFFs it points to.
+            // A VRT (SoilGrids') is read with the GeoTIFFs it points to; `.cog` is a GeoTIFF too
+            // (CHIRPS names its files so).
             (
                 c"CPL_VSIL_CURL_ALLOWED_EXTENSIONS",
-                c".tif,.tiff,.TIF,.TIFF,.vrt,.VRT",
+                c".tif,.tiff,.TIF,.TIFF,.cog,.vrt,.VRT",
             ),
         ] {
             // SAFETY: both strings are static literals; the returned value is only tested for
@@ -709,22 +712,41 @@ extern "C" {
 /// The bytes at `location`: an `http(s)://` URL (a GET through GDAL's curl, retried on a server
 /// error) or a path.
 pub fn fetch(location: &str) -> Result<Vec<u8>, Error> {
-    request(location, None)
+    request(location, None, &[])
+}
+
+/// [`fetch`] of an `http(s)://` URL with these headers (`Name: value`) too, e.g. a login.
+pub fn fetch_with(url: &str, headers: &[String]) -> Result<Vec<u8>, Error> {
+    request(url, None, headers)
 }
 
 /// The answer of `url` (`http(s)://`) to a POST of `body`, sent as `content_type`, through GDAL's
 /// curl, retried on a server error.
 pub fn post(url: &str, body: &str, content_type: &str) -> Result<Vec<u8>, Error> {
+    post_with(url, body, content_type, &[])
+}
+
+/// [`post`] with these headers (`Name: value`) too, e.g. a login.
+pub fn post_with(
+    url: &str,
+    body: &str,
+    content_type: &str,
+    headers: &[String],
+) -> Result<Vec<u8>, Error> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err(Error {
             detail: format!("cannot post to {url}: not an http(s) URL"),
             fix: "give an http:// or https:// address".to_string(),
         });
     }
-    request(url, Some((body, content_type)))
+    request(url, Some((body, content_type)), headers)
 }
 
-fn request(location: &str, post: Option<(&str, &str)>) -> Result<Vec<u8>, Error> {
+fn request(
+    location: &str,
+    post: Option<(&str, &str)>,
+    headers: &[String],
+) -> Result<Vec<u8>, Error> {
     init();
     let failed = |why: String| Error {
         detail: format!("cannot fetch {location}: {why}"),
@@ -740,11 +762,17 @@ fn request(location: &str, post: Option<(&str, &str)>) -> Result<Vec<u8>, Error>
             for option in [c"MAX_RETRY=3", c"RETRY_DELAY=1", c"TIMEOUT=120"] {
                 options = sys::CSLAddString(options, option.as_ptr());
             }
+            let mut lines: Vec<String> = headers.to_vec();
+            let mut fields = Vec::new();
             if let Some((body, content_type)) = post {
-                for option in [
-                    format!("POSTFIELDS={body}"),
-                    format!("HEADERS=Content-Type: {content_type}"),
-                ] {
+                fields.push(format!("POSTFIELDS={body}"));
+                lines.insert(0, format!("Content-Type: {content_type}"));
+            }
+            if !lines.is_empty() {
+                fields.push(format!("HEADERS={}", lines.join("\r\n")));
+            }
+            {
+                for option in fields {
                     let option = CString::new(option).map_err(|_| Error {
                         detail: format!("cannot post to {location}: a NUL in the request"),
                         fix: "send a body with no NUL character".to_string(),
@@ -764,9 +792,15 @@ fn request(location: &str, post: Option<(&str, &str)>) -> Result<Vec<u8>, Error>
                 Some(CStr::from_ptr(r.err_buf).to_string_lossy().into_owned())
             };
             let out = if r.status != 0 || message.is_some() {
-                Err(failed(
-                    message.unwrap_or_else(|| format!("curl error {}", r.status)),
-                ))
+                let why = message.unwrap_or_else(|| format!("curl error {}", r.status));
+                // What the server said, when it said it in a JSON `message` (an API's refusal).
+                let said = (!r.data.is_null() && r.data_len > 0)
+                    .then(|| std::slice::from_raw_parts(r.data, r.data_len as usize))
+                    .and_then(server_message);
+                Err(failed(match said {
+                    Some(m) => format!("{why}: {m}"),
+                    None => why,
+                }))
             } else if r.data.is_null() || r.data_len <= 0 {
                 Err(failed("an empty answer".to_string()))
             } else {
@@ -796,6 +830,37 @@ fn request(location: &str, post: Option<(&str, &str)>) -> Result<Vec<u8>, Error>
         sys::VSIFree(data.cast());
         Ok(bytes)
     }
+}
+
+/// The `message` of a JSON error answer (`{"error": {"message": "…"}}`), cut to 300 characters.
+fn server_message(body: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(body).ok()?;
+    let at = text.find("\"message\"")?;
+    let rest = &text[at + "\"message\"".len()..];
+    let rest = rest
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start()
+        .strip_prefix('"')?;
+    let mut out = String::new();
+    let mut escaped = false;
+    for c in rest.chars() {
+        match (escaped, c) {
+            (true, 'n') => out.push(' '),
+            (true, c) => out.push(c),
+            (false, '\\') => {
+                escaped = true;
+                continue;
+            }
+            (false, '"') => break,
+            (false, c) => out.push(c),
+        }
+        escaped = false;
+        if out.chars().count() >= 300 {
+            break;
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// A raster held in memory under `name` (a `/vsimem/` path) while it is alive, for bytes that

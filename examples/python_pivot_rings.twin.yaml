@@ -12,19 +12,15 @@ nodes:
     params:
       geometry: { type: Polygon, coordinates: [[[-1.948694, 39.039068], [-1.948908, 39.039126], [-1.949357, 39.03912], [-1.950267, 39.039189], [-1.950584, 39.039254], [-1.950937, 39.039377], [-1.951358, 39.039581], [-1.951529, 39.039709], [-1.951675, 39.039883], [-1.951895, 39.040358], [-1.95198, 39.041177], [-1.952096, 39.041757], [-1.952088, 39.042044], [-1.951999, 39.04247], [-1.95175, 39.043029], [-1.951624, 39.043206], [-1.951141, 39.043571], [-1.950526, 39.043919], [-1.949651, 39.044068], [-1.948939, 39.044112], [-1.948526, 39.044093], [-1.947599, 39.043875], [-1.946146, 39.043462], [-1.94625, 39.043254], [-1.946202, 39.043084], [-1.945684, 39.042198], [-1.945609, 39.04179], [-1.945626, 39.04145], [-1.946194, 39.040278], [-1.947224, 39.039478], [-1.947868, 39.039253], [-1.948694, 39.039068]]] }
   # The near-infrared and red bands of the same images, as reflectance; NDVI from them below.
-  - id: nir
-    op: sentinel2/l2a@1
+  - id: s2
+    op: sentinel2/l2a@2
     inputs: [pivot]
-    params: { product: nir, start: "2026-07-01", end: "2026-07-31", cloud_max: 20 }
-  - id: red
-    op: sentinel2/l2a@1
-    inputs: [pivot]
-    params: { product: red, start: "2026-07-01", end: "2026-07-31", cloud_max: 20 }
+    params: { start: "2026-07-01", end: "2026-07-31", cloud_max: 20 }
   # NDVI from the two bands, from -1 to 1.
   - id: ndvi
     op: core/expr@1
-    inputs: [nir, red]
-    params: { expr: "(nir - red) / (nir + red)" }
+    inputs: [s2.nir, s2.red]
+    params: { expr: "(s2.nir - s2.red) / (s2.nir + s2.red)" }
   - id: july
     op: core/composite@1
     inputs: [ndvi]
@@ -39,6 +35,6 @@ nodes:
         ring = np.where(metres <= 30, 1, np.where(metres <= 100, 2, 3)).astype(float)
         return np.where(pivot.mask, ring, np.nan)
   - id: ring_ndvi
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [july, rings]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }

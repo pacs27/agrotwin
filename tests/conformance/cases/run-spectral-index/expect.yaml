@@ -1,0 +1,8 @@
+run: true
+inputs:
+  red: { width: 4, height: 1, data: [0.1, 0.2, 0.0, null] }
+  nir: { width: 4, height: 1, data: [0.5, 0.2, 0.0, 0.4] }
+tiles: [1, 256]
+tolerance: 1.0e-9
+outputs:
+  ndvi: { data: [0.6666666666666666, 0.0, null, null] }

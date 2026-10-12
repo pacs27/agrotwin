@@ -10,35 +10,23 @@ nodes:
     op: core/shape@1
     params:
       geometry: { type: Polygon, coordinates: [[[-2.86, 36.73], [-2.78, 36.73], [-2.78, 36.78], [-2.86, 36.78], [-2.86, 36.73]]] }
-  - id: blue_images
-    op: sentinel2/l2a@1
+  - id: s2
+    op: sentinel2/l2a@2
     inputs: [area]
-    params: { product: blue, start: "2026-01-01", end: "2026-02-15", cloud_max: 20, resolution: 10m }
-  - id: swir_images
-    op: sentinel2/l2a@1
-    inputs: [area]
-    params: { product: swir16, start: "2026-01-01", end: "2026-02-15", cloud_max: 20, resolution: 10m }
+    params: { start: "2026-01-01", end: "2026-02-15", cloud_max: 20, resolution: 10m }
   # The near-infrared and red bands of the same images, as reflectance; NDVI from them below.
-  - id: nir
-    op: sentinel2/l2a@1
-    inputs: [area]
-    params: { product: nir, start: "2026-01-01", end: "2026-02-15", cloud_max: 20, resolution: 10m }
-  - id: red
-    op: sentinel2/l2a@1
-    inputs: [area]
-    params: { product: red, start: "2026-01-01", end: "2026-02-15", cloud_max: 20, resolution: 10m }
   # NDVI from the two bands, from -1 to 1.
   - id: ndvi_images
     op: core/expr@1
-    inputs: [nir, red]
-    params: { expr: "(nir - red) / (nir + red)" }
+    inputs: [s2.nir, s2.red]
+    params: { expr: "(s2.nir - s2.red) / (s2.nir + s2.red)" }
   - id: blue
     op: core/composite@1
-    inputs: [blue_images]
+    inputs: [s2.blue]
     params: { stat: p50 }
   - id: swir
     op: core/composite@1
-    inputs: [swir_images]
+    inputs: [s2.swir16]
     params: { stat: p50 }
   - id: ndvi
     op: core/composite@1
@@ -53,6 +41,6 @@ nodes:
     inputs: [plastic]
     params: { value: 1, min_area: 5000m2 }
   - id: plastic_share
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [plastic, area]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }

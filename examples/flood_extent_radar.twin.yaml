@@ -45,6 +45,6 @@ nodes:
     inputs: [flood]
     params: { value: 1, min_area: 5000m2 }
   - id: flooded_share
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [flood, area]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }

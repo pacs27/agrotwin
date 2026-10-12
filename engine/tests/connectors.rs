@@ -17,7 +17,9 @@ use agrotwin_engine::ir::{self, Node};
 use agrotwin_engine::plugin::{PluginError, Registry};
 use agrotwin_engine::raster_io::{write_geotiff, Georef};
 use agrotwin_engine::stac::Login;
-use agrotwin_engine::{dem, hls, landsat, nasapower, openmeteo, pnoa, sentinel1, sentinel2};
+use agrotwin_engine::{
+    chirps, dem, hls, landsat, nasapower, openmeteo, pnoa, scenes, sentinel1, sentinel2,
+};
 
 /// A triangle of about 90 x 110 m on the central meridian of UTM 30N: the corner pixels of its
 /// grid are outside it.
@@ -1729,4 +1731,291 @@ fn a_relative_time_that_is_not_one_is_refused_with_a_fix() {
         assert!(e.detail.contains(word), "{start}: {}", e.detail);
         assert!(e.fix.iter().any(|f| f.contains("now-P30D")), "{start}");
     }
+}
+
+fn products_registry(fetch: &Recorded, login: fn() -> Login) -> Arc<Registry> {
+    let fetch: Arc<dyn Fetch> = Arc::new(fetch.clone());
+    let mut r = Registry::empty();
+    r.register(Arc::new(scenes::modis(
+        "https://pc.test/stac/v1",
+        Some("https://pc.test/sas/v1"),
+        fetch.clone(),
+    )))
+    .unwrap();
+    r.register(Arc::new(scenes::ecostress(
+        "https://cmr.test/stac",
+        fetch.clone(),
+        login,
+    )))
+    .unwrap();
+    r.register(Arc::new(chirps::daily("/vsimem/chirps", fetch)))
+        .unwrap();
+    Arc::new(r)
+}
+
+/// A MODIS 13Q1 composite as a STAC item, its NDVI and reliability at `/vsimem/<files>-*.tif`.
+fn modis_item(id: &str, start: &str, files: &str) -> Value {
+    let asset = |name: &str| json!({"href": format!("/vsimem/{files}-{name}.tif")});
+    json!({
+        "type": "Feature", "id": id,
+        "properties": {"datetime": null, "start_datetime": start, "end_datetime": "2026-07-11T23:59:59Z"},
+        "assets": {
+            "250m_16_days_NDVI": asset("ndvi"),
+            "250m_16_days_pixel_reliability": asset("rel"),
+        },
+    })
+}
+
+#[test]
+fn modis_composites_are_dated_by_their_first_day_signed_and_masked_by_reliability() {
+    let n = node(
+        "green",
+        "modis/c61@1",
+        json!({"boundary": boundary(), "start": "2026-06-01", "end": "2026-07-31", "product": " NDVI "}),
+    );
+    let fetch = Recorded::default();
+    let spec = spec_of(&products_registry(&fetch, no_login), &n);
+    assert_eq!(spec.variable.as_deref(), Some("ndvi"));
+    assert_eq!(
+        (spec.units.as_str(), spec.resolution.as_deref()),
+        ("1", Some("50m"))
+    );
+    let bbox = spec.bbox.unwrap();
+    let mid = (bbox[0] + bbox[2]) / 2.0;
+    let west = move |c: usize| bbox[0] - 50.0 + c as f64 * 10.0 + 5.0 < mid;
+    // Terra: NDVI 0.6 (stored times 10 000), cloudy (3) on the west half.
+    band("/vsimem/mod-ndvi.tif", bbox, |_, _| 6000.0);
+    band(
+        "/vsimem/mod-rel.tif",
+        bbox,
+        move |c, _| if west(c) { 3.0 } else { 0.0 },
+    );
+    // Aqua, the same 16 days: NDVI 0.4, marginal (1) everywhere; fills where Terra had cloud.
+    band("/vsimem/myd-ndvi.tif", bbox, |_, _| 4000.0);
+    band("/vsimem/myd-rel.tif", bbox, |_, _| 1.0);
+    let fetch = Recorded {
+        answers: vec![
+            (
+                "https://pc.test/stac/v1/search?collections=modis-13Q1-061&".into(),
+                json!({"type": "FeatureCollection", "features": [
+                    modis_item("MOD13Q1.A2026177", "2026-06-26T00:00:00Z", "mod"),
+                    modis_item("MYD13Q1.A2026177", "2026-06-26T00:00:00Z", "myd"),
+                ], "links": []}),
+            ),
+            (
+                "https://pc.test/sas/v1/token/modis-13Q1-061".into(),
+                json!({"msft:expiry": "2026-10-04T17:00:07Z", "token": "st=1&sig=x"}),
+            ),
+        ],
+        ..Recorded::default()
+    };
+    let plugins = products_registry(&fetch, no_login);
+    let (series, _) = run(&plugins, vec![n], "green", None);
+    assert_eq!(series.times, [day("2026-06-26")]);
+    let values = clear(&series);
+    assert!(values.iter().any(|v| (v - 0.6).abs() < 1e-9), "{values:?}");
+    assert!(values.iter().any(|v| (v - 0.4).abs() < 1e-9), "{values:?}");
+    let asked = fetch.asked.lock().unwrap().clone();
+    assert!(
+        asked.iter().any(|u| u.ends_with("token/modis-13Q1-061")),
+        "{asked:?}"
+    );
+    // `mask: none` keeps Terra's cloudy pixels.
+    let raw = node(
+        "raw",
+        "modis/c61@1",
+        json!({"boundary": boundary(), "start": "2026-06-01", "end": "2026-07-31", "mask": "none"}),
+    );
+    let (series, _) = run(&plugins, vec![raw], "raw", None);
+    assert!(clear(&series).iter().all(|v| (v - 0.6).abs() < 1e-9));
+}
+
+#[test]
+fn modis_fill_codes_are_nodata_and_unknown_products_are_refused() {
+    let lai = node(
+        "lai",
+        "modis/c61@1",
+        json!({"boundary": boundary(), "start": "2026-06-01", "end": "2026-06-30", "product": "Lai_500m"}),
+    );
+    let fetch = Recorded::default();
+    let plugins = products_registry(&fetch, no_login);
+    let spec = spec_of(&plugins, &lai);
+    assert_eq!(
+        (spec.variable.as_deref(), spec.units.as_str()),
+        (Some("lai"), "m2/m2")
+    );
+    let bbox = spec.bbox.unwrap();
+    let mid = (bbox[0] + bbox[2]) / 2.0;
+    // 254 (water, a fill class) on the west half, 3.5 on the east.
+    band("/vsimem/lai.tif", bbox, move |c, _| {
+        if bbox[0] - 50.0 + c as f64 * 10.0 + 5.0 < mid {
+            254.0
+        } else {
+            35.0
+        }
+    });
+    let fetch = Recorded {
+        answers: vec![
+            (
+                "https://pc.test/stac/v1/search?collections=modis-15A2H-061&".into(),
+                json!({"type": "FeatureCollection", "features": [{
+                    "type": "Feature", "id": "MOD15A2H.A2026169",
+                    "properties": {"start_datetime": "2026-06-18T00:00:00Z"},
+                    "assets": {"Lai_500m": {"href": "/vsimem/lai.tif"}},
+                }], "links": []}),
+            ),
+            (
+                "https://pc.test/sas/v1/token/modis-15A2H-061".into(),
+                json!({"token": "st=1&sig=x"}),
+            ),
+        ],
+        ..Recorded::default()
+    };
+    let plugins = products_registry(&fetch, no_login);
+    let (series, _) = run(&plugins, vec![lai], "lai", None);
+    let values = clear(&series);
+    assert!(!values.is_empty() && values.len() < series.steps[0].data.len());
+    assert!(values.iter().all(|v| (v - 3.5).abs() < 1e-9), "{values:?}");
+    let bad = node(
+        "x",
+        "modis/c61@1",
+        json!({"boundary": boundary(), "start": "2026-06-01", "end": "2026-06-30", "product": "vv"}),
+    );
+    let e = Session::builtin()
+        .with_plugins(plugins.clone())
+        .add(&bad)
+        .unwrap_err();
+    assert_eq!(
+        (e.code, e.r#where.as_str()),
+        (Code::InvalidParam, "/params/product")
+    );
+}
+
+/// An ECOSTRESS tile as CMR-STAC lists it: assets keyed by file path, over `https` and `s3`.
+fn eco_item(id: &str, datetime: &str, files: &str) -> Value {
+    let key = |s3: bool, name: &str| format!("{}002/{id}/{id}_{name}", if s3 { "s3_" } else { "" });
+    json!({
+        "type": "Feature", "id": id,
+        "properties": {"datetime": datetime},
+        "assets": {
+            key(true, "LST"): {"href": "s3://lp-prod-protected/LST.tif"},
+            key(false, "LST_err"): {"href": format!("/vsimem/{files}-err.tif")},
+            key(false, "LST"): {"href": format!("/vsimem/{files}-lst.tif")},
+            key(false, "cloud"): {"href": format!("/vsimem/{files}-cloud.tif")},
+        },
+    })
+}
+
+#[test]
+fn ecostress_reads_its_tiles_by_file_name_masks_cloud_and_asks_for_a_login() {
+    let n = node(
+        "heat",
+        "ecostress/v2@1",
+        json!({"boundary": boundary(), "start": "2026-06-01", "end": "2026-06-30"}),
+    );
+    let fetch = Recorded::default();
+    let spec = spec_of(&products_registry(&fetch, test_token), &n);
+    assert_eq!(
+        (spec.variable.as_deref(), spec.units.as_str()),
+        (Some("surface_temperature"), "K")
+    );
+    assert_eq!(spec.resolution.as_deref(), Some("70m"));
+    let bbox = spec.bbox.unwrap();
+    band("/vsimem/eco-lst.tif", bbox, |_, _| 305.5);
+    band("/vsimem/eco-err.tif", bbox, |_, _| 1.0);
+    band(
+        "/vsimem/eco-cloud.tif",
+        bbox,
+        |c, _| if c < 6 { 1.0 } else { 0.0 },
+    );
+    let page = json!({"type": "FeatureCollection", "features": [
+        eco_item("ECOv002_L2T_LSTE_1_30SVJ", "2026-06-03T11:26:30.020Z", "eco"),
+    ], "links": []});
+    let fetch = Recorded {
+        answers: vec![(
+            "https://cmr.test/stac/search?collections=ECO_L2T_LSTE_002&".into(),
+            page,
+        )],
+        ..Recorded::default()
+    };
+    let (series, _) = run(
+        &products_registry(&fetch, test_token),
+        vec![n.clone()],
+        "heat",
+        None,
+    );
+    assert_eq!(series.times, [day("2026-06-03T11:26:30Z")]);
+    let values = clear(&series);
+    assert!(
+        !values.is_empty() && values.len() < series.steps[0].data.len(),
+        "cloud on part"
+    );
+    assert!(
+        values.iter().all(|v| (v - 305.5).abs() < 1e-9),
+        "{values:?}"
+    );
+    // Without a login the tiles are listed but not read, and the error says how to get one.
+    let graph = ir::load(&json!({"ir": "agrotwin/1", "nodes": [n]}).to_string()).unwrap();
+    let options = Options {
+        plugins: products_registry(&fetch, no_login),
+        ..Options::default()
+    };
+    let e = execute_series(&graph, &HashMap::new(), &["heat"], options).unwrap_err();
+    assert!(format!("{e:?}").contains("EARTHDATA_TOKEN"), "{e:?}");
+}
+
+#[test]
+fn chirps_lists_its_days_from_the_folder_and_leaves_the_sea_out() {
+    let n = node(
+        "rain",
+        "chirps/daily@1",
+        json!({"boundary": boundary(), "start": "2026-06-29", "end": "2026-07-05"}),
+    );
+    let fetch = Recorded::default();
+    let spec = spec_of(&products_registry(&fetch, no_login), &n);
+    assert_eq!(
+        (
+            spec.variable.as_deref(),
+            spec.units.as_str(),
+            spec.freq.as_deref()
+        ),
+        (Some("rain"), "mm", Some("P1D"))
+    );
+    let bbox = spec.bbox.unwrap();
+    band(
+        "/vsimem/chirps/2026/chirps-v2.0.2026.06.29.cog",
+        bbox,
+        |c, _| {
+            if c < 6 {
+                -9999.0
+            } else {
+                12.5
+            }
+        },
+    );
+    band(
+        "/vsimem/chirps/2026/chirps-v2.0.2026.06.30.cog",
+        bbox,
+        |_, _| 0.0,
+    );
+    // The folder has files up to 30 June: July is not out yet.
+    let fetch = Recorded {
+        answers: vec![(
+            "/vsimem/chirps/2026/".into(),
+            json!("<a href=\"chirps-v2.0.2026.06.28.cog\">x</a><a href=\"chirps-v2.0.2026.06.29.cog\">x</a><a href=\"chirps-v2.0.2026.06.30.cog\">x</a>"),
+        )],
+        ..Recorded::default()
+    };
+    let (series, _) = run(&products_registry(&fetch, no_login), vec![n], "rain", None);
+    assert_eq!(series.times, [day("2026-06-29"), day("2026-06-30")]);
+    let values = clear(&series);
+    assert!(
+        !values.is_empty() && values.len() < series.steps[0].data.len(),
+        "sea is nodata"
+    );
+    assert!(values.iter().all(|v| (v - 12.5).abs() < 1e-9), "{values:?}");
+    assert!(
+        series.steps[1].data.contains(&0.0),
+        "a dry day is 0, not nodata"
+    );
 }

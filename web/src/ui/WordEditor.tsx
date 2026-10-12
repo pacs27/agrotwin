@@ -33,9 +33,12 @@ interface Props {
   saving: boolean;
   onCancel: () => void;
   onSave: (doc: string) => void;
+  /** What the document is, after its name, and where a save keeps it. */
+  kind?: string;
+  kept?: string;
 }
 
-export function WordEditor({ name, initial, saving, onCancel, onSave }: Props) {
+export function WordEditor({ name, initial, saving, onCancel, onSave, kind = "Flow card", kept = "Saved in the cloud" }: Props) {
   const [changed, setChanged] = useState(false);
   const editor = useEditor({
     extensions: [
@@ -82,10 +85,10 @@ export function WordEditor({ name, initial, saving, onCancel, onSave }: Props) {
         <Group gap={8} wrap="nowrap" style={{ minWidth: 0 }}>
           <IconFileText size={18} />
           <Text size="sm" fw={600} truncate>
-            {name} — Flow card
+            {name} — {kind}
           </Text>
           <Text size="xs" opacity={0.8}>
-            {saving ? "Saving…" : changed ? "Not saved" : "Saved in the cloud"}
+            {saving ? "Saving…" : changed ? "Not saved" : kept}
           </Text>
         </Group>
         <Group gap={6} wrap="nowrap">

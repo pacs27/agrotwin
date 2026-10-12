@@ -19,9 +19,8 @@ nodes:
   # Water runs in from the slopes above the fields: the DEM reaches 500 m past them.
   - { id: around, op: core/buffer@1, inputs: [fields], params: { distance: 500m } }
   - id: elevation
-    op: copernicus/dem@1
+    op: copernicus/dem@2
     inputs: [around]
-    params: { product: elevation }
   - { id: breached, op: terrain/breach_depressions@1, inputs: [elevation] }
   - { id: flow_direction, op: terrain/flow_direction@1, inputs: [elevation] }
   - id: upslope

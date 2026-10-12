@@ -475,6 +475,7 @@ mod tests {
             inputs: Vec::new(),
             params: serde_json::from_value(params).unwrap(),
             steps: None,
+            note: None,
         }
     }
 

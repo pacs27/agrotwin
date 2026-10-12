@@ -1,7 +1,8 @@
 // The map: a layer's values as the engine computed them (its own pixels, one image per block of
 // the grid, pinned where the engine says; the value under the pointer is read from those same
 // pixels), the shapes of the graph (their geometry is the engine's, in their specs), drawing a
-// new one, and editing the selected one's corners (`edit.ts`).
+// new one, and editing the selected one's corners (`edit.ts`). In 3D the camera tilts over the
+// ground's relief, and a layer's pixels can stand as columns as tall as their values.
 
 import { LngLatBounds, Map as MapLibre, NavigationControl, setWorkerUrl, type GeoJSONSource, type ImageSource, type PointLike } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
@@ -24,6 +25,8 @@ import {
   type Scale,
 } from "./raster";
 import { nearest } from "./series";
+import { noThings, type Things } from "./scene3d";
+import { Scene3D } from "./scene3dDeck";
 import { boundsOf, DRAWN, type ShapeKind } from "./shapes";
 import type { Graph } from "./graph";
 
@@ -49,6 +52,35 @@ export const BASES = {
 };
 
 export type Base = keyof typeof BASES;
+
+/** Roads and place names laid over the imagery, so the satellite map reads as a hybrid one. */
+const LABELS = {
+  roads: {
+    tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}"],
+    attribution: "Labels © Esri",
+  },
+  places: {
+    tiles: [
+      "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
+    ],
+    attribution: "Labels © Esri",
+  },
+};
+
+/** The ground's relief in 3D: global elevation tiles (Terrarium encoding, no key needed). */
+const RELIEF = {
+  tiles: ["https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"],
+  encoding: "terrarium",
+  tileSize: 256,
+  maxzoom: 15,
+  attribution: "Elevation: Mapzen Terrain Tiles (SRTM, GMTED, NED, ETOPO1 and others)",
+} as const;
+
+/** How far the camera tilts in 3D, in degrees. */
+const TILT = 60;
+
+/** Columns are drawn up to this many pixels; a larger layer stays flat. */
+const MAX_COLUMNS = 120_000;
 
 /** What the map's controls show about the layer on show; `undefined` when there is none. */
 export interface OnShow {
@@ -93,6 +125,10 @@ export class ResultMap {
   private dragging: { handle: Handle; from: unknown; value: unknown } | undefined;
   /** The bounds the map last zoomed to for a layer: steps on the same grid keep the view. */
   private fitted = "";
+  /** Whether the layer on show stands as columns as tall as its values (in 3D). */
+  private columns = false;
+  /** The twin's `scene:` standing on the ground (made the first time there is one). */
+  private scene3d: Scene3D | undefined;
 
   /**
    * `pick(id)` is called when a shape is clicked on the map, `onShow` whenever the layer on show
@@ -112,10 +148,12 @@ export class ResultMap {
       style: {
         version: 8,
         sources: Object.fromEntries(
-          Object.entries(BASES).map(([k, b]) => [k, { type: "raster", tileSize: 256, maxzoom: 19, ...b }]),
+          Object.entries({ ...BASES, ...LABELS }).map(([k, b]) => [k, { type: "raster", tileSize: 256, maxzoom: 19, ...b }]),
         ),
         layers: [
           { id: "satellite", type: "raster", source: "satellite" },
+          { id: "roads", type: "raster", source: "roads" },
+          { id: "places", type: "raster", source: "places" },
           { id: "streets", type: "raster", source: "streets", layout: { visibility: "none" } },
         ],
       },
@@ -128,12 +166,14 @@ export class ResultMap {
     this.styled = new Promise((r) => (styled = r));
     // The style is inline, so its sources can be added before the first tiles arrive.
     this.map.once("style.load", () => {
-      this.map.addSource("fields", { type: "geojson", data: EMPTY });
-      this.map.addSource("cell", { type: "geojson", data: EMPTY });
-      this.map.addSource("draft", { type: "geojson", data: EMPTY });
-      this.map.addSource("handles", { type: "geojson", data: EMPTY });
-      this.map.addSource("marks", { type: "geojson", data: EMPTY });
-      this.map.addSource("dots", { type: "geojson", data: EMPTY });
+      this.map.addSource("fields", { type: "geojson", data: EMPTY as never });
+      this.map.addSource("cell", { type: "geojson", data: EMPTY as never });
+      this.map.addSource("draft", { type: "geojson", data: EMPTY as never });
+      this.map.addSource("handles", { type: "geojson", data: EMPTY as never });
+      this.map.addSource("marks", { type: "geojson", data: EMPTY as never });
+      this.map.addSource("dots", { type: "geojson", data: EMPTY as never });
+      this.map.addSource("columns", { type: "geojson", data: EMPTY as never });
+      this.map.addSource("relief", { type: "raster-dem", ...RELIEF } as never);
       this.map.addLayer({
         id: "fields-fill",
         type: "fill",
@@ -187,6 +227,18 @@ export class ResultMap {
           "circle-radius": ["interpolate", ["exponential", 2], ["zoom"], 14, 1.5, 19, 2, 20, 2.2, 22, 8],
           "circle-color": ["get", "colour"],
           "circle-opacity": this.opacity,
+        },
+      });
+      // The layer on show in 3D: a column on each pixel, as tall as its value, in its colour.
+      this.map.addLayer({
+        id: "columns",
+        type: "fill-extrusion",
+        source: "columns",
+        paint: {
+          "fill-extrusion-color": ["get", "colour"],
+          "fill-extrusion-height": ["get", "height"],
+          "fill-extrusion-base": 0,
+          "fill-extrusion-opacity": this.opacity,
         },
       });
       // The pixel under the pointer: a dark edge inside a light one reads on any colour.
@@ -286,21 +338,77 @@ export class ResultMap {
   remove(): void {
     document.removeEventListener("keydown", this.keys);
     this.finish(true);
+    this.scene3d?.remove();
     this.map.remove();
     this.probe.remove();
   }
 
-  /** Satellite or street tiles under everything. */
+  /** Satellite (with its roads and place names) or street tiles under everything. */
   setBase(base: Base): void {
     for (const k of Object.keys(BASES)) this.map.setLayoutProperty(k, "visibility", k === base ? "visible" : "none");
+    for (const k of Object.keys(LABELS)) this.map.setLayoutProperty(k, "visibility", base === "satellite" ? "visible" : "none");
   }
 
   /** How much the values hide of the map under them, from 0 to 1. */
   setOpacity(opacity: number): void {
     this.opacity = opacity;
     if (this.map.getLayer("dots")) this.map.setPaintProperty("dots", "circle-opacity", opacity);
-    if (this.shown?.marks) return;
-    for (const id of this.sources) this.map.setPaintProperty(id, "raster-opacity", this.opacity);
+    if (this.map.getLayer("columns")) this.map.setPaintProperty("columns", "fill-extrusion-opacity", opacity);
+    this.paintImages();
+  }
+
+  /** The layer's images: hidden when its pixels are dots (a count) or stand as columns. */
+  private paintImages(): void {
+    const hidden = this.shown?.marks || (this.columns && this.hasColumns());
+    for (const id of this.sources) this.map.setPaintProperty(id, "raster-opacity", hidden ? 0 : this.opacity);
+  }
+
+  /**
+   * 3D: the camera tilts and the ground takes its relief (the layer's pixels lie on it); off, the
+   * map is flat and seen from above, and columns fall back to an image.
+   */
+  async setRelief(on: boolean, frame = false): Promise<void> {
+    await this.ready();
+    this.map.setTerrain(on ? { source: "relief", exaggeration: 1 } : null);
+    // With things to stand on the ground, the camera tilts over all the shapes at once.
+    const bounds = new LngLatBounds();
+    if (on && frame) for (const g of this.shapes.values()) bounds.extend(boundsOf(g) as [number, number, number, number]);
+    if (!bounds.isEmpty()) this.map.fitBounds(bounds, { padding: 60, maxZoom: 17, pitch: TILT, linear: true, duration: 900 });
+    else this.map.easeTo({ pitch: on ? TILT : 0, duration: 600 });
+    if (!on) this.setColumns(false);
+  }
+
+  /** The things of the twin's `scene:` standing on the ground (trees, pipes, pivots...); none clears them. */
+  async setScene(things: Things | undefined): Promise<void> {
+    await this.ready();
+    if (!things && !this.scene3d) return;
+    this.scene3d ??= new Scene3D(this.map);
+    this.scene3d.set(things ?? noThings());
+  }
+
+  /** The nodes the layer on show is computed from: the machines among them move, the pipes flow. */
+  setMoving(nodes: Set<string>): void {
+    this.scene3d?.setMoving(nodes);
+  }
+
+  /** The layer on show as a column on each pixel, as tall as its value; returns whether it can. */
+  setColumns(on: boolean): boolean {
+    this.columns = on;
+    this.drawColumns();
+    this.paintImages();
+    return !on || this.hasColumns();
+  }
+
+  /** Whether the layer on show can stand as columns: a grid of pixels, not too many of them. */
+  hasColumns(): boolean {
+    const r = this.shown?.raster;
+    return !!r && !this.shown!.marks && r.step > 0 && r.width * r.height <= MAX_COLUMNS;
+  }
+
+  private drawColumns(): void {
+    if (!this.map.getSource("columns")) return;
+    const on = this.columns && this.hasColumns();
+    this.source("columns").setData((on ? columnsOf(this.shown!, this.shown!.time) : EMPTY) as never);
   }
 
   /** Resolves once the style and the sources are there (`map.loaded()` is false while tiles load). */
@@ -453,12 +561,13 @@ export class ResultMap {
           id,
           type: "raster",
           source: id,
-          paint: { "raster-resampling": "nearest", "raster-fade-duration": 0, "raster-opacity": marks ? 0 : this.opacity },
+          paint: { "raster-resampling": "nearest", "raster-fade-duration": 0, "raster-opacity": 0 },
         },
         "fields-fill",
       );
       this.sources.push(id);
     });
+    this.paintImages();
     this.showTime(shown.time);
     const [w, s, e, n] = boundsOfRaster(raster);
     const key = [w, s, e, n].map((v) => v.toFixed(5)).join(",");
@@ -483,8 +592,19 @@ export class ResultMap {
     });
     this.source("marks").setData((shown.marks ? marksOf(shown, k) : EMPTY) as never);
     this.source("dots").setData((shown.raster.step === 0 ? dotsOf(shown, k) : EMPTY) as never);
+    this.drawColumns();
     this.probe.hidden = true;
     this.onShow({ layer: shown.layer, units: shown.units, scale: shown.scale, times: shown.raster.times, time: k });
+  }
+
+  /** The value of the layer on show at `[lon, lat]`, at its time on show; `undefined` off its pixels. */
+  valueAt(at: [number, number]): number | undefined {
+    const shown = this.shown;
+    if (!shown) return undefined;
+    // A points layer: the point drawn within a few pixels of there.
+    if (shown.raster.step === 0) return this.map.queryRenderedFeatures(around(this.map.project(at)), { layers: ["dots"] })[0]?.properties?.value;
+    const cell = cellAt(shown.blocks, at);
+    return cell && shown.raster.steps[shown.time][cell[1] * shown.raster.width + cell[0]];
   }
 
   /** Outlines the pixel under the pointer and says its value; `undefined` when the pointer left. */
@@ -540,6 +660,7 @@ export class ResultMap {
 
   clear(): void {
     this.shown = undefined;
+    this.scene3d?.setMoving(new Set());
     for (const id of this.sources) {
       if (this.map.getLayer(id)) this.map.removeLayer(id);
       if (this.map.getSource(id)) this.map.removeSource(id);
@@ -547,6 +668,7 @@ export class ResultMap {
     this.sources = [];
     if (this.map.getSource("marks")) this.source("marks").setData(EMPTY as never);
     if (this.map.getSource("dots")) this.source("dots").setData(EMPTY as never);
+    if (this.map.getSource("columns")) this.source("columns").setData(EMPTY as never);
     this.hover(undefined);
     this.onShow(undefined);
   }
@@ -629,6 +751,37 @@ function dotsOf(shown: Shown, k: number): Fc {
       geometry: { type: "Point", coordinates: at },
     });
   });
+  return { type: "FeatureCollection", features };
+}
+
+/**
+ * A column on each pixel of time `k` that has a value, in its colour. Heights in metres are the
+ * values above the lowest one (a relief, a canopy as it stands); any other values are stretched so
+ * the tallest column is a quarter of the layer's width.
+ */
+function columnsOf(shown: Shown, k: number): Fc {
+  const { raster, blocks: bs, scale } = shown;
+  const values = raster.steps[k];
+  const [lo, hi] =
+    scale.kind === "ramp" ? [scale.min, scale.max] : scale.kind === "classes" ? [Math.min(...scale.classes), Math.max(...scale.classes)] : [0, 0];
+  const [w, s, e, n] = boundsOfRaster(raster);
+  const across = (e - w) * 111_320 * Math.cos((((s + n) / 2) * Math.PI) / 180);
+  const metres = shown.units === "m";
+  const per = metres ? 1 : hi > lo ? across / 4 / (hi - lo) : 0;
+  const features: unknown[] = [];
+  for (let row = 0; row < raster.height; row++) {
+    for (let col = 0; col < raster.width; col++) {
+      const v = values[row * raster.width + col];
+      const c = colourOf(scale, v);
+      const ring = c && cellCorners(bs, col, row);
+      if (!c || !ring) continue;
+      features.push({
+        type: "Feature",
+        properties: { height: Math.max((v - lo) * per, 0.05), colour: `rgb(${c[0]},${c[1]},${c[2]})` },
+        geometry: { type: "Polygon", coordinates: [[...ring, ring[0]]] },
+      });
+    }
+  }
   return { type: "FeatureCollection", features };
 }
 

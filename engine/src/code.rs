@@ -84,6 +84,12 @@ fn failed(f: Failure) -> Error {
     invalid("/params/code", detail, f.fix)
 }
 
+/// The name in the code of an input: its id, an output of a node of several (`s2.nir`) with an
+/// underscore for the dot (`s2_nir`).
+fn py_name(id: &str) -> String {
+    id.replace('.', "_")
+}
+
 /// The function's argument names: the inputs, or as lowered with its shapes, [`ARGS`].
 fn args(node: &Node) -> Vec<String> {
     match node.params.get(ARGS) {
@@ -130,7 +136,7 @@ pub fn check_lowered(node: &Node) -> Result<(), Error> {
 /// Checks the node's input names and code (in the sandbox; the answer is kept by code and names,
 /// so a graph adds again without starting Python).
 pub fn check(node: &Node) -> Result<(), Error> {
-    let names = args(node);
+    let names: Vec<String> = args(node).iter().map(|a| py_name(a)).collect();
     for (j, name) in names.iter().enumerate() {
         if TAKEN.contains(&name.as_str()) {
             return Err(invalid(
@@ -229,9 +235,10 @@ pub fn run(
             shapes.push(json!({"name": name, "geojson": geometry, "mask": mask}));
         }
     }
-    let args = args(node);
+    let args: Vec<String> = args(node).iter().map(|a| py_name(a)).collect();
+    let arrays: Vec<String> = node.inputs.iter().map(|i| py_name(i)).collect();
     let header = json!({
-        "mode": "run", "code": code, "names": args, "arrays": node.inputs, "shapes": shapes,
+        "mode": "run", "code": code, "names": args, "arrays": arrays, "shapes": shapes,
         "points": spec.points.is_some(), "width": width, "height": height, "grid": grid,
         "seconds": SECONDS,
     });

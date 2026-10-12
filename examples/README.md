@@ -19,6 +19,10 @@ LiDAR and weather data.
 | `ndvi_http` | The NDVI of any plot, asked from a browser. |
 | `hail_damage_ndvi_drop` | Which part of the field did the hail hit? NDVI before and after the storm of 10 August 2026, damaged patches (Monegros). |
 | `citrus_vigour_hls` | Vigour zones of an orange grove from Landsat and Sentinel-2 together (HLS, gaps filled) (Palma del Río). |
+| `ndvi_history_modis` | Is this spring greener than last year's? MODIS NDVI per composite, 2024 against 2025 (Tomelloso). |
+| `water_stress_ecostress` | Which part of the vineyard runs short of water in summer? ECOSTRESS stress index and actual ET, 70 m (Tomelloso; NASA Earthdata login). |
+| `season_rain_chirps` | How much rain fell from January to June? CHIRPS against NASA POWER (Tomelloso). |
+| `soil_moisture_gee` | How wet was the soil through the spring? ERA5-Land and SMAP from Google Earth Engine (Tomelloso; `gee` plugin and an Earth Engine account). |
 | **Formulas** | |
 | `formula_vegetation_indices` | EVI, NDRE and NDMI written as formulas from the Sentinel-2 bands. |
 | `formula_radar_decibels` | Did the autumn rain wet the soil? Sentinel-1 in decibels, before and after (Tierra de Campos). |
@@ -64,12 +68,15 @@ LiDAR and weather data.
 | **Water and weather** | |
 | `crop_water_use_kc` | Daily crop water use from a Kc made of NDVI times ET0 (Imperial Valley, CA). |
 | `aquacrop_wheat_ndvi` | Durum wheat grown by FAO's AquaCrop from the weather, set against the canopy Sentinel-2 saw (Córdoba). |
-| `olive_irrigation_by_month` | Irrigation by the soil water balance, pixel by pixel: Kc cut by each pixel's canopy cover, a deficit strategy by month. |
+| `aquacrop_model` | FAO's AquaCrop as one node: yield, irrigation every 10 days and where the water went, one output per variable (Córdoba). |
+| `epanet_farm_main` | A farm's main line drawn on the map and solved with EPANET over the ground: the pressure at each hydrant and the water's speed in each pipe (Córdoba). |
+| `epanet_inp_pumped` | A network pasted in as an EPANET .inp (a pond, a pump, a main and hydrants): each node's pressure and each link's flow. |
 | `radar_wetting_events` | When did rain really wet the soil? Sentinel-1 changes of 3 dB against the rain. |
 | `wheat_lodging_risk` | Where may the wheat lodge? A rank April canopy and the storm days of May and June (Normandy). |
 | **Terrain** | |
 | `steep_slopes` | Where are the slopes too steep to work across? (olive farm, Baena) |
 | `water_on_the_ground` | Where does water gather, stand and run on the field? (olive grove, Jaén) |
+| `water_paths_3d` | Where does the rain go on a hillside farm? Streams, height above them, wetness and landforms, to see in 3D (vineyard valley, Priorat) |
 | `erosion_cover_crops` | Where does an olive grove on a slope need cover crops first? (Jaén) |
 | `waterlogging_near_drains` | Which parts of the field flood or stay wet first? (wheat, Carmona) |
 | `landform_zones` | Which parts of the field are ridges, slopes or hollows? (wheat, Carmona) |
@@ -94,7 +101,6 @@ LiDAR and weather data.
 | **Live: sensors and alerts** (`agrotwin run`) | |
 | `frost_alarm_vineyard` | A message each morning after a night that froze the vine shoots. |
 | `soil_probe_irrigation_alarm` | A message when the soil probes (MQTT) stay too dry for three hours. |
-| `rain_gauge_water_balance` | The soil water from the farm's own rain gauge (posted over HTTP), asked over HTTP. |
 | `ndvi_drop_alert` | A message when part of a peach orchard turns less green in a new image (Lleida). |
 
 The prescriptions are built from plain steps. The numbers to set (rates, thresholds, the

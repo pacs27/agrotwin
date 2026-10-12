@@ -98,7 +98,7 @@ export function nodeTip({ node: n, op, spec, failed }: NodeTip): string {
   const help = op ? prose(op.help || op.summary) : "Not an op this engine knows.";
   return `<div class="tip-head"><i style="background:${sectorColor(op?.sector)}"></i><b>${esc(n.id)}</b>
       <span>${esc(op?.title ?? n.op)}</span></div>
-    <p>${help}</p>${dl ? `<dl>${dl}</dl>` : ""}
+    ${n.note ? `<p class="tip-note">${esc(n.note)}</p>` : ""}<p>${help}</p>${dl ? `<dl>${dl}</dl>` : ""}
     ${failed ? `<p class="tip-bad">The engine refused it: click it to see how to fix it.</p>` : ""}
     <small>Click to edit it · drag the dot on its right onto another node to connect.</small>`;
 }

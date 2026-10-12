@@ -1,0 +1,21 @@
+[package]
+name = "agrotwin-drone"
+description = "agrotwin plugin: a drone flight's photographs (RGB or multispectral) into reflectance, aligned cameras, a surface model and orthophotos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+agrotwin-engine = { path = "../../engine", version = "0.0.0", features = ["gdal"] }
+# Photographs' pixels and metadata (EXIF, XMP) through GDAL.
+agrotwin-gdal = { path = "../../engine/gdal-io", version = "0.0.0" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The stamp of a folder of photographs and the key of an alignment.
+sha2 = "0.10"
+
+[lints]
+workspace = true

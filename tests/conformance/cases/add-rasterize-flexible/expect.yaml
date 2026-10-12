@@ -1,0 +1,5 @@
+add: true
+specs:
+  soil: {kind: pointwise, variable: soil_texture, units: "1", crs: "EPSG:32630", resolution: 10m}
+normalized:
+  soil: {values: "[2.0,12.0]"}

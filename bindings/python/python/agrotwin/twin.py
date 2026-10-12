@@ -20,7 +20,7 @@ from .clock import Clock
 
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # What a graph says about where and when it runs, besides its nodes (IR order).
-_CONTEXT = ("catalog", "area", "period", "crop")
+_CONTEXT = ("catalog", "area", "period", "crop", "crs")
 
 
 def _error(code: str, where: str, detail: str, fix: str) -> _native.AgrotwinError:
@@ -43,6 +43,7 @@ class Twin:
         area=None,
         period=None,
         crop=None,
+        crs=None,
         plugins: _native.Plugins | None = None,
         store=None,
         cache: _native.Cache | str | Path | None = None,
@@ -55,7 +56,10 @@ class Twin:
             area = str(area)
         if isinstance(period, (tuple, list)):
             period = "/".join(str(p) for p in period)
-        context = (("area", area), ("period", period), ("crop", crop))
+        # The CRS the twin computes in (`EPSG:25830`, `25830`); the engine writes it canonical.
+        if isinstance(crs, int):
+            crs = str(crs)
+        context = (("area", area), ("period", period), ("crop", crop), ("crs", crs))
         self.context = {k: v for k, v in context if v and isinstance(v, str)}
         self.plugins = plugins if plugins is not None else plugins_.new()
         # Where `hf://` models come from (`agrotwin.hub`); huggingface.co when `None`.
@@ -418,8 +422,9 @@ class Twin:
     ) -> Twin:
         """A twin from a `.twin.yaml` (a path, or its text), with its layers by name: `tw["kc"]`.
 
-        `context` replaces the file's `area`, `period`, `crop` or `catalog`, to run the same twin
-        somewhere else: `Twin.load("grove.twin.yaml", area="file://south.geojson")`. Ops that
+        `context` replaces the file's `area`, `period`, `crop`, `crs` or `catalog`, to run the same
+        twin somewhere else: `Twin.load("grove.twin.yaml", area="file://south.geojson")`, or in
+        another CRS: `Twin.load("grove.twin.yaml", crs="EPSG:25830")`. Ops that
         are not built in (models, Python ops) must be in `plugins` first; a missing one is the
         engine's `UnknownOp`, raised here.
         """
@@ -432,7 +437,7 @@ class Twin:
         graph = _native.loads(text)
         twin = cls(plugins=plugins, store=store, cache=cache)
         twin.context = {k: graph[k] for k in _CONTEXT if k in graph}
-        twin.context.update({k: v for k, v in context.items() if v is not None})
+        twin.context.update({k: str(v) for k, v in context.items() if v is not None})
         twin._nodes = {node["id"]: node for node in graph["nodes"]}
         twin.triggers = graph.get("triggers", [])
         twin.scenarios = graph.get("scenarios", {})
@@ -468,6 +473,9 @@ class Twin:
         todo = [layer.id for layer in layers]
         while todo:
             node_id = todo.pop()
+            # One output of a node with many (`weather.et0`) needs that node.
+            if node_id not in self._nodes and "." in node_id:
+                node_id = node_id.rsplit(".", 1)[0]
             if node_id not in keep:
                 keep.add(node_id)
                 node = self._nodes[node_id]
@@ -478,6 +486,8 @@ class Twin:
                     for v in node.get("params", {}).values()
                     if isinstance(v, dict) and isinstance(v.get("from"), str)
                 )
+                # And into the params of a group's steps.
+                todo.extend(_wired(node.get("steps", {}).get("nodes", [])))
         return keep
 
     def plan(self, *layers: Layer) -> dict:
@@ -525,6 +535,17 @@ class Twin:
                 return fired
             self.clock.sleep_until(_native.next_time(every, now))
             now = self.clock.now()
+
+
+def _wired(steps: list) -> list[str]:
+    """The settings the params of a group's steps are wired from, steps inside steps too."""
+    out: list[str] = []
+    for step in steps:
+        for v in step.get("params", {}).values():
+            if isinstance(v, dict) and isinstance(v.get("from"), str):
+                out.append(v["from"])
+        out.extend(_wired(step.get("steps", {}).get("nodes", [])))
+    return out
 
 
 def _params_of(op: str) -> dict[str, Any]:
@@ -933,19 +954,6 @@ class Layer:
         a crop's Kc curve, or the share of water a deficit strategy gives each month."""
         return self.twin._new("core/by_month@1", [self], values=list(values), units=units)
 
-    def water_balance(
-        self,
-        taw: float,
-        raw: float | None = None,
-        initial: float | None = None,
-        as_: str = "depletion",
-    ) -> Layer:
-        """The FAO-56 root-zone balance of this layer, the water lost at each step as a depth
-        (crop ET minus rain): the depletion below field capacity, between 0 and `taw`, irrigated
-        back to field capacity when it reaches `raw`; `as_="irrigation"` gives the dose instead."""
-        params = {"taw": taw, "as": as_}
-        params |= {k: v for k, v in (("raw", raw), ("initial", initial)) if v is not None}
-
     def reclassify(self, table, units: str | None = None) -> Layer:
         """Classes by a table of rows `[min, max, value]` (min included, max not, None open);
         with `units` the values are rates in them (`kg/ha`): a prescription in one step."""
@@ -989,13 +997,6 @@ class Layer:
         """Any other step on this DEM by its name (`streams`, `height_above_stream`,
         `curvature`, `landforms`...): the op `terrain/<name>@1`."""
         return self.twin._new(f"terrain/{name}@1", [self], **params)
-
-    def drip(self, field: Layer, rows, spacing, flow, as_: str = "rate", **params) -> Layer:
-        """Drip sectors over `field` on this DEM (one per polygon), solved with EPANET: laterals
-        every `rows` metres, a dripper of `flow` L/h every `spacing` metres. Their `rate` in
-        mm/h (or `flow` in L/h, `pressure` in m) pixel by pixel; `pressure` (each valve's
-        setting), `inlets`, `hydrant` and `supply`, `main`, `heading`, `nominal`, `exponent`,
-        given = {"rows": rows, "spacing": spacing, "flow": flow, "as": as_, **params}
 
     def per_zone(self, zones: Layer, stat: str | None = None) -> Layer:
         """One value per zone of `zones`: `stat` is mean, sum, min, max, count or a percentile

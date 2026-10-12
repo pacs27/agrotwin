@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+members = ["engine", "engine/gdal-io", "plugins/epanet", "plugins/aquacrop", "plugins/gee", "plugins/drone", "cli", "bindings/python"]
 
 [workspace.package]
 version = "0.0.0"
@@ -9,7 +10,8 @@ repository = "https://github.com/pacs27/agrotwin"
 rust-version = "1.90"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# Denied everywhere; only the C boundary of plugins loaded from a folder (`engine/src/dynamic.rs`) allows it.
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

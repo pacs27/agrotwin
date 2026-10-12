@@ -1,0 +1,40 @@
+# FAO's AquaCrop crop model as one node: what this durum wheat grows and where its water goes.
+# `crop` is AquaCrop (AquaCrop-OSPy) fed with Open-Meteo's daily weather,
+# managed by its params: sown on 1 December 2025 on a clay loam that starts the season at 60 % of
+# its available water, irrigated back to field capacity every 10 days (at most 30 mm a day, 85 %
+# reaching the soil) under a 30 % residue mulch. Each variable it follows is an output, read as
+# `crop.<output>`: `crop.yield` (its last day the season's yield), `crop.irrigation` and so on;
+# the outputs of one node are one simulation, and a run computes only those read.
+# `transpired_so_far` adds up, day by day, the water the crop transpired, and `lost_so_far` what
+# left the field without it (evaporated, run off, drained below the roots). Needs `aquacrop` where the twin runs
+# (`uv pip install aquacrop`). Durum wheat south of Córdoba, from SIGPAC's declared crops.
+ir: agrotwin/1
+nodes:
+  - id: field
+    op: core/shape@1
+    params:
+      geometry: { type: Polygon, coordinates: [[[-4.79114, 37.68755], [-4.79273, 37.68806], [-4.79458, 37.68856], [-4.797, 37.68945], [-4.79951, 37.69026], [-4.79626, 37.69553], [-4.79604, 37.69523], [-4.79556, 37.69487], [-4.79536, 37.69479], [-4.79507, 37.69483], [-4.79469, 37.69479], [-4.79427, 37.69456], [-4.79417, 37.69457], [-4.79384, 37.69435], [-4.79369, 37.6942], [-4.79311, 37.69406], [-4.79291, 37.69393], [-4.79255, 37.69391], [-4.79223, 37.6938], [-4.79303, 37.69035], [-4.79071, 37.68973], [-4.79089, 37.68928], [-4.79114, 37.68755]]] }
+  # The season's weather, from the sowing day to after harvest: one source, each variable an
+  # output (`weather.tmin`, `weather.rain`...).
+  - { id: weather, op: openmeteo/daily@1, inputs: [field], params: { start: "2025-12-01", end: "2026-06-30" } }
+  # The crop model, managed by its params; every output is there to read.
+  - id: crop
+    op: aquacrop/model@1
+    inputs: [weather.tmin, weather.tmax, weather.rain, weather.et0]
+    params:
+      crop: wheat_gdd
+      soil: clay_loam
+      sowing: "2025-12-01"
+      initial_water: 60
+      irrigation: interval
+      interval: 10
+      max_irrigation: 30
+      efficiency: 85
+      mulch: 30
+  # Where the water went, each day and so far.
+  - { id: transpired_so_far, op: core/running_total@1, inputs: [crop.transpiration] }
+  - id: lost
+    op: core/expr@1
+    inputs: [crop.evaporation, crop.runoff, crop.drainage]
+    params: { expr: "crop.evaporation + crop.runoff + crop.drainage" }
+  - { id: lost_so_far, op: core/running_total@1, inputs: [lost] }

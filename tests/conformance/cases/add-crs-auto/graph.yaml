@@ -1,0 +1,6 @@
+ir: agrotwin/1
+nodes:
+  - { id: a, op: core/input@1, params: { variable: ndvi, crs: 25830, resolution: 10m, bbox: [500000, 4200000, 500040, 4200020] } }
+  - { id: b, op: core/input@1, params: { variable: ndvi, crs: 32630, resolution: 20m, bbox: [500000, 4200000, 500040, 4200020] } }
+  # different CRSs meet in the CRS of the first input: the engine reprojects `b` onto the grid of `a`
+  - { id: s, op: core/add@1, inputs: [a, b] }

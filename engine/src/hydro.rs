@@ -1816,6 +1816,7 @@ mod tests {
             inputs: vec!["dem".to_string()],
             params: serde_json::from_value(json!({"as": " SCA "})).unwrap(),
             steps: None,
+            note: None,
         };
         let mut changed = BTreeMap::new();
         normalize(&mut node, &mut changed);

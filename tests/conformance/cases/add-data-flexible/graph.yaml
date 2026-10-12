@@ -1,0 +1,10 @@
+ir: agrotwin/1
+nodes:
+  # a record written as YAML text, a table as CSV with a header row
+  - id: my_crop
+    op: core/data@1
+    params:
+      value: |
+        preset: maize
+        CCx: 0.9
+  - { id: schedule, op: core/data@1, params: { value: "date;depth\n2026-05-01;30\n2026-05-15;25.5" } }

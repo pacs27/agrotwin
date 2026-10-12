@@ -34,6 +34,7 @@ fn node(id: &str, op: &str, inputs: &[&str], params: Value) -> Node {
         inputs: inputs.iter().map(|s| s.to_string()).collect(),
         params: params.as_object().cloned().unwrap_or_default(),
         steps: None,
+        note: None,
     }
 }
 
@@ -53,11 +54,13 @@ fn graph(nodes: Vec<Node>) -> Graph {
         area: None,
         period: None,
         crop: None,
+        crs: None,
         flow: None,
         triggers: vec![],
         endpoints: vec![],
         debug: vec![],
         inject: vec![],
+        scene: vec![],
         requires: Default::default(),
         uses: Default::default(),
         scenarios: Default::default(),

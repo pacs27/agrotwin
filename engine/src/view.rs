@@ -8,6 +8,10 @@
 //! curvature is far below a pixel. A layer in `EPSG:4326` already is a rectangle; its lattice is
 //! the same, computed without reprojecting.
 //!
+//! A layer larger than [`SHOWN`] pixels (a drone orthophoto at centimetres) is shown at one pixel
+//! in `every` a side: the centre pixel of each `every` x `every` block, still a value the engine
+//! computed, so a browser draws it without freezing. Its full grid is in a file sink.
+//!
 //! The lattice needs PROJ (`--features gdal`) for any CRS but `EPSG:4326`.
 
 use std::collections::HashMap;
@@ -24,17 +28,22 @@ pub const BLOCK: usize = 256;
 /// Values a view holds at most (all its times together): about 256 MB as `f32`.
 pub const MAX_VALUES: usize = 64 << 20;
 
+/// Pixels a view shows of one time at most (2048 x 2048); a larger layer is thinned.
+pub const SHOWN: usize = 4 << 20;
+
 /// A layer ready to draw. `steps[k]` holds `width * height` values row by row from the top-left
 /// pixel (`NaN` is nodata), at `times[k]` (no times: one step, the layer has no time).
 /// `lattice` holds `(columns + 1) * (rows + 1)` points `[lon, lat]`, row by row from the top-left
 /// corner, where `columns = ceil(width / step)` and `rows = ceil(height / step)`; point `(i, j)`
 /// is the corner at pixel column `min(i * step, width)` and row `min(j * step, height)`. A points
 /// layer has `step` 0, `height` 1 and in `lattice` the `[lon, lat]` of each of its `width` points.
+/// `every` is how many of the layer's pixels a side one shown pixel stands for (1: all of them).
 #[derive(Debug, Clone, PartialEq)]
 pub struct View {
     pub width: usize,
     pub height: usize,
     pub step: usize,
+    pub every: usize,
     pub lattice: Vec<[f64; 2]>,
     pub times: Vec<i64>,
     pub steps: Vec<Vec<f32>>,
@@ -92,7 +101,14 @@ pub fn view(
     let series = execute_series(graph, inputs, &[layer], options)?
         .remove(layer)
         .expect("the wanted layer is computed");
-    let (width, height) = (grid.width, grid.height);
+    let every = thinning(grid.width, grid.height);
+    let shown = Grid {
+        res: grid.res * every as f64,
+        width: grid.width.div_ceil(every),
+        height: grid.height.div_ceil(every),
+        ..grid
+    };
+    let (width, height) = (shown.width, shown.height);
     if width * height * series.steps.len() > MAX_VALUES {
         return Err(bad(
             format!(
@@ -102,16 +118,19 @@ pub fn view(
             "draw a smaller area, a coarser `resolution` or a shorter period",
         ));
     }
-    let lattice = lattice(&grid, crs, width, height, BLOCK)?;
+    let lattice = lattice(&shown, crs, width, height, BLOCK)?;
     // A layer the same everywhere (a constant) is computed as one pixel; it covers the grid.
     let steps = series
         .steps
         .iter()
         .map(|r| match (r.width, r.height) {
             (1, 1) => Ok(vec![r.data[0] as f32; width * height]),
-            (w, h) if (w, h) == (width, height) => Ok(r.data.iter().map(|&v| v as f32).collect()),
+            (w, h) if (w, h) == (grid.width, grid.height) => Ok(thin(&r.data, w, h, every)),
             (w, h) => Err(bad(
-                format!("`{layer}` computed {w}x{h} pixels on a {width}x{height} grid"),
+                format!(
+                    "`{layer}` computed {w}x{h} pixels on a {}x{} grid",
+                    grid.width, grid.height
+                ),
                 "report it: a layer's pixels match its spec",
             )),
         })
@@ -120,10 +139,35 @@ pub fn view(
         width,
         height,
         step: BLOCK,
+        every,
         lattice,
         times: series.times,
         steps,
     })
+}
+
+/// How many pixels a side one shown pixel stands for, so a `width` x `height` grid shows at most
+/// [`SHOWN`] pixels.
+pub fn thinning(width: usize, height: usize) -> usize {
+    let mut every = 1;
+    while width.div_ceil(every) * height.div_ceil(every) > SHOWN {
+        every += 1;
+    }
+    every
+}
+
+/// The centre pixel of each `every` x `every` block of a `width` x `height` grid, row by row.
+fn thin(data: &[f64], width: usize, height: usize, every: usize) -> Vec<f32> {
+    if every == 1 {
+        return data.iter().map(|&v| v as f32).collect();
+    }
+    let at = |i: usize, n: usize| (i * every + every / 2).min(n - 1);
+    (0..height.div_ceil(every))
+        .flat_map(|j| {
+            let row = at(j, height) * width;
+            (0..width.div_ceil(every)).map(move |i| data[row + at(i, width)] as f32)
+        })
+        .collect()
 }
 
 /// A points layer as a map draws it: `step` 0, `lattice` the place of each point in WGS 84 and
@@ -169,6 +213,7 @@ fn points_view(
         width: n,
         height: 1,
         step: 0,
+        every: 1,
         lattice,
         times: series.times,
         steps,
@@ -254,6 +299,18 @@ mod tests {
         assert_eq!(points.len(), 4);
         assert!((points[3][0] - (-2.997)).abs() < 1e-12);
         assert!((points[3][1] - 37.998).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_large_grid_is_shown_at_one_pixel_in_every() {
+        assert_eq!(thinning(2048, 2048), 1);
+        assert_eq!(thinning(5052, 4200), 3);
+        let every = thinning(5052, 4200);
+        assert!(5052usize.div_ceil(every) * 4200usize.div_ceil(every) <= SHOWN);
+        // A 5 x 4 grid at one in 2: the centre pixel of each 2 x 2 block, the edges clamped.
+        let data: Vec<f64> = (0..20).map(f64::from).collect();
+        assert_eq!(thin(&data, 5, 4, 2), vec![6.0, 8.0, 9.0, 16.0, 18.0, 19.0]);
+        assert_eq!(thin(&data, 5, 4, 1).len(), 20);
     }
 
     #[cfg(feature = "gdal")]

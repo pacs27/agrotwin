@@ -30,22 +30,23 @@ nodes:
     params: { tolerance: 2m }
   - { id: sown_hull, op: core/convex_hull@1, inputs: [sown] }
   - { id: parcel_box, op: core/envelope@1, inputs: [parcel] }
-  - id: ndvi
-    op: sentinel2/ndvi@1
+  - id: ndvi_bands
+    op: sentinel2/l2a@2
     inputs: [parcel_box]
     params: { start: "2026-04-01T00:00:00Z", end: "2026-05-15T00:00:00Z", cloud_max: 30 }
+  - { id: ndvi, op: core/spectral_index@1, inputs: [ndvi_bands.nir, ndvi_bands.red], params: { index: ndvi } }
   - id: spring
     op: core/composite@1
     inputs: [ndvi]
     params: { stat: p50 }
   - id: sown_ndvi
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [spring, sown_in_parcel]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }
   - id: unsown_ndvi
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [spring, unsown]
-    params: { dim: space, to: zones, stat: mean }
+    params: { stat: mean }
   # Each pixel's ground, 100 m² (Sentinel-2 pixels are 10 m x 10 m), added up over each part.
   - { id: pixel_area, op: core/const@1, params: { value: 100, units: m2 } }
   - id: ground
@@ -54,10 +55,10 @@ nodes:
     params: { expr: "(spring == spring) * pixel_area" }
   - { id: ground_ha, op: core/convert@1, inputs: [ground], params: { to: har } }
   - id: sown_area
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [ground_ha, sown_in_parcel]
-    params: { dim: space, to: zones, stat: sum }
+    params: { stat: sum }
   - id: unsown_area
-    op: core/aggregate@1
+    op: core/zonal_stats@1
     inputs: [ground_ha, unsown]
-    params: { dim: space, to: zones, stat: sum }
+    params: { stat: sum }

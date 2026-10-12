@@ -17,7 +17,7 @@ from . import _native, functions, home, hub, models, plugin_set
 from . import plugins as plugins_
 from .console import workspace
 from .runner import CHECK, Runner, token_from_env
-from .serve import EDITOR, EXAMPLES, Server, load_flows
+from .serve import EDITOR, EXAMPLES, OP_DOCS, Server, load_flows
 
 # Where flows installed for every twin live.
 FLOWS = home.FLOWS
@@ -55,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
         "its field.twin.yaml is the twin when none is given)",
     )
     ops = commands.add_parser("ops", help="the ops a twin may use, or one op in full")
-    ops.add_argument("query", nargs="?", help="an op (`sentinel2/ndvi@1`) or words to search")
+    ops.add_argument("query", nargs="?", help="an op (`sentinel2/l2a@2`) or words to search")
     _plugin_args(ops)
     check = commands.add_parser("check", help="check a twin: what each node gives, or the error")
     check.add_argument("twin", help="the .twin.yaml file to check")
@@ -79,6 +79,7 @@ def main(argv: list[str] | None = None) -> int:
     app.add_argument("--no-browser", action="store_true", help="only print the address")
     _plugin_args(app)
     plugin = commands.add_parser(
+        "plugin", help="the plugins (EPANET, AquaCrop...): list them, turn them on or off"
     )
     steps = plugin.add_subparsers(dest="action", required=True)
     steps.add_parser("list", help="every plugin and whether it is on")
@@ -201,6 +202,7 @@ def _server(args) -> Server:
         models=models.LIBRARY,
         favourites=home.FAVOURITES,
         examples=EXAMPLES,
+        docs=[home.DOCS, *([OP_DOCS] if OP_DOCS else [])],
     )
 
 
@@ -231,6 +233,7 @@ def _app(args) -> int:
             models=models.LIBRARY,
             favourites=home.FAVOURITES,
             examples=EXAMPLES,
+            docs=[home.DOCS, *([OP_DOCS] if OP_DOCS else [])],
         )
 
     try:

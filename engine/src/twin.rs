@@ -36,6 +36,7 @@ pub fn canonical(graph: &Graph, plugins: Arc<Registry>) -> Result<Graph, Error> 
         endpoints: vec![],
         debug: vec![],
         inject: vec![],
+        scene: vec![],
         scenarios: BTreeMap::new(),
         ..out.clone()
     };
@@ -61,6 +62,10 @@ pub fn canonical(graph: &Graph, plugins: Arc<Registry>) -> Result<Graph, Error> 
     if !out.inject.is_empty() {
         let list = crate::inject::injects(&base, &Value::Array(out.inject.clone()))?;
         out.inject = list.iter().map(crate::inject::Inject::to_value).collect();
+    }
+    if !out.scene.is_empty() {
+        let list = crate::scene3d::scene(&base, &Value::Array(out.scene.clone()), plugins.clone())?;
+        out.scene = list.iter().map(crate::scene3d::Object::to_value).collect();
     }
     for (name, replace) in out.scenarios.iter_mut() {
         let at = format!("/scenarios/{name}");

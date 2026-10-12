@@ -1,0 +1,19 @@
+# NDVI of a vineyard from a DJI Mavic 3M flight: the multispectral photographs of the card, as
+# reflectance over the sunlight sensor, aligned on the green band, a surface model from the
+# aligned photographs, and the near-infrared and red orthophotos at 5 cm over it, combined into
+# NDVI. Copy the card's DCIM folder to ~/agrotwin/flights/2026-06-12 (or change `folder`).
+ir: agrotwin/1
+nodes:
+  # The multispectral photographs (the card also holds the RGB camera's, read apart).
+  - id: photos
+    op: drone/images@1
+    params: { folder: ~/agrotwin/flights/2026-06-12, bands: [green, red, red_edge, nir] }
+  # Levels into reflectance: gain, exposure, vignetting, and the sunlight sensor.
+  - { id: reflectance, op: drone/reflectance@1, inputs: [photos], params: { light: sun } }
+  # Where each photograph was taken from (COLMAP), the other bands lined up with green.
+  - { id: aligned, op: drone/align@1, inputs: [reflectance], params: { band: green } }
+  # The height of the vines and the ground, for the orthophotos to stand on.
+  - { id: surface, op: drone/surface@1, inputs: [aligned], params: { resolution: 1m } }
+  - { id: nir, op: drone/orthophoto@1, inputs: [aligned, surface], params: { band: nir, resolution: 5cm } }
+  - { id: red, op: drone/orthophoto@1, inputs: [aligned, surface], params: { band: red, resolution: 5cm } }
+  - { id: ndvi, op: core/spectral_index@1, inputs: [nir, red], params: { index: ndvi } }

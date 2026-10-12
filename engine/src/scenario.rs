@@ -166,6 +166,13 @@ pub fn scenario(
     // The layers the replacements are built from (and the replacements themselves) keep reading
     // the original layers.
     let index: HashMap<&str, &Node> = graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    // An output of a node of several (`s2.nir`) is read from that node.
+    let node_of = |id: &str| {
+        index
+            .get(id)
+            .or_else(|| id.split_once('.').and_then(|(n, _)| index.get(n)))
+            .copied()
+    };
     let mut built_from: HashSet<&str> = HashSet::new();
     let mut todo: Vec<&str> = replace
         .values()
@@ -176,13 +183,15 @@ pub fn scenario(
         .collect();
     while let Some(id) = todo.pop() {
         if built_from.insert(id) {
-            todo.extend(index[id].inputs.iter().map(String::as_str));
+            if let Some(n) = node_of(id) {
+                todo.extend(n.inputs.iter().map(String::as_str));
+            }
         }
     }
     let still_read = |id: &str| {
         built_from
             .iter()
-            .any(|b| index[b].inputs.iter().any(|i| i == id))
+            .any(|b| node_of(b).is_some_and(|n| n.inputs.iter().any(|i| i == id)))
             || replace
                 .values()
                 .any(|r| *r == Replacement::Layer(id.into()))
@@ -250,6 +259,7 @@ pub fn scenario(
                     inputs: vec![],
                     params,
                     steps: None,
+                    note: None,
                 }
             }
             Replacement::Layer(with) => {
@@ -260,6 +270,7 @@ pub fn scenario(
                     inputs: vec![original(with)],
                     params,
                     steps: None,
+                    note: None,
                 }
             }
         };
@@ -272,6 +283,7 @@ pub fn scenario(
         endpoints: vec![],
         debug: vec![],
         inject: vec![],
+        scene: vec![],
         scenarios: BTreeMap::new(),
         ..graph.clone()
     });

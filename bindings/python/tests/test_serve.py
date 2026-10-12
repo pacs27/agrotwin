@@ -416,6 +416,48 @@ def test_a_geotiff_is_imported_for_an_input_and_read_when_it_runs(server, tmp_pa
         assert status == 400 and answer["error"]["fix"], answer
 
 
+def test_a_geotiff_is_imported_from_a_link(server, tmp_path):
+    import http.server
+    import threading
+
+    tif = tmp_path / "shared" / "flight.tif"
+    tif.parent.mkdir()
+    georef = {"geo_transform": [500000, 10, 0, 4200020, 0, -10], "projection": "EPSG:32630"}
+    agrotwin.write(str(tif), (3, 2, [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]), georef)
+    (tif.parent / "page.html").write_text("<html>sign in</html>")
+
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *a, **k):
+            super().__init__(*a, directory=str(tif.parent), **k)
+
+        def log_message(self, *a):
+            pass
+
+    files = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Quiet)
+    threading.Thread(target=files.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{files.server_address[1]}"
+    try:
+        status, got = call(server, "/api/import/link", {"url": f"{base}/flight.tif"})
+        assert status == 200, got
+        assert got["filename"] == "flight.tif"
+        body = {"id": "flight", "filename": got["filename"], "ticket": got["ticket"]}
+        status, answer = call(server, "/api/import", body)
+        assert status == 200, answer
+        assert answer["params"] == GRID and answer["nodes"] == ["flight"]
+        assert (tmp_path / "data" / "flight.tif").is_file()
+        # A ticket is taken once.
+        status, answer = call(server, "/api/import", body)
+        assert status == 400 and answer["error"]["fix"], answer
+
+        for bad in (f"{base}/page.html", f"{base}/missing.tif", "file:///etc/hosts"):
+            status, answer = call(server, "/api/import/link", {"url": bad})
+            assert status == 400 and answer["error"]["fix"], (bad, answer)
+        status, answer = call(server, "/api/import", {**body, "ticket": "../../field"})
+        assert status == 400, answer
+    finally:
+        files.shutdown()
+
+
 @pytest.mark.skipif(shutil.which("gdal_translate") is None, reason="needs GDAL's tools")
 def test_a_multiband_geotiff_is_one_input_per_band(server, tmp_path):
     georef = {"geo_transform": [500000, 10, 0, 4200020, 0, -10], "projection": "EPSG:32630"}
@@ -650,6 +692,88 @@ def test_favourites_are_kept_in_the_users_folder(tmp_path):
         s.server_close()
 
 
+def test_resources_are_kept_in_the_users_folder_for_every_run(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGROTWIN_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("AGROTWIN_THREADS", raising=False)
+    monkeypatch.delenv("AGROTWIN_MEMORY", raising=False)
+    s = agrotwin.Server(port=0, outputs=tmp_path / "out").start()
+    try:
+        status, now = call(s, "/api/resources")
+        assert status == 200 and now["set"] == {"threads": None, "memory": None}
+        assert now["threads"] == now["defaults"]["threads"] <= now["cores"]
+        assert now["memory"] == now["defaults"]["memory"] <= now["ram"]
+        # Memory in any spelling, kept as one.
+        status, now = call(s, "/api/resources", {"threads": 1, "memory": "1 gb"}, method="PUT")
+        assert status == 200 and (now["threads"], now["memory"]) == (1, 1 << 30)
+        kept = (tmp_path / "home" / "resources.yaml").read_text()
+        assert "threads: 1" in kept and "memory: 1GB" in kept
+        status, answer = call(s, "/api/resources", {"memory": "lots"}, method="PUT")
+        assert status == 400 and "8GB" in answer["error"]["fix"][0]
+        status, now = call(s, "/api/resources", {"threads": None, "memory": None}, method="PUT")
+        assert status == 200 and now["set"] == {"threads": None, "memory": None}
+    finally:
+        s.shutdown()
+        s.server_close()
+
+
+def test_op_docs_are_written_in_the_users_folder_over_the_built_in_ones(tmp_path):
+    mine, built_in = tmp_path / "home" / "docs", tmp_path / "docs"
+    (built_in / "core").mkdir(parents=True)
+    (built_in / "core" / "mul.md").write_text("# Multiply\n")
+    s = agrotwin.Server(port=0, outputs=tmp_path / "out", docs=[mine, built_in]).start()
+    try:
+        # One page per op, whatever its version.
+        got = call(s, "/api/opdoc", {"op": "core/mul@1"})[1]
+        assert got == {
+            "op": "core/mul",
+            "text": "# Multiply\n",
+            "own": False,
+            "kept": True,
+            "examples": [],
+        }
+        assert call(s, "/api/opdoc", {"op": "core/add@1"})[1]["text"] is None
+        status, got = call(s, "/api/opdoc", {"op": "core/mul@2", "text": "# Mine"}, method="PUT")
+        assert status == 200 and got["text"] == "# Mine\n" and got["own"]
+        assert (mine / "core" / "mul.md").read_text() == "# Mine\n"
+        # Emptied, the built-in page shows again; the built-in folder is never written.
+        call(s, "/api/opdoc", {"op": "core/mul@1", "text": " "}, method="PUT")
+        assert call(s, "/api/opdoc", {"op": "core/mul"})[1]["text"] == "# Multiply\n"
+        for bad in ("../../etc/passwd", "/etc/passwd", "core/../x", "mul"):
+            status, answer = call(s, "/api/opdoc", {"op": bad})
+            assert status == 400 and answer["error"]["fix"], bad
+    finally:
+        s.shutdown()
+        s.server_close()
+
+
+def test_op_docs_draw_the_smallest_examples_using_the_op(tmp_path):
+    examples = tmp_path / "examples"
+    examples.mkdir()
+    (examples / "big.twin.yaml").write_text(
+        "# A big one. More.\nir: agrotwin/1\nnodes:\n"
+        "  - { id: a, op: core/const@1 }\n  - { id: b, op: core/const@1 }\n"
+        "  - { id: c, op: core/mul@1, inputs: [a, b] }\n"
+    )
+    (examples / "small.twin.yaml").write_text(
+        "# A small one.\nir: agrotwin/1\nnodes:\n"
+        "  - { id: w, op: openmeteo/daily@1 }\n  - { id: m, op: core/mul@2, inputs: [w.rain, w] }\n"
+    )
+    (examples / "other.twin.yaml").write_text(
+        "ir: agrotwin/1\nnodes: [{ id: x, op: core/add@1 }]\n"
+    )
+    s = agrotwin.Server(port=0, outputs=tmp_path / "out", examples=examples, docs=[]).start()
+    try:
+        got = call(s, "/api/opdoc", {"op": "core/mul@1"})[1]["examples"]
+        assert [e["name"] for e in got] == ["small.twin.yaml", "big.twin.yaml"]
+        assert got[0]["about"] == "A small one."
+        assert got[0]["wires"] == [["w", "m"]]
+        assert got[1]["nodes"][2] == {"id": "c", "op": "core/mul@1"}
+        assert call(s, "/api/opdoc", {"op": "core/peaks@1"})[1]["examples"] == []
+    finally:
+        s.shutdown()
+        s.server_close()
+
+
 def test_a_server_without_a_folder_keeps_no_favourites(server):
     assert call(server, "/api/favourites") == (200, {"ops": [], "kept": False})
     status, answer = call(server, "/api/favourites", {"ops": []}, method="PUT")
@@ -743,7 +867,7 @@ def test_a_flow_node_splits_into_its_steps(server):
     ]
     # The flow's params are in the steps they set, and the result keeps the node's id.
     assert nodes["darkest"]["params"]["value"] == 120
-    assert nodes["trees"]["op"] == "core/aggregate@1" and nodes["trees"]["inputs"] == [
+    assert nodes["trees"]["op"] == "core/zonal_stats@1" and nodes["trees"]["inputs"] == [
         "tree_tops",
         "plot",
     ]

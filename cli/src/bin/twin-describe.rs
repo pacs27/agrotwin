@@ -8,7 +8,13 @@ use agrotwin_engine::describe::describe;
 use agrotwin_engine::plugin::Registry;
 
 fn main() {
+    agrotwin_epanet::install();
+    agrotwin_engine::dynamic::install_default();
     agrotwin_aquacrop::install();
+    #[cfg(feature = "gdal")]
+    agrotwin_gee::install();
+    #[cfg(feature = "gdal")]
+    agrotwin_drone::install();
     let doc = describe(&Catalog::builtin(), &Arc::new(Registry::new()));
     println!("{doc}");
 }
