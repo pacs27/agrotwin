@@ -30,7 +30,7 @@ nodes:
       interval: 10
       max_irrigation: 30
       efficiency: 85
-      mulch: 30
+      field: { mulch: 30 }
   # Where the water went, each day and so far.
   - { id: transpired_so_far, op: core/running_total@1, inputs: [crop.transpiration] }
   - id: lost

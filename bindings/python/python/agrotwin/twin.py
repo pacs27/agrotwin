@@ -56,7 +56,7 @@ class Twin:
             area = str(area)
         if isinstance(period, (tuple, list)):
             period = "/".join(str(p) for p in period)
-        # The CRS the twin computes in (`EPSG:25830`, `25830`); the engine writes it canonical.
+        # The CRS the twin computes in, as any spelling the engine reads; it writes it canonical.
         if isinstance(crs, int):
             crs = str(crs)
         context = (("area", area), ("period", period), ("crop", crop), ("crs", crs))

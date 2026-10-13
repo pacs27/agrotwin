@@ -4,6 +4,7 @@ import math
 
 import agrotwin
 import pytest
+from agrotwin import plugin_set
 
 
 def graph():
@@ -139,8 +140,9 @@ def test_registering_checks_the_op_id():
     assert e.value.fix
     p.register("acme/scale@1", infer, compute)
     # Every registry also holds the connectors and the terrain ops built into the engine, and
-    # the ops of the native plugins that are on (EPANET, AquaCrop, Earth Engine).
-    native = [i for i in p.ids() if i.startswith(("terrain/", "epanet/", "aquacrop/", "gee/"))]
+    # the ops of the native plugins that are on (EPANET, AquaCrop, Earth Engine, drone...).
+    spaces = ("terrain/", *(f"{name}/" for name in plugin_set.bundled()))
+    native = [i for i in p.ids() if i.startswith(spaces)]
     assert "terrain/wetness@1" in native and any(i.startswith("epanet/") for i in native)
     assert p.ids() == sorted(["acme/scale@1", *agrotwin.connectors(), *native])
     with pytest.raises(agrotwin.AgrotwinError):

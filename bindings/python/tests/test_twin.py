@@ -105,9 +105,11 @@ def test_a_layer_in_another_crs_meets_the_grid_through_reproject():
     wgs = tw.input(
         "wgs", "mm", crs=32630, resolution="20m", bbox=[500000, 4200000, 500040, 4200020]
     )
+    # The engine moves a layer into the others' CRS by itself, but rain over area needs a
+    # `method` it cannot guess: the fix says to reproject it with one.
     with pytest.raises(agrotwin.AgrotwinError) as e:
         utm + wgs
-    assert e.value.code == "Misaligned" and "core/reproject@1" in e.value.fix[0]
+    assert e.value.code == "InvalidParam" and "core/reproject@1" in e.value.fix[0]
     # ETRS89 and WGS 84 are within a millimetre here: the 20 m pixels take four 10 m ones each.
     total = utm.reproject(like=wgs, method="sum") + wgs
     assert total.spec["crs"] == "EPSG:32630"
