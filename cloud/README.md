@@ -34,6 +34,12 @@ fails with `AT409` and writes nothing (two computers saving the same flow); `res
 saves version `n`'s text again. A version is the twin's text, a few kB compressed, so a long
 history costs little; results never go to the cloud.
 
+A flow that runs plugins in WebAssembly (its `modules:`, `plugins/README.md`) takes them along:
+uploading it puts each module not there yet in `modules`, which the database keys by the SHA-256 it
+works out from the bytes itself. A module is never changed or deleted, anyone reads one by its hash
+(so the module of a private flow is read by whoever knows its hash, never found by browsing), and
+the editor checks the bytes against the hash again before it installs one.
+
 ## On or off
 
 The installed app talks to the project's hosted hub out of the box: sign in with Google and share

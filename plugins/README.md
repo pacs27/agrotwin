@@ -61,3 +61,23 @@ choice is `up`), the inputs and the units itself, as for any other op. An op is 
 or the whole grid (`.whole(f)`). Results are cached by the SHA-256 of the module, so a new build
 computes them again. `plugins/sdk/examples/basics.rs` has one op of each kind; `just test` builds
 it (`just wasm-example`) and the engine's tests run it.
+
+### Sharing a module
+
+A module's ops are in the namespace of its name (`basics` gives `basics/*`). A twin that runs one
+names it by the SHA-256 of its bytes, a block the engine writes (`engine/src/wasm.rs`):
+
+```yaml
+modules:
+  basics: "sha256:015cc64c…"
+```
+
+Where the module installed here is another one, or there is none, the twin fails at `graph.add`
+(`/modules/basics`) with how to get it. Since a module runs sandboxed, installing it needs no trust
+in who shared it, only its hash:
+
+- `agrotwin plugin add basics.wasm` installs a file; `agrotwin plugin add sha256:<hex>` fetches it
+  from the flows hub (`cloud/`) and checks it against the hash.
+- The editor uploads the modules a flow runs along with the flow, and offers **Install** when a
+  twin needs one it lacks; its ops are in the palette at once, with no restart
+  (`POST /api/modules/fetch`).

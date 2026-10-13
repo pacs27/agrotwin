@@ -63,6 +63,7 @@ fn graph(nodes: Vec<Node>) -> Graph {
         scene: vec![],
         requires: Default::default(),
         uses: Default::default(),
+        modules: Default::default(),
         scenarios: Default::default(),
         nodes,
     }

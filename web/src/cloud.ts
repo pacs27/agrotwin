@@ -266,6 +266,7 @@ export function hueOf(name: string): number {
  * version, if the cloud is still at `existing.version` (else a `Conflict`, writing nothing). */
 export async function upload(name: string, yaml: string, existing?: Card, message = ""): Promise<void> {
   const c = await db();
+  await shareModules(c, yaml);
   if (!existing) {
     ok(await c.from("flows").insert({ name, yaml, visibility: "private", about: aboutOf(yaml) }));
     return;
@@ -273,6 +274,35 @@ export async function upload(name: string, yaml: string, existing?: Card, messag
   const { error } = await c.rpc("save_flow", { flow: existing.id, yaml, message, base: existing.version });
   if (error?.code === "AT409") throw new Conflict(`${name} was saved again elsewhere: see its History`, Number(error.details));
   if (error) throw new Error(error.message);
+}
+
+/** The plugins in WebAssembly a twin runs, as the engine writes its `modules:` block:
+ * `{name: "sha256:<hex>"}`. */
+export function modulesOf(yaml: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const lines = yaml.split("\n");
+  const start = lines.findIndex((l) => /^modules:\s*$/.test(l));
+  if (start < 0) return out;
+  for (const line of lines.slice(start + 1)) {
+    const m = /^\s+([a-z0-9_]+):\s*["']?(sha256:[0-9a-f]{64})["']?\s*$/.exec(line);
+    if (!m) break;
+    out[m[1]] = m[2];
+  }
+  return out;
+}
+
+/** Puts in the hub each module the twin runs that is not there yet, read from this computer, so
+ * whoever opens the flow can install it. The hub works out each one's hash from its bytes. */
+async function shareModules(c: SupabaseClient, yaml: string): Promise<void> {
+  for (const sha of Object.values(modulesOf(yaml))) {
+    const hex = sha.slice("sha256:".length);
+    const there: { sha256: string }[] = ok(await c.from("modules").select("sha256").eq("sha256", hex));
+    if (there.length) continue;
+    const module = await api.readModule(sha);
+    const bytes = Uint8Array.from(atob(module.wasm), (ch) => ch.charCodeAt(0));
+    const wasm = "\\x" + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    ok(await c.from("modules").insert({ name: module.name, wasm }));
+  }
 }
 
 /** A flow's versions, newest first (not their texts). */

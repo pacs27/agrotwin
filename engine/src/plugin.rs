@@ -175,6 +175,11 @@ pub trait Native: Send + Sync {
     fn sectors(&self) -> &[(&'static str, &'static str, &'static str)] {
         &[]
     }
+    /// For a plugin read from a WebAssembly module ([`crate::wasm`]): the SHA-256 of the module
+    /// (hex).
+    fn module(&self) -> Option<&str> {
+        None
+    }
     /// The groups of those sections: key, section, title and what each holds.
     fn groups(&self) -> &[(&'static str, &'static str, &'static str, &'static str)] {
         &[]
@@ -323,6 +328,12 @@ pub trait Operator: Send + Sync {
     /// For a user's function ([`About`]): what it is and where its code lives, which `describe`
     /// shows and which keeps it out of the namespaces of built-in ops and other plugins.
     fn about(&self) -> Option<&About> {
+        None
+    }
+
+    /// For an op of a plugin in WebAssembly ([`crate::wasm`]): the plugin's name and the SHA-256
+    /// of its module (hex), which a twin that runs it records under `modules:`.
+    fn module(&self) -> Option<(&str, &str)> {
         None
     }
 
@@ -513,6 +524,11 @@ impl Registry {
             ops: BTreeMap::new(),
             flows: BTreeMap::new(),
         }
+    }
+
+    /// Takes out the ops of namespace `ns`, as when a plugin is replaced by another version.
+    pub fn unregister_namespace(&mut self, ns: &str) {
+        self.ops.retain(|id, _| id.split('/').next() != Some(ns));
     }
 
     /// Reads a flow file ([`crate::flow`]) against the ops registered so far and registers it.

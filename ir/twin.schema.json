@@ -28,6 +28,12 @@
       "propertyNames": { "allOf": [{ "$ref": "#/$defs/OpId" }, { "pattern": "^model/" }] },
       "additionalProperties": { "type": "string" }
     },
+    "modules": {
+      "description": "The plugins in WebAssembly the twin runs, each with the SHA-256 of its module; written by the engine. A module runs sandboxed (it reads nothing but its inputs), so a missing one is fetched by its hash.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z0-9_]+$" },
+      "additionalProperties": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+    },
     "flow": { "$ref": "#/$defs/Flow" },
     "nodes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Node" } },
     "triggers": {

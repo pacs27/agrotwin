@@ -74,6 +74,15 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
     PUT  /api/plugins {name, enabled}
                                   turns a plugin on or off in ~/agrotwin/plugins.yaml and starts
                                   the server again to load its ops (`restarting`)
+    POST /api/modules {wasm}      installs a plugin in WebAssembly (`wasm` its bytes in base64), its
+                                  ops in the next `GET /api/describe` (no restart): `{name, sha256,
+                                  ops}`
+    POST /api/modules/fetch {sha256}
+                                  the same for a module a twin's `modules:` names, fetched from the
+                                  flows hub by its hash and checked against it
+    POST /api/modules/read {sha256}
+                                  an installed module, `{name, sha256, wasm}`, for the editor to
+                                  share it with a flow
     GET  /api/favourites          the ops starred in the palette, `{ops: ["terrain/wetness"], kept}`
     PUT  /api/favourites {ops}    stars these ops (names without version) in
                                   ~/agrotwin/favourites.yaml; the palette lists them first
@@ -126,7 +135,7 @@ from urllib.parse import unquote, urlsplit
 
 import yaml
 
-from . import _native, cloud, hub, links, plugin_set
+from . import _native, cloud, hub, links, plugin_set, wasm
 from . import models as models_
 from . import plugins as plugins_
 from .console import Console, workspace
@@ -669,6 +678,29 @@ class Server(ThreadingHTTPServer):
         models_.remove(_field(body, "op"), self.models)
         return self.list_models(None)
 
+    def _module(self, install):
+        try:
+            return install()
+        except wasm.ModuleError as e:
+            raise BadRequest(e.detail, e.fix) from e
+
+    def add_module(self, body) -> dict:
+        data = _field(body, "wasm")
+        try:
+            data = base64.b64decode(data, validate=True)
+        except (TypeError, ValueError) as e:
+            raise BadRequest("`wasm` is not base64", "send the module's bytes in base64") from e
+        return self._module(lambda: wasm.install(self.plugins, data))
+
+    def fetch_module(self, body) -> dict:
+        sha = _field(body, "sha256")
+        return self._module(lambda: wasm.add(self.plugins, str(sha)))
+
+    def read_module(self, body) -> dict:
+        sha = _field(body, "sha256")
+        name, data = self._module(lambda: wasm.read(str(sha)))
+        return {"name": name, "sha256": wasm.hash_of(data), "wasm": base64.b64encode(data).decode()}
+
     def plugins_list(self, _body) -> dict:
         """The plugins of this build and of the engine's table, each with whether it is on."""
         return {
@@ -996,6 +1028,9 @@ _ROUTES = {
     ("GET", "/api/models"): Server.list_models,
     ("GET", "/api/plugins"): Server.plugins_list,
     ("PUT", "/api/plugins"): Server.put_plugins,
+    ("POST", "/api/modules"): Server.add_module,
+    ("POST", "/api/modules/fetch"): Server.fetch_module,
+    ("POST", "/api/modules/read"): Server.read_module,
     ("GET", "/api/resources"): Server.resources,
     ("PUT", "/api/resources"): Server.put_resources,
     ("GET", "/api/favourites"): Server.favourites,

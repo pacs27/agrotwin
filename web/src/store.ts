@@ -1191,6 +1191,26 @@ export async function addModel(ref: string): Promise<boolean> {
   }
 }
 
+/** Installs the plugin in WebAssembly `name` the twin's `modules:` names, from the flows hub by its
+ * hash, and checks the twin again with its ops. A module runs sandboxed: it reads nothing but its
+ * inputs, so it needs no trust in who shared it. */
+export async function installModule(name: string): Promise<void> {
+  const sha = (state.graph.modules as Record<string, string> | undefined)?.[name];
+  if (!sha) return status(`The twin names no module \`${name}\``, "bad");
+  status(`Installing ${name} from the flows hub…`, "busy");
+  try {
+    const got = await api.fetchModule(sha);
+    const doc = await api.describe();
+    state.describe = doc;
+    state.ops = new Map(doc.ops.map((o) => [o.op, o]));
+    emit();
+    await check();
+    status(`Installed ${got.name}: ${got.ops?.length ?? 0} steps, in the palette for every twin.`, "ok");
+  } catch (e) {
+    status(e instanceof ApiError ? `${e.error.detail} (${e.error.fix[0] ?? ""})` : String(e), "bad");
+  }
+}
+
 /** Bytes as base64, in chunks so a large file does not overflow the call stack. */
 function base64(bytes: Uint8Array): string {
   let text = "";

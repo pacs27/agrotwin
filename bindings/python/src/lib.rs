@@ -594,6 +594,39 @@ impl Plugins {
             .map_err(|e| Python::attach(|py| engine_error(py, &e)))
     }
 
+    /// Installs the plugin in WebAssembly `wasm` (a module's bytes) in the plugins folder and in
+    /// the engine, and registers its ops here, replacing another version of it; no restart
+    /// needed. Returns `{name, sha256, ops}`, `sha256` as a twin's `modules:` writes it.
+    fn install_module<'py>(&mut self, py: Python<'py>, wasm: &[u8]) -> PyResult<Bound<'py, PyAny>> {
+        let dir = agrotwin_engine::dynamic::default_dir()
+            .ok_or_else(|| AgrotwinError::new_err("no plugins folder: set AGROTWIN_HOME"))?;
+        let before = agrotwin_engine::plugin::natives();
+        let plugin = agrotwin_engine::wasm::install(wasm, &dir).map_err(AgrotwinError::new_err)?;
+        let now = agrotwin_engine::plugin::natives();
+        // The ops of the version it replaced, and its own if it was here already, go first.
+        let replaced = before.iter().filter(|b| {
+            !now.iter()
+                .any(|n| std::ptr::addr_eq(*n as *const _, **b as *const _))
+        });
+        for ns in replaced
+            .flat_map(|p| p.info().namespaces.iter())
+            .chain(plugin.info().namespaces)
+        {
+            self.registry.unregister_namespace(ns);
+        }
+        let info = plugin.info();
+        plugin.register(&mut self.registry);
+        let ops: Vec<&str> = plugin.docs().iter().map(|d| d.op.as_str()).collect();
+        from_json(
+            py,
+            &serde_json::json!({
+                "name": info.name,
+                "sha256": agrotwin_engine::wasm::hash(wasm),
+                "ops": ops,
+            }),
+        )
+    }
+
     /// Registers a model from its card (`twin-model.yaml` text) and either its ONNX weights file
     /// or `predict`, a Python callable that runs it (a numpy array in, an array out; any
     /// framework). The engine's adapters do the rest either way. Returns the op id, e.g.
@@ -1686,7 +1719,11 @@ fn plugins_dir() -> String {
 #[pyfunction]
 fn bundled_plugins() -> Vec<String> {
     let mut names: Vec<String> = BUNDLED.iter().map(|(n, _)| n.to_string()).collect();
-    for plugin in loaded_plugins() {
+    // Modules installed since start count too.
+    let modules = agrotwin_engine::plugin::natives()
+        .into_iter()
+        .filter(|n| n.module().is_some());
+    for plugin in loaded_plugins().into_iter().chain(modules) {
         let name = plugin.info().name.to_string();
         if !names.contains(&name) {
             names.push(name);

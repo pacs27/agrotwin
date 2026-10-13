@@ -30,6 +30,7 @@ pub fn canonical(graph: &Graph, plugins: Arc<Registry>) -> Result<Graph, Error> 
     flow_params(&mut out, &plugins);
     out.requires = requires(&out, &plugins)?;
     out.uses = uses(&out)?;
+    out.modules = crate::wasm::modules_of(&out, &plugins)?;
     let base = Graph {
         flow: None,
         triggers: vec![],

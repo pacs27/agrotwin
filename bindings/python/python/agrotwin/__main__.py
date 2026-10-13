@@ -13,7 +13,7 @@ from pathlib import Path
 
 import yaml
 
-from . import _native, cloud, functions, home, hub, models, plugin_set
+from . import _native, cloud, functions, home, hub, models, plugin_set, wasm
 from . import plugins as plugins_
 from .console import workspace
 from .runner import CHECK, Runner, token_from_env
@@ -90,6 +90,13 @@ def main(argv: list[str] | None = None) -> int:
         "install", help="turn on a plugin this build carries (packages from pip, git or HF: later)"
     )
     install.add_argument("name", help="the plugin, as `agrotwin plugin list` names it")
+    add = steps.add_parser(
+        "add",
+        help="install a plugin in WebAssembly, from its .wasm or by its hash from the flows hub",
+    )
+    add.add_argument(
+        "module", help="a .wasm file, or `sha256:<hex>` as a twin's `modules:` names it"
+    )
     hub_ = commands.add_parser(
         "cloud", help="the flows hub (sign in with Google, share flows): on, off, or which one"
     )
@@ -272,6 +279,14 @@ def _app(args) -> int:
 
 
 def _plugin(args) -> int:
+    if args.action == "add":
+        try:
+            got = wasm.add(plugins_.new(), args.module)
+        except wasm.ModuleError as e:
+            print(f"agrotwin plugin: {e.detail}; fix: {e.fix}", file=sys.stderr)
+            return 2
+        print(f"{got['name']} {got['sha256']}: {', '.join(got['ops'])}")
+        return 0
     try:
         if args.action in ("enable", "install"):
             plugin_set.set_one(args.name, True)

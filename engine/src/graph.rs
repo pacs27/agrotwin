@@ -849,6 +849,7 @@ impl Session {
     /// Adds every node of a graph in dependency order and returns the specs by node id. Errors
     /// point into the graph (`/nodes/{i}/...`). The graph must already pass `ir::load`.
     pub fn add_graph(&mut self, graph: &Graph) -> Result<HashMap<String, Spec>, Error> {
+        crate::wasm::check_modules(graph)?;
         if graph.crs.is_some() {
             self.crs = graph_crs(graph.crs.as_deref()).map_err(|mut e| {
                 e.r#where = "/crs".to_string();

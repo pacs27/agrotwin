@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aboutOf, ago, flowName, freeName, hueOf, sha256, topicOf, syncRows, type Card } from "./cloud";
+import { aboutOf, ago, flowName, freeName, hueOf, modulesOf, sha256, topicOf, syncRows, type Card } from "./cloud";
 
 const card = (name: string, sha: string): Card => ({
   id: name,
@@ -76,5 +76,16 @@ describe("cloud", () => {
     expect(ago("2026-10-09T11:00:00Z", now)).toBe("1 hour ago");
     expect(ago("2026-10-06T12:00:00Z", now)).toBe("3 days ago");
     expect(ago("2024-10-09T12:00:00Z", now)).toBe("2 years ago");
+  });
+});
+
+describe("modulesOf", () => {
+  const sha = `sha256:${"ab".repeat(32)}`;
+  it("reads the modules block the engine writes", () => {
+    const yaml = `ir: agrotwin/1\n\nmodules:\n  basics: "${sha}"\n  more: ${sha}\n\nnodes:\n  - { id: a, op: basics/linear@1 }\n`;
+    expect(modulesOf(yaml)).toEqual({ basics: sha, more: sha });
+  });
+  it("is empty for a twin with none", () => {
+    expect(modulesOf("ir: agrotwin/1\nnodes: []\n")).toEqual({});
   });
 });

@@ -1,8 +1,9 @@
 // The engine's words: text with `code` spans written in backticks, and its errors with their fix.
 
-import { Alert, Code, List, Text } from "@mantine/core";
-import { IconAlertTriangle } from "@tabler/icons-react";
+import { Alert, Button, Code, List, Text } from "@mantine/core";
+import { IconAlertTriangle, IconDownload } from "@tabler/icons-react";
 import type { EngineError } from "../api";
+import { installModule } from "../store";
 
 /** Text with its backtick spans as code. */
 export function Prose({ text }: { text: string }) {
@@ -10,8 +11,10 @@ export function Prose({ text }: { text: string }) {
   return <>{parts.map((p, i) => (i % 2 ? <Code key={i}>{p}</Code> : p))}</>;
 }
 
-/** An engine error: its code, where it is, what is wrong and how to fix it. */
+/** An engine error: its code, where it is, what is wrong and how to fix it; a plugin in WebAssembly
+ * the twin needs (`/modules/<name>`) is offered to be installed. */
 export function EngineAlert({ error }: { error: EngineError }) {
+  const module = /^\/modules\/([a-z0-9_]+)$/.exec(error.where ?? "")?.[1];
   return (
     <Alert
       variant="light"
@@ -45,6 +48,17 @@ export function EngineAlert({ error }: { error: EngineError }) {
             ))}
           </List>
         </>
+      )}
+      {module && (
+        <Button
+          mt="sm"
+          size="xs"
+          variant="light"
+          leftSection={<IconDownload size={14} />}
+          onClick={() => void installModule(module)}
+        >
+          Install {module} from the flows hub
+        </Button>
       )}
     </Alert>
   );

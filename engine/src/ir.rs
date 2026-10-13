@@ -47,6 +47,11 @@ pub struct Graph {
     /// the nodes are added; [`crate::twin::canonical`] writes every reference in one spelling.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub uses: BTreeMap<String, String>,
+    /// The plugins in WebAssembly the twin runs ([`crate::wasm`]), each with the SHA-256 of its
+    /// module (`basics: sha256:<hex>`); written by [`crate::twin::canonical`]. A module runs
+    /// sandboxed, so one that is missing is fetched by its hash, never trusted by its name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub modules: BTreeMap<String, String>,
     /// What makes the twin a flow, a step other twins use ([`crate::flow`]), as written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<Value>,
@@ -279,6 +284,9 @@ fn check_schema(value: &Value) -> Result<(), GraphError> {
     if let Some(uses) = root.get("uses") {
         check_uses(uses)?;
     }
+    if let Some(modules) = root.get("modules") {
+        check_modules(modules)?;
+    }
     if let Some(flow) = root.get("flow") {
         check_flow(flow)?;
     }
@@ -329,7 +337,7 @@ fn check_schema(value: &Value) -> Result<(), GraphError> {
     Ok(())
 }
 
-const TOP_LEVEL: [&str; 16] = [
+const TOP_LEVEL: [&str; 17] = [
     "ir",
     "catalog",
     "area",
@@ -338,6 +346,7 @@ const TOP_LEVEL: [&str; 16] = [
     "crs",
     "requires",
     "uses",
+    "modules",
     "flow",
     "nodes",
     "triggers",
@@ -347,6 +356,38 @@ const TOP_LEVEL: [&str; 16] = [
     "scene",
     "scenarios",
 ];
+
+/// `sha256:` and 64 lowercase hex digits.
+pub(crate) fn is_sha256(text: &str) -> bool {
+    text.strip_prefix("sha256:")
+        .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// `modules:`: plugin names, each with `sha256:` and 64 hex digits.
+fn check_modules(modules: &Value) -> Result<(), GraphError> {
+    let Some(map) = modules.as_object() else {
+        return Err(schema_error(
+            "/modules",
+            "must be an object of `<plugin>: sha256:<hex>`",
+        ));
+    };
+    for (name, hash) in map {
+        let at = format!("/modules/{}", name.replace('~', "~0").replace('/', "~1"));
+        if !crate::plugin::valid_op_id(&format!("{name}/x@1")) {
+            return Err(schema_error(
+                &at,
+                "must be a plugin's name, lowercase `[a-z0-9_]`",
+            ));
+        }
+        if !hash.as_str().is_some_and(is_sha256) {
+            return Err(schema_error(
+                &at,
+                "must be `sha256:` and 64 lowercase hex digits",
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// `requires:`: op ids, each with `sha256:` and 64 hex digits.
 fn check_requires(requires: &Value) -> Result<(), GraphError> {
@@ -364,13 +405,7 @@ fn check_requires(requires: &Value) -> Result<(), GraphError> {
                 "must be an op id, `namespace/name@version`",
             ));
         }
-        let ok = hash
-            .as_str()
-            .and_then(|h| h.strip_prefix("sha256:"))
-            .is_some_and(|h| {
-                h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-            });
-        if !ok {
+        if !hash.as_str().is_some_and(is_sha256) {
             return Err(schema_error(
                 &at,
                 "must be `sha256:` and 64 lowercase hex digits",
@@ -904,6 +939,12 @@ pub fn dump(graph: &Graph) -> String {
         out += "\nuses:\n";
         for (op, reference) in &graph.uses {
             out += &format!("  {}: {}\n", scalar(op), scalar(reference));
+        }
+    }
+    if !graph.modules.is_empty() {
+        out += "\nmodules:\n";
+        for (name, hash) in &graph.modules {
+            out += &format!("  {}: {}\n", scalar(name), scalar(hash));
         }
     }
     if let Some(Value::Object(block)) = &graph.flow {

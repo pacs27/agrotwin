@@ -24,6 +24,7 @@ message Graph {
   map<string, string> uses = 14;       // shared models it runs -> "hf://owner/repo@<commit>"
   repeated SceneObject scene = 15;     // how layers stand on the ground in 3D
   string crs = 16;               // optional CRS the twin computes in, "EPSG:25830"; absent = auto (the field's UTM zone)
+  map<string, string> modules = 17;    // plugins in WebAssembly it runs -> "sha256:<hex>" of their module
 }
 
 // A twin used as one step. The engine checks what it means.

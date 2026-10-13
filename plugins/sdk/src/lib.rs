@@ -97,7 +97,8 @@ pub struct Op {
 }
 
 impl Op {
-    /// `id` is `namespace/name@version` (`vigor/ndre@1`), in a namespace of the plugin's own;
+    /// `id` is `<plugin>/name@version` (`vigor/ndre@1` in the plugin `vigor`): the namespace is the
+    /// plugin's name;
     /// `title` is a short name in plain words.
     pub fn new(id: &str, title: &str) -> Self {
         Self {

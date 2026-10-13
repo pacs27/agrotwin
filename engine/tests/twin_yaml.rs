@@ -112,6 +112,7 @@ fn strings_yaml_would_read_as_something_else_are_quoted() {
         crs: Some("EPSG:25830".into()),
         requires: Default::default(),
         uses: Default::default(),
+        modules: Default::default(),
         flow: None,
         triggers: vec![],
         endpoints: vec![],

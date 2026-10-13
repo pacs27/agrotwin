@@ -11,6 +11,13 @@ export interface EngineError {
   fix: string[];
 }
 
+/** A plugin in WebAssembly: its name, its hash as a twin's `modules:` writes it, and its ops. */
+export interface Module {
+  name: string;
+  sha256: string;
+  ops?: string[];
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -328,6 +335,11 @@ export const api = {
   /** Adds a model by its HuggingFace link: fetched, pinned to its commit and kept for every twin. */
   addModel: (ref: string) => call<{ op: string; ref: string }>("POST", "/api/models", { ref }),
   /** The ops starred in the palette, by name without version; `kept` is false when the server keeps none. */
+  /** Installs the plugin in WebAssembly a twin's `modules:` names, fetched from the flows hub by its
+   * hash (`sha256:<hex>`); its ops are in the next `describe`. */
+  fetchModule: (sha256: string) => call<Module>("POST", "/api/modules/fetch", { sha256 }),
+  /** An installed module's bytes (`wasm`, base64), to share it with a flow. */
+  readModule: (sha256: string) => call<Module & { wasm: string }>("POST", "/api/modules/read", { sha256 }),
   /** The plugins and whether each is on; `kept` is the file that says. */
   plugins: () => call<{ plugins: PluginDoc[]; kept: string }>("GET", "/api/plugins"),
   /** Turns a plugin on or off; the server starts again to load its ops. */

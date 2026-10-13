@@ -593,6 +593,7 @@ fn invalid(at: String, detail: String, fix: String) -> Error {
 
 /// An op of a module.
 struct WasmOp {
+    plugin: &'static str,
     module: Arc<Module>,
     manifest: Manifest,
     spec: OpSpec,
@@ -737,11 +738,16 @@ impl Operator for WasmOp {
     fn fingerprint(&self) -> Option<String> {
         Some(format!("wasm {} {}", ABI, self.module.sha256))
     }
+
+    fn module(&self) -> Option<(&str, &str)> {
+        Some((self.plugin, &self.module.sha256))
+    }
 }
 
 /// A plugin read from a module.
 struct WasmPlugin {
     info: &'static PluginInfo,
+    sha256: String,
     ops: Vec<Arc<WasmOp>>,
     docs: Vec<OpDoc>,
     sectors: Vec<(&'static str, &'static str, &'static str)>,
@@ -760,6 +766,10 @@ impl Native for WasmPlugin {
 
     fn docs(&self) -> &[OpDoc] {
         &self.docs
+    }
+
+    fn module(&self) -> Option<&str> {
+        Some(&self.sha256)
     }
 
     fn sectors(&self) -> &[(&'static str, &'static str, &'static str)] {
@@ -832,12 +842,14 @@ pub fn load(path: &Path) -> Result<&'static dyn Native, String> {
     if specs.is_empty() {
         return Err(format!("the plugin {shown} has no ops"));
     }
-    let mut namespaces: Vec<String> = specs
-        .iter()
-        .map(|s| s.id.split('/').next().unwrap_or_default().to_string())
-        .collect();
-    namespaces.sort();
-    namespaces.dedup();
+    // Its ops are in the namespace of its name, so a twin's `modules:` says which nodes need it.
+    if let Some(other) = specs.iter().find(|s| s.id.split('/').next() != Some(name)) {
+        return Err(format!(
+            "the plugin {shown} is named `{name}` and has the op `{}`: name its ops `{name}/<op>@<version>`",
+            other.id
+        ));
+    }
+    let namespaces = vec![name.to_string()];
     if let Some(ns) = namespaces
         .iter()
         .find(|ns| crate::plugin::taken_namespace(ns))
@@ -863,6 +875,7 @@ pub fn load(path: &Path) -> Result<&'static dyn Native, String> {
         .into_iter()
         .map(|spec| {
             Arc::new(WasmOp {
+                plugin: info.name,
                 module: module.clone(),
                 manifest: Manifest {
                     op: spec.id.clone(),
@@ -876,6 +889,7 @@ pub fn load(path: &Path) -> Result<&'static dyn Native, String> {
         .collect();
     let plugin = WasmPlugin {
         info,
+        sha256: module.sha256.clone(),
         ops,
         docs,
         sectors: vec![(sector, crate::dynamic::leak(title), info.description)],
@@ -892,6 +906,167 @@ pub fn module_in(folder: &Path) -> Option<PathBuf> {
         .collect();
     found.sort();
     found.into_iter().next()
+}
+
+/// `sha256:` and the hex SHA-256 of `bytes`, how a twin names a module.
+pub fn hash(bytes: &[u8]) -> String {
+    let hex: String = Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("sha256:{hex}")
+}
+
+/// The plugin in WebAssembly installed under `name`, if any.
+fn installed(name: &str) -> Option<&'static dyn Native> {
+    crate::plugin::natives()
+        .into_iter()
+        .find(|n| n.info().name == name)
+}
+
+/// Installs the module `bytes` in the plugins folder `dir` (as `<dir>/<name>/<name>.wasm`) and in
+/// the engine, so [`Registry`]s made from now on hold its ops; another version of the same plugin
+/// is replaced. A module runs sandboxed, so installing one needs no trust in who sent it; what it
+/// is, is its hash ([`hash`]). Returns the plugin installed.
+pub fn install(bytes: &[u8], dir: &Path) -> Result<&'static dyn Native, String> {
+    let sha = hash(bytes);
+    let hex = &sha["sha256:".len()..];
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot write in {}: {e}", dir.display()))?;
+    let incoming = dir.join(format!(".incoming-{hex}.wasm"));
+    std::fs::write(&incoming, bytes)
+        .map_err(|e| format!("cannot write {}: {e}", incoming.display()))?;
+    let done = install_from(&incoming, dir, hex);
+    let _ = std::fs::remove_file(&incoming);
+    done
+}
+
+fn install_from(incoming: &Path, dir: &Path, hex: &str) -> Result<&'static dyn Native, String> {
+    // Its name is the module's to say; the version installed now steps aside while it is read,
+    // so the new one may take its namespaces.
+    let name = {
+        let module = Module::read(incoming)?;
+        let (about, _) = module
+            .call(&json!({"call": "about"}), &[], FUEL_BASE)
+            .map_err(|e| format!("{} (fix: {})", e.detail, e.fix))?;
+        about["name"].as_str().unwrap_or_default().to_string()
+    };
+    let folder = dir.join(&name);
+    let path = folder.join(format!("{name}.wasm"));
+    let before = installed(&name);
+    match before.map(|p| p.module()) {
+        Some(Some(sha)) if sha == hex => {
+            if !path.is_file() {
+                std::fs::create_dir_all(&folder)
+                    .and_then(|()| std::fs::copy(incoming, &path))
+                    .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            }
+            return Ok(before.unwrap_or_else(|| unreachable!()));
+        }
+        Some(None) => {
+            return Err(format!(
+                "the module is named `{name}`, a plugin installed here that is not a module: rename the module's plugin"
+            ))
+        }
+        _ => {}
+    }
+    if before.is_some() {
+        crate::plugin::uninstall(&name);
+    }
+    let put = || -> Result<&'static dyn Native, String> {
+        // Read once where it came in, so a module that does not load leaves the folder as it was.
+        load(incoming)?;
+        std::fs::create_dir_all(&folder)
+            .map_err(|e| format!("cannot write in {}: {e}", folder.display()))?;
+        // The folder holds this module alone: [`module_in`] reads the first one.
+        for old in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if old.path().extension().is_some_and(|e| e == "wasm") {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        std::fs::copy(incoming, &path)
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        load(&path)
+    };
+    match put() {
+        Ok(plugin) => {
+            crate::plugin::install(plugin);
+            Ok(plugin)
+        }
+        Err(why) => {
+            if let Some(before) = before {
+                crate::plugin::install(before);
+            }
+            Err(why)
+        }
+    }
+}
+
+/// Checks the `modules:` of `graph` against the plugins installed: each one a node runs must be
+/// installed with the module of that hash, else the twin fails here, before any node, at
+/// `/modules/<name>`, with how to get it. One no node runs any more is left for
+/// [`crate::twin::canonical`] to drop.
+pub fn check_modules(graph: &crate::ir::Graph) -> Result<(), Error> {
+    for (name, want) in &graph.modules {
+        // Only a module some node runs: the ops of a module are in the namespace of its name.
+        if !graph
+            .nodes
+            .iter()
+            .any(|n| n.op.split('/').next() == Some(name.as_str()))
+        {
+            continue;
+        }
+        let at = format!("/modules/{}", name.replace('~', "~0").replace('/', "~1"));
+        let get = format!(
+            "install it from the flows hub: `agrotwin plugin add {want}`, or the editor's notice when the twin is opened (a module runs sandboxed: it reads nothing but its inputs)"
+        );
+        match installed(name).map(|p| p.module()) {
+            Some(Some(hex)) if format!("sha256:{hex}") == *want => {}
+            Some(Some(hex)) => {
+                return Err(Error {
+                    code: Code::UnknownOp,
+                    r#where: at,
+                    detail: format!(
+                        "this twin was made with the module `{name}` {want}, and the one installed here is sha256:{hex}"
+                    ),
+                    fix: vec![
+                        get,
+                        format!(
+                            "or, to run it with the one installed, remove `{name}` from `modules:` and save the twin"
+                        ),
+                    ],
+                })
+            }
+            _ => {
+                return Err(Error {
+                    code: Code::UnknownOp,
+                    r#where: at,
+                    detail: format!(
+                        "this twin runs the plugin `{name}` ({want}), a WebAssembly module not installed here"
+                    ),
+                    fix: vec![get],
+                })
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The `modules:` block of `graph`: the module of each plugin in WebAssembly a node runs, with its
+/// hash. The ones it names must be installed ([`check_modules`]).
+pub fn modules_of(
+    graph: &crate::ir::Graph,
+    plugins: &Registry,
+) -> Result<BTreeMap<String, String>, Error> {
+    check_modules(graph)?;
+    Ok(graph
+        .nodes
+        .iter()
+        .filter_map(|n| plugins.get(&n.op))
+        .filter_map(|op| {
+            op.module()
+                .map(|(name, hex)| (name.to_string(), format!("sha256:{hex}")))
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -1097,15 +1272,19 @@ mod tests {
     }
 
     #[test]
-    fn a_module_in_a_taken_namespace_is_refused() {
-        let about = ABOUT.replace("twice/double@1", "whitebox/double@1");
-        let path = write(
-            &scratch("taken"),
-            "x.wasm",
-            &module(&about, &doubling(about.len()), ""),
-        );
-        let e = load(&path).err().expect("refused");
+    fn a_module_in_a_taken_namespace_or_another_than_its_name_is_refused() {
+        let refused = |about: String| {
+            let path = write(
+                &scratch("taken"),
+                "x.wasm",
+                &module(&about, &doubling(about.len()), ""),
+            );
+            load(&path).err().expect("refused")
+        };
+        let e = refused(ABOUT.replace("twice", "whitebox"));
         assert!(e.contains("`whitebox/`"), "{e}");
+        let e = refused(ABOUT.replace("twice/double@1", "other/double@1"));
+        assert!(e.contains("name its ops `twice/<op>@<version>`"), "{e}");
     }
 
     #[test]
