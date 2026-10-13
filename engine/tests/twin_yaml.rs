@@ -36,8 +36,12 @@ fn every_valid_graph_survives_dump_and_load() {
             continue; // the `invalid-*` cases
         };
         round_trip(&graph, &name);
+        // A twin of settings only (`add-data-flexible`) has no node left once they are wired in,
+        // and a twin without nodes is never written.
         if let Ok(canonical) = normalize_graph(&graph) {
-            round_trip(&canonical, &name);
+            if !canonical.nodes.is_empty() {
+                round_trip(&canonical, &name);
+            }
         }
         seen += 1;
     }

@@ -17,7 +17,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Plugins read from a folder at start ([`dynamic`]): a shared library each.
 libloading = "0.8"
-serde_yaml_ng = "0.10"
+# A maintained fork of serde_yaml (unsafe-libyaml, its parser, is unmaintained: RUSTSEC-2024-0449).
+serde_yaml_ng = { package = "serde_norway", version = "0.9" }
 ort = { version = "=2.0.0-rc.13", optional = true }
 
 [lints]
