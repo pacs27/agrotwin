@@ -211,8 +211,8 @@ function FromDrive({ start, done }: { start?: string; done: () => void }) {
   if (configured === false)
     return (
       <Text size="sm" c="dimmed">
-        Google Drive is read with your Google account through the flows hub’s sign in, and this editor names no hub. Start it with one (<code>just cloud</code>, then{" "}
-        <code>just editor</code>), or share the file and paste its link in the Link tab.
+        Google Drive is read with your Google account through the flows hub’s sign in, and the hub is off here. Turn it on (<code>agrotwin cloud enable</code>, then reload), or share the
+        file and paste its link in the Link tab.
       </Text>
     );
   if (auth === undefined) return <Loader size="sm" />;

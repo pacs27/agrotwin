@@ -140,7 +140,7 @@ export function useCloud(): Cloud {
 
 async function db(): Promise<SupabaseClient> {
   const c = await connect();
-  if (!c) throw new Error("this editor names no flows hub: start it with `just editor` after `just cloud`");
+  if (!c) throw new Error("the flows hub is off here: `agrotwin cloud enable`, then reload");
   return c;
 }
 

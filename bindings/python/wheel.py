@@ -4,6 +4,8 @@ The wheel carries the web editor (`web/dist`), the GDAL, PROJ and GEOS libraries
 built the engine against (copied in by `delocate` on macOS, `auditwheel` on Linux) and the data
 GDAL and PROJ read at run time (`agrotwin/share/`, found through `agrotwin/__init__.py`). PROJ's
 grids (`*.tif`, hundreds of MB) stay out: a datum shift that needs one fails with PROJ's message.
+When `cloud/hub.remote` exists (`just cloud-remote`), the wheel carries it as `agrotwin/hub.env`:
+the flows hub the installed app signs in to by default (`agrotwin/cloud.py`).
 
 The wheel only installs where the bundled libraries run: a Homebrew GDAL is built for the macOS
 it was built on, so the wheel says that macOS or newer in its name; on Linux, the glibc of the
@@ -27,6 +29,7 @@ ROOT = HERE.parent.parent
 PACKAGE = HERE / "python" / "agrotwin"
 # Staged into the package only while the wheel builds, and gone after (they are gitignored).
 STAGED = (PACKAGE / "web", PACKAGE / "share", PACKAGE / "examples", PACKAGE / "docs")
+HUB = PACKAGE / "hub.env"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -59,6 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         for path in STAGED:
             shutil.rmtree(path, ignore_errors=True)
+        HUB.unlink(missing_ok=True)
     (made,) = out.glob("agrotwin-*.whl")
     print(f"{made} ({made.stat().st_size / 1e6:.0f} MB)")
     return 0
@@ -79,6 +83,11 @@ def _stage() -> None:
         share / "proj",
         ignore=shutil.ignore_patterns("*.tif"),
     )
+    # The flows hub the app signs in to unless turned off (`agrotwin cloud disable`).
+    if (ROOT / "cloud" / "hub.remote").is_file():
+        shutil.copy(ROOT / "cloud" / "hub.remote", HUB)
+    else:
+        print("wheel.py: no cloud/hub.remote, so the app carries no flows hub", flush=True)
     # The licences of code adapted into the engine (`engine/src/hydro.rs`), which must travel with it.
     shutil.copy(ROOT / "THIRD_PARTY.md", share / "THIRD_PARTY.md")
 

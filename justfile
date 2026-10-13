@@ -79,18 +79,39 @@ web:
 # The Console tab under the map is a shell in ~/agrotwin (made with an AGENTS.md if missing), where
 # a coding assistant (`codex`, `claude`...) builds the twin with you; its field.twin.yaml is the
 # twin when no file is given. The flows hub is the hosted one in cloud/hub.remote (`just
-# cloud-remote`) when there is one, else the local one in cloud/hub.local (`just cloud`). A build
-# keeps watching web/src while it runs, and an open editor reloads itself with each new build.
+# cloud-remote`) when there is one, else the local one in cloud/hub.local (`just cloud local`);
+# `just cloud disable` turns it off. A build keeps watching web/src while it runs, and an open
+# editor reloads itself with each new build.
 editor *args: web
     for f in cloud/hub.local cloud/hub.remote; do if [ -f $f ]; then set -a; . ./$f; set +a; fi; done; pnpm --dir web exec vite build --watch --logLevel error & trap "kill $! 2>/dev/null" EXIT; uv run --project bindings/python --with "huggingface_hub>=0.24" agrotwin serve --web web/dist --cache ~/.cache/agrotwin --console ~/agrotwin {{args}}
 
-# The flows hub (`cloud/`): Supabase in Docker, where twins are kept private or public, found,
-# rated and commented on. Writes its address and public key to cloud/hub.local, which
-# `just editor` reads. Sign in with Google needs a Google client (cloud/README.md).
-cloud:
-    cd cloud && supabase start
-    cd cloud && supabase status -o env | sed -n 's/^API_URL="*\([^"]*\)"*$/AGROTWIN_CLOUD_URL=\1/p; s/^ANON_KEY="*\([^"]*\)"*$/AGROTWIN_CLOUD_KEY=\1/p' > hub.local
-    @echo "Flows hub on $(sed -n 's/^AGROTWIN_CLOUD_URL=//p' cloud/hub.local); now: just editor"
+# The flows hub (sign in with Google, share flows), on by default. `just cloud enable|disable`
+# turns it on or off for this computer's editor and installed app (~/agrotwin/cloud.yaml, read on
+# each page load: reload the editor); `just cloud` says which. `just cloud local` starts the hub
+# of `cloud/` (Supabase in Docker) and writes its address and public key to cloud/hub.local,
+# which `just editor` reads. Sign in with Google needs a Google client (cloud/README.md).
+cloud what="status":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    file="${AGROTWIN_HOME:-$HOME/agrotwin}/cloud.yaml"
+    case "{{what}}" in
+      enable|disable)
+        mkdir -p "$(dirname "$file")"
+        [ "{{what}}" = enable ] && on=true || on=false
+        printf 'enabled: %s\n' "$on" > "$file"
+        echo "flows hub {{what}}d ($file); reload the editor";;
+      status)
+        if grep -qs '^enabled: *false' "$file"; then echo "off ($file): just cloud enable"
+        else
+          for f in cloud/hub.local cloud/hub.remote; do if [ -f $f ]; then set -a; . ./$f; set +a; fi; done
+          echo "on: ${AGROTWIN_CLOUD_URL:-the hub the installed app carries}; just cloud disable turns it off"
+        fi;;
+      local)
+        cd cloud && supabase start
+        supabase status -o env | sed -n 's/^API_URL="*\([^"]*\)"*$/AGROTWIN_CLOUD_URL=\1/p; s/^ANON_KEY="*\([^"]*\)"*$/AGROTWIN_CLOUD_KEY=\1/p' > hub.local
+        echo "Flows hub on $(sed -n 's/^AGROTWIN_CLOUD_URL=//p' hub.local); now: just editor";;
+      *) echo "just cloud: {{what}}? use enable, disable, status or local" >&2; exit 2;;
+    esac
 
 # Points the editor at a hosted flows hub (a Supabase project with cloud/supabase/migrations
 # applied): its address and its publishable (public) key, written to cloud/hub.remote, which
@@ -99,11 +120,11 @@ cloud-remote url key:
     printf 'AGROTWIN_CLOUD_URL=%s\nAGROTWIN_CLOUD_KEY=%s\n' "{{url}}" "{{key}}" > cloud/hub.remote
     @echo "Flows hub on {{url}}; now: just editor"
 
-# Who may see and change what in the flows hub: the database's tests (pgTAP; needs `just cloud`).
+# Who may see and change what in the flows hub: the database's tests (pgTAP; needs `just cloud local`).
 cloud-test:
     cd cloud && supabase test db
 
-# Stops the flows hub; its data stays in Docker's volumes for the next `just cloud`.
+# Stops the local flows hub; its data stays in Docker's volumes for the next `just cloud local`.
 cloud-stop:
     cd cloud && supabase stop
 

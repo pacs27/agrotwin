@@ -307,10 +307,10 @@ export function FlowsHub({ state, careful }: Props) {
 
 function NotSetUp() {
   return (
-    <Alert color="gray" variant="light" radius="lg" icon={<IconWorld size={20} />} title="The flows hub is not running here">
+    <Alert color="gray" variant="light" radius="lg" icon={<IconWorld size={20} />} title="The flows hub is off here">
       <Text size="sm">
-        Everyone's flows, ratings and comments come from the hub. Start it, then the editor with it (see{" "}
-        <Code>cloud/README.md</Code>): <Code>just cloud</Code> and <Code>just editor</Code>. The examples below work without it.
+        Everyone's flows, ratings and comments come from the hub. Turn it on in a terminal with <Code>agrotwin cloud enable</Code>{" "}
+        (<Code>just cloud enable</Code> in a checkout) and reload this page. The examples below work without it.
       </Text>
     </Alert>
   );

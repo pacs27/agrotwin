@@ -13,7 +13,7 @@ from pathlib import Path
 
 import yaml
 
-from . import _native, functions, home, hub, models, plugin_set
+from . import _native, cloud, functions, home, hub, models, plugin_set
 from . import plugins as plugins_
 from .console import workspace
 from .runner import CHECK, Runner, token_from_env
@@ -90,6 +90,16 @@ def main(argv: list[str] | None = None) -> int:
         "install", help="turn on a plugin this build carries (packages from pip, git or HF: later)"
     )
     install.add_argument("name", help="the plugin, as `agrotwin plugin list` names it")
+    hub_ = commands.add_parser(
+        "cloud", help="the flows hub (sign in with Google, share flows): on, off, or which one"
+    )
+    hub_.add_argument(
+        "action",
+        nargs="?",
+        default="status",
+        choices=("status", "enable", "disable"),
+        help=f"status (default), enable or disable (written to {cloud.file()})",
+    )
     space = commands.add_parser(
         "workspace", help="make a folder where a coding assistant builds twins"
     )
@@ -156,6 +166,8 @@ def main(argv: list[str] | None = None) -> int:
         return _app(args)
     if args.command == "plugin":
         return _plugin(args)
+    if args.command == "cloud":
+        return _cloud(args)
     if args.command == "workspace":
         print(
             f"{workspace(args.folder)}: type `codex`, `claude` or another assistant there to build a twin"
@@ -273,6 +285,24 @@ def _plugin(args) -> int:
     except ValueError as e:
         print(f"agrotwin plugin: {e}", file=sys.stderr)
         return 2
+    return 0
+
+
+def _cloud(args) -> int:
+    try:
+        if args.action != "status":
+            cloud.set_enabled(args.action == "enable")
+        where = cloud.where()
+        on = cloud.enabled()
+    except ValueError as e:
+        print(f"agrotwin cloud: {e}", file=sys.stderr)
+        return 2
+    if where:
+        print(f"on: flows hub at {where['url']} (reload the editor to see it)")
+    elif on:
+        print("on, but this agrotwin names no hub: set AGROTWIN_CLOUD_URL and AGROTWIN_CLOUD_KEY")
+    else:
+        print(f"off ({cloud.file()}); `agrotwin cloud enable` turns it on")
     return 0
 
 

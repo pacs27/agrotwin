@@ -70,7 +70,7 @@ export function reopen(): boolean {
  * (`AGROTWIN_CLOUD_URL`), whose Google sign in is the one used. */
 export async function connectDrive(): Promise<void> {
   const c = await connect();
-  if (!c) throw new Error("connecting Google Drive uses the flows hub's Google sign in: start the editor with a hub (`just cloud`, then `just editor`)");
+  if (!c) throw new Error("connecting Google Drive uses the flows hub's Google sign in: turn the hub on (`agrotwin cloud enable`), then reload");
   try {
     sessionStorage.setItem(AGAIN, "1");
   } catch {

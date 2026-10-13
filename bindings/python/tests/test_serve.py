@@ -13,7 +13,7 @@ from pathlib import Path
 
 import agrotwin
 import pytest
-from agrotwin import serve
+from agrotwin import cloud, serve
 
 EXAMPLES = Path(__file__).resolve().parents[3] / "examples"
 GRID = {"crs": "EPSG:32630", "resolution": "10m", "bbox": [500000, 4200000, 500030, 4200020]}
@@ -934,10 +934,16 @@ def test_the_flows_hub_reads_and_writes_twins_of_the_folder(server, tmp_path, mo
     assert e.value.code == 401
 
     # Where the hub is: only when the server names it, and only its public key.
+    monkeypatch.setattr(cloud, "BUILT_IN", tmp_path / "no-hub.env")
     monkeypatch.delenv("AGROTWIN_CLOUD_URL", raising=False)
     assert call(server, "/api/cloud") == (200, {})
     monkeypatch.setenv("AGROTWIN_CLOUD_URL", "http://127.0.0.1:54421/")
     monkeypatch.setenv("AGROTWIN_CLOUD_KEY", "anon")
     assert call(server, "/api/cloud") == (200, {"url": "http://127.0.0.1:54421", "key": "anon"})
+    # Turned off, the editor sees none.
+    monkeypatch.setattr(cloud, "file", lambda: tmp_path / "cloud.yaml")
+    cloud.set_enabled(False)
+    assert call(server, "/api/cloud") == (200, {})
+    cloud.set_enabled(True)
     monkeypatch.setenv("AGROTWIN_CLOUD_URL", "file:///etc")
     assert call(server, "/api/cloud") == (200, {})

@@ -37,6 +37,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
+      - name: The flows hub the app signs in to (repository variables; the key is the public one)
+        run: printf 'AGROTWIN_CLOUD_URL=%s\nAGROTWIN_CLOUD_KEY=%s\n' "${{ vars.AGROTWIN_CLOUD_URL }}" "${{ vars.AGROTWIN_CLOUD_KEY }}" > cloud/hub.remote
       - uses: docker/setup-buildx-action@v3
       - name: Wheel
         run: docker buildx build --target wheel --output dist .
@@ -53,6 +55,8 @@ jobs:
     runs-on: macos-14  # the wheel says this macOS or newer, from Homebrew's GDAL built for it
     steps:
       - uses: actions/checkout@v5
+      - name: The flows hub the app signs in to (repository variables; the key is the public one)
+        run: printf 'AGROTWIN_CLOUD_URL=%s\nAGROTWIN_CLOUD_KEY=%s\n' "${{ vars.AGROTWIN_CLOUD_URL }}" "${{ vars.AGROTWIN_CLOUD_KEY }}" > cloud/hub.remote
       - name: GDAL, GEOS and the tools
         run: brew install cmake gdal geos pkgconf
       - uses: actions/setup-node@v5

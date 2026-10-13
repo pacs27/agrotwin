@@ -48,8 +48,8 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
     POST /api/twins/write {name, text, replace?}
                                   writes a twin from the flows hub as `name` of that folder, as
                                   the engine writes it (409 when it is there, unless `replace`)
-    GET  /api/cloud               the flows hub's address and public key (`AGROTWIN_CLOUD_URL`,
-                                  `AGROTWIN_CLOUD_KEY`), or `{}`
+    GET  /api/cloud               the flows hub's address and public key, or `{}` when it is
+                                  off (`agrotwin cloud disable`) or there is none
     PUT  /api/draft    {graph, file?, dirty?, selected?}
                                   what the editor shows now, saved or not (kept in memory only),
                                   so the console's assistant sees the page the user sees
@@ -126,7 +126,7 @@ from urllib.parse import unquote, urlsplit
 
 import yaml
 
-from . import _native, hub, links, plugin_set
+from . import _native, cloud, hub, links, plugin_set
 from . import models as models_
 from . import plugins as plugins_
 from .console import Console, workspace
@@ -613,14 +613,13 @@ class Server(ThreadingHTTPServer):
         return {**self.twins(None), "name": path.name, "text": canonical}
 
     def cloud(self, _body) -> dict:
-        """Where the flows hub is (`AGROTWIN_CLOUD_URL`) and its public key
-        (`AGROTWIN_CLOUD_KEY`, the anon key every visitor uses; never the service key), or
-        `{}` when this server names none. The editor talks to it directly."""
-        url = os.environ.get("AGROTWIN_CLOUD_URL", "").strip().rstrip("/")
-        key = os.environ.get("AGROTWIN_CLOUD_KEY", "").strip()
-        if not url or not key or urlsplit(url).scheme not in ("http", "https"):
-            return {}
-        return {"url": url, "key": key}
+        """Where the flows hub is and its public key (the anon key every visitor uses; never
+        the service key), or `{}` when it is off or there is none (`cloud.where`). The editor
+        talks to it directly."""
+        try:
+            return cloud.where()
+        except ValueError as e:
+            raise BadRequest(str(e), f"edit or remove {cloud.file()}") from e
 
     def new_twin(self, body) -> dict:
         """Makes `name`, a twin not yet in the twin file's folder, the twin file: empty until

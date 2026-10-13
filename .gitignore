@@ -9,6 +9,7 @@ secrets/
 CLAUDE.local.md
 cloud/hub.local
 cloud/hub.remote
+bindings/python/python/agrotwin/hub.env
 
 # --- Rust ---
 target/

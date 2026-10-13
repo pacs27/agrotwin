@@ -34,20 +34,36 @@ fails with `AT409` and writes nothing (two computers saving the same flow); `res
 saves version `n`'s text again. A version is the twin's text, a few kB compressed, so a long
 history costs little; results never go to the cloud.
 
-## Run it
+## On or off
+
+The installed app talks to the project's hosted hub out of the box: sign in with Google and share
+flows, nothing to set up. The wheel carries the hub's address and publishable key as
+`agrotwin/hub.env`, copied from `cloud/hub.remote` when it is built (`bindings/python/wheel.py`;
+the release workflow writes that file from the repository variables `AGROTWIN_CLOUD_URL` and
+`AGROTWIN_CLOUD_KEY`). One command turns it off or on again, for the editor and the app alike
+(`~/agrotwin/cloud.yaml`, read on each page load):
+
+```
+agrotwin cloud disable   # just cloud disable, in a checkout
+agrotwin cloud enable    # just cloud enable
+agrotwin cloud           # which hub, or off
+```
+
+Off wins over everything; on, `AGROTWIN_CLOUD_URL` and `AGROTWIN_CLOUD_KEY` (the public anon key,
+never the service key) name another hub than the built-in one, and **Flows** says how to turn it
+on when there is none.
+
+## Run it locally
 
 Needs Docker and the Supabase CLI (`brew install supabase/tap/supabase`).
 
 ```
-just cloud        # starts it (ports 54421-54429), writes cloud/hub.local
+just cloud local  # starts it (ports 54421-54429), writes cloud/hub.local
 just editor       # the editor, with the hub (reads cloud/hub.local)
 just cloud-test   # the database's tests
 just cloud-stop   # stops it; the data stays for the next start
 ```
-
-`agrotwin serve` tells the editor where the hub is from `AGROTWIN_CLOUD_URL` and
-`AGROTWIN_CLOUD_KEY` (the public anon key, never the service key); without them **Flows** says how
-to start it. Studio (the database's own UI) is at http://127.0.0.1:54423.
+ Studio (the database's own UI) is at http://127.0.0.1:54423.
 
 ## Sign in with Google
 
@@ -61,7 +77,7 @@ to start it. Studio (the database's own UI) is at http://127.0.0.1:54423.
    SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET=<client secret>
    ```
 
-3. `just cloud-stop && just cloud`. Google sends people back to the editor (`site_url` and
+3. `just cloud-stop && just cloud local`. Google sends people back to the editor (`site_url` and
    `additional_redirect_urls` in `supabase/config.toml`: http://127.0.0.1:8765 and the Vite dev
    server).
 
