@@ -81,6 +81,7 @@ pub mod trigger;
 pub mod twin;
 pub mod units;
 pub mod view;
+pub mod wasm;
 pub mod zones;
 
 /// Version of the engine crate, as reported to every binding.

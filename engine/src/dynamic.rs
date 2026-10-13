@@ -405,11 +405,11 @@ impl Library {
     }
 }
 
-fn leak(s: &str) -> &'static str {
+pub(crate) fn leak(s: &str) -> &'static str {
     Box::leak(s.to_string().into_boxed_str())
 }
 
-fn leak_str(v: &Value) -> &'static str {
+pub(crate) fn leak_str(v: &Value) -> &'static str {
     leak(v.as_str().unwrap_or_default())
 }
 
@@ -417,7 +417,7 @@ fn leak_opt(v: &Value) -> Option<&'static str> {
     v.as_str().map(leak)
 }
 
-fn leak_list(v: &Value) -> &'static [&'static str] {
+pub(crate) fn leak_list(v: &Value) -> &'static [&'static str] {
     let list: Vec<&'static str> = v
         .as_array()
         .map(|a| a.iter().map(leak_str).collect())
@@ -984,7 +984,7 @@ pub fn library_in(folder: &Path) -> Option<PathBuf> {
 }
 
 /// Loads every plugin in `dir`, each in a folder of its own (`<dir>/<name>/`), in the order of
-/// their names. A folder with no library yet (a crate not built) is an error with a `fix`; a
+/// their names: a shared library, else a WebAssembly module ([`crate::wasm`]). A folder with no library yet (a crate not built) is an error with a `fix`; a
 /// missing `dir` is no plugin at all.
 pub fn load_dir(dir: &Path) -> Vec<Result<&'static dyn Native, String>> {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -1002,10 +1002,11 @@ pub fn load_dir(dir: &Path) -> Vec<Result<&'static dyn Native, String>> {
     folders.sort();
     folders
         .iter()
-        .map(|folder| match library_in(folder) {
-            Some(lib) => load(&lib),
-            None => Err(format!(
-                "the plugin folder {} holds no library; fix: build it (`cargo build --release` in it)",
+        .map(|folder| match (library_in(folder), crate::wasm::module_in(folder)) {
+            (Some(lib), _) => load(&lib),
+            (None, Some(module)) => crate::wasm::load(&module),
+            (None, None) => Err(format!(
+                "the plugin folder {} holds no library or WebAssembly module; fix: build it (`cargo build --release` in it), or put its `.wasm` in it",
                 folder.display()
             )),
         })

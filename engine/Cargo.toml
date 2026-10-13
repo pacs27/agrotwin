@@ -17,9 +17,18 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Plugins read from a folder at start ([`dynamic`]): a shared library each.
 libloading = "0.8"
+# Plugins in WebAssembly ([`wasm`]): an interpreter that gives a module nothing but its inputs,
+# with a budget of work per call and a cap on its memory. Its portable dispatch runs in a loop on
+# any build; the default one needs tail calls that an unoptimized build does not make, and
+# overflows the stack there.
+wasmi = { version = "2", features = ["portable-dispatch"] }
 # A maintained fork of serde_yaml (unsafe-libyaml, its parser, is unmaintained: RUSTSEC-2024-0449).
 serde_yaml_ng = { package = "serde_norway", version = "0.9" }
 ort = { version = "=2.0.0-rc.13", optional = true }
+
+[dev-dependencies]
+# Test modules written in the WebAssembly text format.
+wat = "1"
 
 [lints]
 workspace = true

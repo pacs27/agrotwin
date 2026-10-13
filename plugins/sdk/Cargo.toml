@@ -1,0 +1,23 @@
+[package]
+name = "agrotwin-plugin"
+description = "Writing agrotwin ops as a WebAssembly module: a plugin that runs in the engine's sandbox, with nothing but its inputs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+# Nothing of the engine: a plugin is built for `wasm32-unknown-unknown` and talks to the engine
+# through JSON and buffers of values (`src/lib.rs`).
+[dependencies]
+serde_json = "1"
+
+# An example plugin, built as the engine's tests read it:
+#   cargo build -p agrotwin-plugin --example basics --release --target wasm32-unknown-unknown
+[[example]]
+name = "basics"
+crate-type = ["cdylib"]
+
+[lints]
+workspace = true

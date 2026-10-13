@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["engine", "engine/gdal-io", "plugins/epanet", "plugins/aquacrop", "plugins/gee", "plugins/drone", "plugins/whitebox", "cli", "bindings/python"]
+members = ["engine", "engine/gdal-io", "plugins/epanet", "plugins/aquacrop", "plugins/gee", "plugins/drone", "plugins/whitebox", "plugins/sdk", "cli", "bindings/python"]
 
 [workspace.package]
 version = "0.0.0"
@@ -15,3 +15,17 @@ unsafe_code = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# The WebAssembly interpreter is slow unoptimized (a plugin's budget of work takes seconds), so it
+# is built optimized in test and debug builds too.
+[profile.dev.package.wasmi]
+opt-level = 3
+
+[profile.dev.package.wasmi_core]
+opt-level = 3
+
+[profile.dev.package.wasmi_ir]
+opt-level = 3
+
+[profile.dev.package.wasmparser]
+opt-level = 3

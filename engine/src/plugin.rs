@@ -441,6 +441,14 @@ const RESERVED: &[&str] = &[
     "whitebox",
 ];
 
+/// Whether namespace `ns` is the engine's, a known plugin's or an installed plugin's, so a plugin
+/// read from a WebAssembly module ([`crate::wasm`]) may not put its ops in it.
+pub(crate) fn taken_namespace(ns: &str) -> bool {
+    RESERVED.contains(&ns)
+        || KNOWN.iter().any(|k| k.namespaces.contains(&ns))
+        || natives().iter().any(|n| n.info().namespaces.contains(&ns))
+}
+
 /// The plugin ops a session knows besides the built-in ones. A new registry already holds the
 /// connectors built into the engine ([`crate::connectors`]).
 #[derive(Clone)]
