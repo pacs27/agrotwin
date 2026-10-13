@@ -15,3 +15,7 @@ bindings/python/python/agrotwin/*.so
 secrets
 data
 cache
+# The installer and launcher, so editing them does not rebuild the engine.
+install.cmd
+packaging
+Dockerfile

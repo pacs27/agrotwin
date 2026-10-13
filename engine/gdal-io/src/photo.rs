@@ -158,7 +158,8 @@ fn write_gray<T: Copy + Into<f64>>(
             height as c_int,
             1,
             if eight {
-                sys::GDALDataType::GDT_UInt8
+                // Unsigned 8 bit: `GDT_Byte` before GDAL 3.11, `GDT_UInt8` after.
+                sys::GDALFindDataType(8, 0, 0, 0)
             } else {
                 sys::GDALDataType::GDT_UInt16
             },

@@ -5,6 +5,14 @@ Agronomic digital twins built on **layers**: data with a variable, units, spatia
 > **Everything is a variable, at a place and a time.**
 > You ask for variables; the system works out how to get, align and compute them.
 
+**Install** (Windows, with [Docker Desktop](https://www.docker.com/products/docker-desktop/) running), from this folder:
+
+```
+install.cmd
+```
+
+Then `agrotwin` opens the editor in your browser, on your folder `%USERPROFILE%\agrotwin`. Running `install.cmd` again updates it.
+
 Supporting documents:
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the engine, language-independent (Twin IR + Rust + plugins).

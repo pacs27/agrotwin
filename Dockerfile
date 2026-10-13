@@ -41,9 +41,10 @@ COPY --from=build /dist/ /
 # a seccomp profile that lets bubblewrap make its sandbox.
 FROM python:3.12-slim-trixie AS app
 # libexpat is one of the libraries manylinux expects every Linux to have, so the wheel does not
-# carry it; a slim image lacks it.
+# carry it; a slim image lacks it. socat lets the launcher `install.cmd` installs reach
+# `agrotwin app`, which listens only on the container's 127.0.0.1 (its console is a shell).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends bubblewrap libexpat1 \
+ && apt-get install -y --no-install-recommends bubblewrap libexpat1 socat \
  && rm -rf /var/lib/apt/lists/*
 RUN --mount=from=build,source=/dist,target=/dist pip install --no-cache-dir /dist/*.whl
 RUN useradd --create-home agrotwin

@@ -9,3 +9,4 @@
 *.jpg   binary
 *.proto text
 *.lock  -diff
+*.cmd   text eol=crlf
