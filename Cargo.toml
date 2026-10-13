@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["engine", "engine/gdal-io", "plugins/epanet", "plugins/aquacrop", "plugins/gee", "plugins/drone", "cli", "bindings/python"]
+members = ["engine", "engine/gdal-io", "plugins/epanet", "plugins/aquacrop", "plugins/gee", "plugins/drone", "plugins/whitebox", "cli", "bindings/python"]
 
 [workspace.package]
 version = "0.0.0"

@@ -12,6 +12,8 @@ fn main() {
     agrotwin_gee::install();
     #[cfg(feature = "gdal")]
     agrotwin_drone::install();
+    #[cfg(feature = "gdal")]
+    agrotwin_whitebox::install();
     let Some(path) = std::env::args().nth(1) else {
         eprintln!("usage: twin-check <graph.yaml>");
         std::process::exit(2);

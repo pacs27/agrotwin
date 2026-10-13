@@ -19,6 +19,7 @@ dependencies = [
  "agrotwin-engine",
  "agrotwin-epanet",
  "agrotwin-gee",
+ "agrotwin-whitebox",
  "serde",
  "serde_json",
 ]
@@ -82,7 +83,16 @@ dependencies = [
  "agrotwin-engine",
  "agrotwin-epanet",
  "agrotwin-gee",
+ "agrotwin-whitebox",
  "pyo3",
+ "serde_json",
+]
+
+[[package]]
+name = "agrotwin-whitebox"
+version = "0.0.0"
+dependencies = [
+ "agrotwin-engine",
  "serde_json",
 ]
 

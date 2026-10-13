@@ -15,6 +15,8 @@ fn main() {
     agrotwin_gee::install();
     #[cfg(feature = "gdal")]
     agrotwin_drone::install();
+    #[cfg(feature = "gdal")]
+    agrotwin_whitebox::install();
     let doc = describe(&Catalog::builtin(), &Arc::new(Registry::new()));
     println!("{doc}");
 }

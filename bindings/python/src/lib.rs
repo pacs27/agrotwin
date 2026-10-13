@@ -1620,6 +1620,8 @@ const BUNDLED: &[(&str, fn())] = &[
     ("gee", agrotwin_gee::install),
     #[cfg(feature = "gdal")]
     ("drone", agrotwin_drone::install),
+    #[cfg(feature = "gdal")]
+    ("whitebox", agrotwin_whitebox::install),
 ];
 
 /// Turns the native plugins on and off: exactly `names` are installed (a plugin that needs

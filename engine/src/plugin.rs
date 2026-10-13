@@ -103,6 +103,13 @@ pub const KNOWN: &[PluginInfo] = &[
         renamed: &[],
     },
     PluginInfo {
+        name: "whitebox",
+        version: "0.0.0",
+        description: "A curated set of WhiteboxTools as ops: terrain, flow paths, surface models, filters, radar speckle and classes, run in the geolibre program.",
+        namespaces: &["whitebox"],
+        renamed: &[],
+    },
+    PluginInfo {
         name: "gee",
         version: "0.0.0",
         description: "Google Earth Engine's public catalog as a source, read with the user's own Earth Engine account: ERA5-Land, CHIRPS, MODIS evapotranspiration, or any image collection and band.",
@@ -431,6 +438,7 @@ const RESERVED: &[&str] = &[
     "soil",
     "aquacrop",
     "drone",
+    "whitebox",
 ];
 
 /// The plugin ops a session knows besides the built-in ones. A new registry already holds the

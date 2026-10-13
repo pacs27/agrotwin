@@ -18,6 +18,8 @@ fn main() {
     agrotwin_gee::install();
     #[cfg(feature = "gdal")]
     agrotwin_drone::install();
+    #[cfg(feature = "gdal")]
+    agrotwin_whitebox::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [path, list] = args.as_slice() else {
         eprintln!("usage: twin-triggers <graph.yaml> <triggers as JSON>");

@@ -83,6 +83,8 @@ fn main() {
     agrotwin_gee::install();
     #[cfg(feature = "gdal")]
     agrotwin_drone::install();
+    #[cfg(feature = "gdal")]
+    agrotwin_whitebox::install();
     let mut args = std::env::args().skip(1);
     let Some(path) = args.next() else { usage() };
     let mut options = Options::default();

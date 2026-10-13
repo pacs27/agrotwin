@@ -1,7 +1,15 @@
 # plugins
 
-Native plugins (invariant 8): `aquacrop`, `drone`, `epanet`, `gee` are crates linked into the CLI and the
-Python binding; `python` is the in-process runtime.
+Native plugins (invariant 8): `aquacrop`, `drone`, `epanet`, `gee`, `whitebox` are crates linked into
+the CLI and the Python binding; `python` is the in-process runtime.
+
+`whitebox` carries a curated set of WhiteboxTools as `whitebox/<tool>@1` ops (terrain, flow paths,
+surface models, filters, radar speckle, classes), each a raster in and a raster out. The tools are
+not linked: they run in the `geolibre` program ([opengeos/geolibre-rust](https://github.com/opengeos/geolibre-rust),
+version 1.6), which the user installs apart, because part of the code it links is under the AGPL.
+Put `geolibre` on the `PATH` or set `AGROTWIN_GEOLIBRE` to it; without it a `whitebox/*` node still
+adds, and fails when computed with a `fix` that says where to get it. Its tests that run tools are
+skipped when it is missing.
 
 A plugin can also live outside this repository and be read from a folder at start
 (`engine/src/dynamic.rs`): a Rust crate built as a shared library that ends with
