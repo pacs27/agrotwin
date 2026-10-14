@@ -1,7 +1,6 @@
 import zipfile
 
 import pytest
-
 from agrotwin import wasm
 
 

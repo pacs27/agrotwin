@@ -20,4 +20,5 @@
 - [Design](DESIGN.md): variables, layers, domains, connectors, models and the twin.
 - [Architecture](ARCHITECTURE.md): the engine, the Twin IR, the planner, the cache and plugins.
 - [Sharing](SHARING.md): sharing flows and models, and how it stays safe.
+- [Writing plugins](WRITING_PLUGINS.md), [sharing plugins](SHARING_PLUGINS.md) and [native plugins in the Docker image](NATIVE_PLUGINS_DOCKER.md).
 - [Roadmap](ROADMAP.md) and [execution plan](EXECUTION_PLAN.md): what comes next, step by step.
