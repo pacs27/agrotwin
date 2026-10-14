@@ -15,10 +15,10 @@ Then `agrotwin` opens the editor in your browser, on your folder `%USERPROFILE%\
 
 Supporting documents:
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the engine, language-independent (Twin IR + Rust + plugins).
-- [docs/ROADMAP.md](docs/ROADMAP.md): the implementation phases.
-- [docs/EXAMPLES.md](docs/EXAMPLES.md): step-by-step examples with the Python API.
-- [docs/SHARING.md](docs/SHARING.md): sharing flows and models on HuggingFace, serverless and running locally.
+- [ARCHITECTURE.md](ARCHITECTURE.md): the engine, language-independent (Twin IR + Rust + plugins).
+- [ROADMAP.md](ROADMAP.md): the implementation phases.
+- [EXAMPLES.md](EXAMPLES.md): step-by-step examples with the Python API.
+- [SHARING.md](SHARING.md): sharing flows and models on HuggingFace, serverless and running locally.
 
 This document explains **how it would be done**, top to bottom:
 
@@ -1105,7 +1105,7 @@ tw.optimal_schedule = optimize_schedule(tw.schedule, cost=tw.power_price.price, 
 
 It is the same pattern as a database: **query → logical plan → optimization → physical plan → execution**.
 
-**The API is the IR, not a library.** All the semantics (units, alignment, validation, optimization) live in a single engine written in Rust. The SDKs only build the graph, so adding JS, Rust or another language does not duplicate logic. Details in [§12.8](#128-language-independent-engine) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+**The API is the IR, not a library.** All the semantics (units, alignment, validation, optimization) live in a single engine written in Rust. The SDKs only build the graph, so adding JS, Rust or another language does not duplicate logic. Details in [§12.8](#128-language-independent-engine) and [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ### 12.2 The graph
 
@@ -1198,7 +1198,7 @@ Rules:
 - **Declared portability.** Each plugin declares what it needs (`requires: python>=3.11`). A twin with a Python `@layerfn` opened from JS fails in `plan()` with a `fix`, not halfway through execution. The default portable path is text rules and ONNX models.
 - **Verified parity.** A common suite (`tests/conformance/`: IR + inputs + expected output) that every binding passes in CI.
 
-More detail in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+More detail in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ---
 
@@ -1337,7 +1337,7 @@ agrotwin/
 
 ## 15. Roadmap
 
-Each phase ends with a real case working. The control plane is Rust from phase 1; what starts in Python are the heavy kernels, as plugins. Details in [docs/ROADMAP.md](docs/ROADMAP.md).
+Each phase ends with a real case working. The control plane is Rust from phase 1; what starts in Python are the heavy kernels, as plugins. Details in [ROADMAP.md](ROADMAP.md).
 
 | Phase | Goal | Content |
 |---|---|---|
@@ -1346,7 +1346,7 @@ Each phase ends with a real case working. The control plane is Rust from phase 1
 | **2 · Models** | Plug-and-play AI | `twin-model.yaml` card compatible with STAC MLM, native ONNX plugin, `pixel`/`detection`/`points` adapters, `train()` with spatial CV, `push()` to HF. **Cases 11.2 and 11.4** |
 | **3 · Live twin** | From script to system | `.twin.yaml` ⇄ IR, content-addressed cache, incremental recomputation, scenarios, triggers, `modbus`/`isoxml`. **Case 11.3** |
 | **3b · Irrigation networks** | Agronomy + hydraulics | `Network` domain, `.on()`, network generators and EPANET, per-sector scheduling. **Case 11.5** |
-| **4 · Sharing** | Upload, rate and reuse without a server | flows with a typed signature, `search`/`run`/`publish`/`review` CLI, HuggingFace as registry, static catalog, local `agrotwin mcp`. See [docs/SHARING.md](docs/SHARING.md) |
+| **4 · Sharing** | Upload, rate and reuse without a server | flows with a typed signature, `search`/`run`/`publish`/`review` CLI, HuggingFace as registry, static catalog, local `agrotwin mcp`. See [SHARING.md](SHARING.md) |
 | **5 · Multilanguage and agents** | The same twin from anywhere | JS and WASM bindings, optional gRPC/Arrow Flight server, WASM plugins, web node editor. **Conformance in Python, JS and WASM** |
 | **6 · Performance** | Scale | profile real cases; hot kernels, fusion and temporal operators to Rust; distributed executors; GPU |
 

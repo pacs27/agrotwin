@@ -195,8 +195,8 @@ def test_proto_kind_matches_schema_kind(proto):
 # --- documentation must not drift from the schema -----------------------------------------
 
 
-def test_readme_twin_yaml_block_validates():
-    readme = (HERE.parent / "README.md").read_text()
+def test_design_twin_yaml_block_validates():
+    readme = (HERE.parent / "docs" / "DESIGN.md").read_text()
     blocks = [
         b for b in readme.split("```yaml\n")[1:] if b.lstrip().startswith("# grove.twin.yaml")
     ]

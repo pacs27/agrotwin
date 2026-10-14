@@ -6,4 +6,4 @@ Declarative agronomic digital twin. Data are **layers** (variable, units, domain
 
 A twin is a graph of single-purpose nodes (Twin IR, serialized as `.twin.yaml`) executed by one Rust engine; the Python, JS, CLI and web clients are thin layers over it.
 
-Design in `README.md` and `docs/`; build order in `docs/EXECUTION_PLAN.md`. Run `just check` before every commit. Everything in the repo is written in English.
+Design in `docs/DESIGN.md` and `docs/` (`README.md` is the landing page); build order in `docs/EXECUTION_PLAN.md`. Run `just check` before every commit. Everything in the repo is written in English.
