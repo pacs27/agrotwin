@@ -143,8 +143,14 @@ git clone https://github.com/pacs27/agrotwin.git && cd agrotwin && ./install.sh
 git clone https://github.com/pacs27/agrotwin.git && cd agrotwin && install.cmd
 ```
 
-Now type `agrotwin`. The editor opens at http://127.0.0.1:8765 on your folder `~/agrotwin`,
-which holds your twins, flows and functions. To update, run the installer again. The first build
+Then open it:
+
+```sh
+agrotwin
+```
+
+The editor opens at http://127.0.0.1:8765 on your folder `~/agrotwin`, which holds your twins,
+flows and functions. To update, run the installer again. The first build
 takes a while because it compiles the engine.
 
 <details>
