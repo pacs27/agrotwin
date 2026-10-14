@@ -67,7 +67,7 @@ conformance:
 # The example plugin in WebAssembly (`plugins/sdk/examples/basics.rs`), which the engine's tests
 # run: built with rustup's toolchain of `rust-toolchain.toml` (a Homebrew Rust has no wasm target).
 wasm-example:
-    if r="$(command -v rustup || ls "$HOME/.cargo/bin/rustup" 2>/dev/null)"; then t="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"; "$r" target add --toolchain "$t" wasm32-unknown-unknown >/dev/null 2>&1 || true; "$r" run "$t" cargo build -q -p agrotwin-plugin --example basics --release --target wasm32-unknown-unknown --target-dir target/wasm; else echo "no rustup: the example WASM plugin is not built and its test is skipped"; fi
+    if r="$(command -v rustup || ls "$HOME/.cargo/bin/rustup" 2>/dev/null)"; then t="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"; "$r" target add --toolchain "$t" wasm32-unknown-unknown >/dev/null 2>&1 || true; "$r" run "$t" cargo build -q -p agrotwin-plugin --example basics --example demo --release --target wasm32-unknown-unknown --target-dir target/wasm; else echo "no rustup: the example WASM plugin is not built and its test is skipped"; fi
 
 # Builds every plugin crate in the plugins folder (`AGROTWIN_PLUGINS`, else ~/agrotwin/plugins):
 # each `<name>/Cargo.toml` as a shared library the CLI and the binding load at start.
