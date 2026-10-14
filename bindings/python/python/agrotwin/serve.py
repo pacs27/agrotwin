@@ -8,6 +8,10 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
     POST /api/add      {graph}    the spec of every node and the twin's triggers, endpoints, scenarios and scene
                                   canonical, and each group described as an op, or the first error
     POST /api/units    {like}     the units a layer in `like` converts to (of describe's choices)
+    POST /api/next     {graph, node}
+                                  the steps worth adding after `node` (an id or `id.output`), best
+                                  first, ranked by what the examples, the folder's twins and the
+                                  flows read after the same op
     POST /api/plan     {graph}    the steps the engine would run, without reading data
     POST /api/run      {graph, want?, inputs?, scenario?}  values of the wanted layers, at every time
     POST /api/output   {graph, layer, format, series?, options?, inputs?, scenario?}
@@ -273,6 +277,9 @@ class Server(ThreadingHTTPServer):
         # Where the shared models of `uses:` come from (`agrotwin.hub`); HuggingFace when `None`.
         self.store = store
         self.flow_errors = load_flows(self.plugins, flows or [], store)
+        self.flow_folders = [Path(f) for f in flows or []]
+        # The twins `POST /api/next` learns from, read again only when a file changes.
+        self._history: dict[Path, tuple[float, dict | None]] = {}
         # The user's models (`agrotwin.models`), in the palette of every twin; none when `None`.
         self.models = Path(models) if models is not None else None
         self.model_errors = models_.load(self.plugins, self.models, store) if self.models else []
@@ -341,6 +348,36 @@ class Server(ThreadingHTTPServer):
 
     def units(self, body) -> list:
         return _native.unit_choices(str(_field(body, "like")))
+
+    def next_steps(self, body) -> list:
+        graph = _field(body, "graph")
+        return _native.next(graph, str(_field(body, "node")), self._history_graphs(), self.plugins)
+
+    def _history_graphs(self) -> list[dict]:
+        """The examples, the twins of the twin file's folder and the flows, as graphs: what the
+        steps suggested after a node are ranked by. A file that does not parse is left out."""
+        files = list(self._examples())
+        if self.twin is not None:
+            files += sorted(self._twin_file().parent.glob("*.twin.yaml"))
+        for folder in self.flow_folders:
+            files += sorted(Path(folder).expanduser().glob("*.twin.yaml"))
+        out = []
+        for path in dict.fromkeys(files):
+            try:
+                stamp = path.stat().st_mtime
+            except OSError:
+                continue
+            kept = self._history.get(path)
+            if kept is None or kept[0] != stamp:
+                try:
+                    got = yaml.safe_load(path.read_text())
+                except (OSError, yaml.YAMLError, UnicodeDecodeError):
+                    got = None
+                kept = (stamp, got if isinstance(got, dict) else None)
+                self._history[path] = kept
+            if kept[1] is not None:
+                out.append(kept[1])
+        return out
 
     def add(self, body) -> dict:
         graph = _field(body, "graph")
@@ -994,6 +1031,7 @@ _ROUTES = {
     ("GET", "/api/describe"): Server.describe,
     ("POST", "/api/add"): Server.add,
     ("POST", "/api/units"): Server.units,
+    ("POST", "/api/next"): Server.next_steps,
     ("POST", "/api/plan"): Server.plan,
     ("POST", "/api/run"): Server.run,
     ("POST", "/api/restart"): Server.restart,

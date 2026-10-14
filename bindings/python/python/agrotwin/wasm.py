@@ -13,6 +13,7 @@ import json
 import os
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 
 from . import _native, cloud, home, plugin_set
@@ -104,15 +105,78 @@ def fetch(sha: str, hub: dict | None = None) -> tuple[str, bytes]:
     return str(rows[0]["name"]), data
 
 
+LIBRARIES = (".dylib", ".so", ".dll")
+
+
+def pack(name: str, out: Path | None = None, where: Path | None = None) -> Path:
+    """Zips the native plugin `name` (its built library, found as the engine finds it) into
+    `<name>.zip`, ready for `agrotwin plugin add`. Sources, `target/` and history stay out."""
+    folder_ = (where or folder()) / name
+    if not folder_.is_dir():
+        raise ModuleError(f"no plugin {name} in {folder_.parent}", "give a folder name there")
+    found = [p for p in sorted(folder_.iterdir()) if p.suffix in LIBRARIES]
+    found = found or [
+        p for p in sorted((folder_ / "target" / "release").glob("*")) if p.suffix in LIBRARIES
+    ]
+    if not found:
+        raise ModuleError(
+            f"{folder_} has no built library",
+            f"build it first: `cargo build --release` in {folder_}",
+        )
+    out = out or Path(f"{name}.zip")
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for lib in found:
+            z.write(lib, f"{name}/{lib.name}")
+    return out
+
+
+def _add_zip(path: Path, where: Path | None = None) -> dict:
+    """Unpacks a native plugin zip (`<name>/<library>`) into the plugins folder."""
+    dest = where or folder()
+    try:
+        z = zipfile.ZipFile(path)
+    except zipfile.BadZipFile as e:
+        raise ModuleError(
+            f"{path} is not a zip", "give a zip made by `agrotwin plugin pack`"
+        ) from e
+    with z:
+        names = [n for n in z.namelist() if not n.endswith("/")]
+        tops = {n.split("/")[0] for n in names}
+        if len(tops) != 1 or any("/" not in n for n in names):
+            raise ModuleError(
+                f"{path} must hold one folder with the plugin",
+                "make it with `agrotwin plugin pack`",
+            )
+        name = tops.pop()
+        if name in ("", ".", "..") or "\\" in name:
+            raise ModuleError(f"`{name}` is not a plugin name", "rename the folder in the zip")
+        target = (dest / name).resolve()
+        for n in names:
+            inside = (dest / n).resolve()
+            if target not in inside.parents or inside.suffix not in LIBRARIES:
+                raise ModuleError(
+                    f"{path} holds `{n}`, which is not a library of {name}",
+                    "a plugin zip holds only its .dylib/.so/.dll",
+                )
+        target.mkdir(parents=True, exist_ok=True)
+        for n in names:
+            (dest / n).write_bytes(z.read(n))
+    return {"name": name, "restart": True}
+
+
 def add(plugins: _native.Plugins, what: str, hub: dict | None = None) -> dict:
-    """Installs a module from a `.wasm` file or, given `sha256:<hex>`, from the flows hub."""
+    """Installs a module from a `.wasm` file or, given `sha256:<hex>`, from the flows hub; a
+    `.zip` is a native plugin (`pack`), read at the next start."""
     if what.strip().lower().startswith("sha256:"):
         _, data = fetch(what, hub)
     else:
         path = Path(what).expanduser()
         if not path.is_file():
             raise ModuleError(
-                f"{path} is not a file", "give a module's .wasm file or its sha256:<hex>"
+                f"{path} is not a file",
+                "give a module's .wasm or a plugin's .zip, or a sha256:<hex>",
             )
+        if path.suffix.lower() == ".zip":
+            return _add_zip(path)
         data = path.read_bytes()
     return install(plugins, data)

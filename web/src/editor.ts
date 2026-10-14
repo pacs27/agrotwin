@@ -190,6 +190,8 @@ export interface Hooks {
   pick(id: string): void;
   /** Node `id` was double-clicked: a group opens. */
   open(id: string): void;
+  /** A wire from step `from` (or one of its outputs) dropped on no node, at `client` on the page. */
+  loose(from: string, client: Point): void;
 }
 
 export type Point = { x: number; y: number };
@@ -837,6 +839,12 @@ export class Editor {
       const point = document.elementFromPoint(e.clientX, e.clientY);
       const under = point?.closest(".port.in") as SVGGElement | null;
       const onto = (under ?? point?.closest(".node")) as SVGGElement | null;
+      const base = d.from.split(".")[0];
+      const step = this.view.graph.nodes.find((n) => n.id === base);
+      if (!onto && step && !isSide(d.from) && !isCard(d.from) && !isSetting(step.op)) {
+        this.render(this.view);
+        return this.hooks.loose(d.from, { x: e.clientX, y: e.clientY });
+      }
       if (onto && (isSide(d.from) || isSide(onto.dataset.node))) {
         if (onto.dataset.node !== d.from) return this.hooks.side(d.from, onto.dataset.node!, under ? Number(under.dataset.slot) : undefined);
       } else if (onto && (isCard(d.from) || isCard(onto.dataset.node))) {

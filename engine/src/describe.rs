@@ -3328,8 +3328,9 @@ fn model_op(id: &str, manifest: &crate::plugin::Manifest, card: &crate::model::M
     }
 }
 
-/// The whole document, for the catalog and the plugins given.
-pub fn describe(catalog: &Catalog, plugins: &Arc<Registry>) -> Value {
+/// Every op a graph may use with `plugins`, as [`describe`] lists them: built in, connectors,
+/// plugins', flows', with what a palette needs to place and hide them.
+pub fn ops(plugins: &Arc<Registry>) -> Vec<Op> {
     let mut ops: Vec<Op> = builtin_ops().to_vec();
     ops.extend(plugins.ids().iter().filter_map(|id| plugin_op(plugins, id)));
     // An op of several outputs is no plugin of its own: it is there when its source's are.
@@ -3379,6 +3380,12 @@ pub fn describe(catalog: &Catalog, plugins: &Arc<Registry>) -> Value {
     for op in ops.iter_mut().filter(|o| o.tags.is_empty()) {
         op.tags = TAGS.iter().find(|t| t.0 == op.op).map_or(&[], |t| t.1);
     }
+    ops
+}
+
+/// The whole document, for the catalog and the plugins given.
+pub fn describe(catalog: &Catalog, plugins: &Arc<Registry>) -> Value {
+    let ops = self::ops(plugins);
     let variables: Vec<Value> = catalog
         .iter()
         .map(|v| {

@@ -87,6 +87,33 @@ def test_units_are_offered_by_what_a_layer_converts_to(server):
     ]["choices"]
 
 
+FIELD = {
+    "type": "Polygon",
+    "coordinates": [[[-4.8, 37.9], [-4.79, 37.9], [-4.79, 37.91], [-4.8, 37.91], [-4.8, 37.9]]],
+}
+
+
+def test_next_steps_are_ranked_by_what_the_folder_s_twins_read(server, tmp_path):
+    field = {"id": "f", "op": "core/shape@1", "params": {"geometry": FIELD}}
+    dem = {"id": "dem", "op": "copernicus/dem@2", "inputs": ["f"]}
+    # A step further on that is wrong does not keep the steps before it from being suggested.
+    bad = {"id": "bad", "op": "core/mul@1", "inputs": ["dem"]}
+    graph = {"ir": "agrotwin/1", "nodes": [field, dem, bad]}
+    (tmp_path / "hills.twin.yaml").write_text(
+        "ir: agrotwin/1\nnodes:\n"
+        "  - {id: f, op: core/shape@1}\n"
+        "  - {id: dem, op: copernicus/dem@2, inputs: [f]}\n"
+        "  - {id: s, op: core/slope@1, inputs: [dem]}\n"
+    )
+    status, steps = call(server, "/api/next", {"graph": graph, "node": "f"})
+    assert status == 200 and steps[0]["op"] == "copernicus/dem@2"
+    assert steps[0]["from"] == "f" and steps[0]["why"] == "Comes after Polygons in one twin."
+    status, steps = call(server, "/api/next", {"graph": graph, "node": "dem"})
+    assert status == 200 and steps[0]["op"] == "core/slope@1" and steps[0]["named"]
+    status, answer = call(server, "/api/next", {"graph": graph})
+    assert status == 400 and "node" in answer["error"]["detail"]
+
+
 def test_a_run_answers_values_and_what_it_computed(server):
     status, answer = call(
         server, "/api/run", {"graph": graph(), "want": ["kc"], "inputs": {"ndvi": NDVI}}

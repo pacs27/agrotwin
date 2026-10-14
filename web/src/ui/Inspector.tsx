@@ -35,7 +35,7 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import { useState } from "react";
-import type { Geometry, OpDoc, Param, Spec } from "../api";
+import type { Geometry, NextStep, OpDoc, Param, Spec } from "../api";
 import type { SceneEntry } from "../scene3d";
 import { shapeWords } from "../shapes";
 import { PALETTES, portColor, stopsOf } from "../colors";
@@ -47,6 +47,7 @@ import { multiline, placeholder, read, show, widgetOf } from "../params";
 import { addClasses, addNext, addSideAfter, answerAt, change, enterGroup, unwireSetting, drawField, fresh, loadField, paletteOf, remove, retitleGroup, run, select, setPalette, showDocs, showStep, SIDES, splitFlow, status, type State } from "../store";
 import { CommitArea, CommitInput, CommitProse } from "./fields";
 import { ParamControl } from "./ParamControl";
+import { useSuggested } from "./suggested";
 import { CodeEditor, PythonView } from "./CodeEditor";
 import { CardPanel, HttpIn, isLive, MAPPED } from "./Http";
 import { EngineAlert, Prose } from "./Prose";
@@ -121,6 +122,9 @@ function ResultCard({ id, state }: { id: string; state: State }) {
 /** The steps that can come after this node, added already connected to it. */
 function NextSteps({ n, state }: { n: IrNode; state: State }) {
   const doc = state.describe;
+  const suggested = useSuggested(n.id, state.graph)
+    .map((s) => ({ step: s, op: doc?.ops.find((o) => o.op === s.op) }))
+    .filter((s): s is { step: NextStep; op: OpDoc } => !!s.op);
   if (!doc || !state.specs[n.id]) return null;
   const shape = givesShapeOut(state.ops.get(opKey(n)), state.specs[n.id]);
   const order = (o: OpDoc) => doc.sectors.findIndex((x) => x.key === o.sector);
@@ -128,7 +132,21 @@ function NextSteps({ n, state }: { n: IrNode; state: State }) {
   const outs = shape ? [] : [...OUTPUTS, ...OUT_CARDS.filter((c) => outFits(c.format, state.specs[n.id])).map((c) => ({ key: c.format, title: c.title, what: `Answers at a URL while the twin runs with ${c.what}.`, add: (id: string) => () => answerAt(id, c.format) }))];
   if (!ops.length && !outs.length) return null;
   const sectors = doc.sectors.filter((s) => ops.some((o) => o.sector === s.key));
+  const pick = (s: { step: NextStep; op: OpDoc }) => (s.op.op === "core/reclassify@2" ? void addClasses(s.step.from) : addNext(s.step.from, s.op));
+  const label = (o: OpDoc) => (o.family && !o.title.includes(o.family) ? `${o.title} · ${o.family}` : o.title);
   return (
+    <Stack gap={6}>
+      {suggested.length > 0 && (
+        <Group gap={6}>
+          {suggested.slice(0, 3).map((s) => (
+            <Tooltip key={s.op.op} label={s.step.why} withArrow openDelay={300}>
+              <Button size="compact-sm" variant="light" leftSection={<Box className="op-dot" style={{ background: sectorColor(s.op.sector) }} />} onClick={() => pick(s)}>
+                {label(s.op)}
+              </Button>
+            </Tooltip>
+          ))}
+        </Group>
+      )}
     <Menu position="bottom-start" width="target" shadow="md" withinPortal>
       <Menu.Target>
         <Button variant="default" fullWidth leftSection={<IconPlus size={15} />} justify="flex-start">
@@ -136,6 +154,15 @@ function NextSteps({ n, state }: { n: IrNode; state: State }) {
         </Button>
       </Menu.Target>
       <Menu.Dropdown mah={420} style={{ overflowY: "auto" }}>
+        {suggested.length > 0 && <Menu.Label>Suggested</Menu.Label>}
+        {suggested.map((s) => (
+          <Menu.Item key={`next:${s.op.op}`} leftSection={<Box className="op-dot" style={{ background: sectorColor(s.op.sector) }} />} onClick={() => pick(s)}>
+            <Text size="sm">{label(s.op)}</Text>
+            <Text size="xs" c="dimmed" lineClamp={1}>
+              {s.step.from === n.id ? s.step.why : `Reads ${s.step.from}. ${s.step.why}`}
+            </Text>
+          </Menu.Item>
+        ))}
         {sectors.map((s) => (
           <Box key={s.key}>
             <Menu.Label>{s.title}</Menu.Label>
@@ -147,7 +174,7 @@ function NextSteps({ n, state }: { n: IrNode; state: State }) {
                   leftSection={<Box className="op-dot" style={{ background: sectorColor(o.sector) }} />}
                   onClick={() => (o.op === "core/reclassify@2" ? void addClasses(n.id) : addNext(n.id, o))}
                 >
-                  <Text size="sm">{o.family && !o.title.includes(o.family) ? `${o.title} · ${o.family}` : o.title}</Text>
+                  <Text size="sm">{label(o)}</Text>
                   <Text size="xs" c="dimmed" lineClamp={1}>
                     {plain(o.help || o.summary)}
                   </Text>
@@ -166,6 +193,7 @@ function NextSteps({ n, state }: { n: IrNode; state: State }) {
         ))}
       </Menu.Dropdown>
     </Menu>
+    </Stack>
   );
 }
 

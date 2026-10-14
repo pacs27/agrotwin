@@ -1913,3 +1913,12 @@ body {
 .drive-row:hover {
   background: var(--mantine-color-default-hover);
 }
+
+/* A step offered where a wire was dropped on no node. */
+.drop-row {
+  border-radius: 6px;
+}
+.drop-row:hover,
+.drop-row:focus-visible {
+  background: var(--mantine-color-default-hover);
+}

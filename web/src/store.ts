@@ -157,6 +157,8 @@ export const state = {
   inside: [] as Level[],
   /** The output on show of each node of several outputs, when the user chose one (else its first). */
   outputOnShow: {} as Record<string, string>,
+  /** A wire dropped on no node: the steps that can read it are offered where it was dropped. */
+  dropMenu: undefined as { from: string; client: Point } | undefined,
 };
 
 /** The outputs of node `id`, when its op has several (`sentinel2/l2a@2`: one per band). */
@@ -457,6 +459,7 @@ export const editor = new Editor(
     param: (from, to) => dropSetting(from, to),
     pick: (id) => pick(id),
     open: (id) => void enterGroup(id),
+    loose: (from, client) => openDropMenu(from, client),
   },
   remember,
 );
@@ -987,9 +990,30 @@ export async function runAll(): Promise<void> {
   }
 }
 
+/** Offers the steps that can read `from` at `client`, where a wire from it was dropped. */
+export function openDropMenu(from: string, client: Point): void {
+  state.dropMenu = { from, client };
+  emit();
+}
+
+export function closeDropMenu(): void {
+  state.dropMenu = undefined;
+  emit();
+}
+
+/** A node of `op` reading the wire dropped on no node, placed where it was dropped. */
+export function addAtDrop(op: OpDoc, from?: string): void {
+  const drop = state.dropMenu;
+  if (!drop) return;
+  state.dropMenu = undefined;
+  addNext(from ?? drop.from, op, editor.dropAt(drop.client));
+}
+
 /** A node of `op` after `from`, already reading it, placed to its right. */
 export function addNext(from: string, op: OpDoc, place?: Point, params?: Record<string, unknown>): string | undefined {
-  const fromNode = state.graph.nodes.find((n) => n.id === from);
+  // `from` is a node, or one output of a node of several (`s2.nir`), placed where its node is.
+  const base = from.split(".")[0];
+  const fromNode = state.graph.nodes.find((n) => n.id === base);
   const shape = givesShapeOut(state.ops.get(fromNode ? opKey(fromNode) : ""), state.specs[from]);
   const done = addAfter(state.graph, from, op, shape, { ...starting(op, new Date()), ...params });
   if (typeof done === "string") {
@@ -997,7 +1021,7 @@ export function addNext(from: string, op: OpDoc, place?: Point, params?: Record<
     return undefined;
   }
   const [graph, id] = done;
-  const at = editor.at.get(from) ?? { x: 0, y: 0 };
+  const at = editor.at.get(base) ?? { x: 0, y: 0 };
   const taken = (y: number) => [...editor.at.values()].some((p) => Math.abs(p.x - (at.x + GAP_X)) < 40 && Math.abs(p.y - y) < 60);
   let y = at.y;
   while (taken(y)) y += 90;

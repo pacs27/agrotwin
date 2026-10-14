@@ -257,11 +257,27 @@ export interface Resources {
   kept: string | null;
 }
 
+/** A step worth adding after a node (`POST /api/next`), reading `from` on its first input. */
+export interface NextStep {
+  op: string;
+  title: string;
+  sector: string;
+  /** The node, or one output of a node of several (`s2.nir`). */
+  from: string;
+  /** How many of the examples, twins and flows read the node's op this way. */
+  seen: number;
+  /** Whether its first input is named for the node's variable (`elevation` after a DEM). */
+  named?: boolean;
+  why: string;
+}
+
 export const api = {
   describe: () => call<Describe>("GET", "/api/describe"),
   add: (graph: Graph) => call<Added>("POST", "/api/add", { graph }),
   /** The units a layer in `like` converts to, of describe's `units.choices`. */
   units: (like: string) => call<UnitChoice[]>("POST", "/api/units", { like }),
+  /** The steps worth adding after `node`, best first. */
+  next: (graph: Graph, node: string) => call<NextStep[]>("POST", "/api/next", { graph, node }),
   output: (graph: Graph, layer: string, format: string, series: boolean, scenario?: string, options?: Record<string, unknown>) =>
     call<{ files: string[]; report: Report }>("POST", "/api/output", { graph, layer, format, series, scenario, options }),
   /** The values of `want` at every time (a summary's one value per zone, time after time). */

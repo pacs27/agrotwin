@@ -92,5 +92,9 @@ describe("a new step", () => {
     };
     expect(starting(source, new Date("2026-10-04T12:00:00Z"))).toEqual({ start: "2026-09-04", end: "2026-10-04" });
     expect(starting(op("core/expr@1", { min: 1, max: null, names: ["layer"] }), new Date())).toEqual({});
+    // A date that may also be written relative to now (`now-P30D`) is a date too.
+    const either = { anyOf: [{ format: "date-time" }, { pattern: "^now(-P.+)?$" }], type: "string" };
+    const relative = { ...source, params: source.params.map((p) => (p.name === "resolution" ? p : { ...p, schema: either })) };
+    expect(starting(relative, new Date("2026-10-04T12:00:00Z"))).toEqual({ start: "2026-09-04", end: "2026-10-04" });
   });
 });

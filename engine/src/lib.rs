@@ -41,6 +41,7 @@ pub mod model;
 pub mod narrow;
 pub mod nasapower;
 mod near;
+pub mod next;
 pub mod notify;
 #[cfg(feature = "onnx")]
 pub mod onnx;

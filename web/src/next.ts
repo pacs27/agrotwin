@@ -2,7 +2,7 @@
 // values where values go), and the input it goes into. The inspector offers them as next steps,
 // added already connected, so a twin is built by clicking, without dragging links.
 
-import type { OpDoc, Spec } from "./api";
+import type { OpDoc, Param, Spec } from "./api";
 import { fitsSlot } from "./editor";
 import { addNode, connect, type Graph } from "./graph";
 import { givesShape, isShape } from "./shapes";
@@ -29,6 +29,12 @@ export function nextOps(ops: OpDoc[], shape: boolean): OpDoc[] {
 
 const DAY_MS = 86_400_000;
 
+/** Whether a param's schema takes a date: `format: date-time`, alone or as one of its `anyOf`. */
+function isDate(schema: Param["schema"]): boolean {
+  const anyOf = Array.isArray(schema?.anyOf) ? (schema.anyOf as { format?: unknown }[]) : [];
+  return schema?.format === "date-time" || anyOf.some((s) => s?.format === "date-time");
+}
+
 /**
  * The values a new node starts with, so it works as soon as it is added: a source's period is the
  * last 30 days (the dates show in the inspector, to change). Only what the op needs and has no
@@ -38,7 +44,7 @@ export function starting(op: OpDoc, today: Date): Record<string, unknown> {
   const day = (d: Date) => d.toISOString().slice(0, 10);
   const out: Record<string, unknown> = {};
   for (const p of op.params) {
-    if (!p.required || p.default !== undefined || p.schema?.format !== "date-time") continue;
+    if (!p.required || p.default !== undefined || !isDate(p.schema)) continue;
     if (p.name === "start") out.start = day(new Date(today.getTime() - 30 * DAY_MS));
     if (p.name === "end") out.end = day(today);
   }

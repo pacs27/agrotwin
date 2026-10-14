@@ -92,11 +92,18 @@ def main(argv: list[str] | None = None) -> int:
     install.add_argument("name", help="the plugin, as `agrotwin plugin list` names it")
     add = steps.add_parser(
         "add",
-        help="install a plugin in WebAssembly, from its .wasm or by its hash from the flows hub",
+        help="install a plugin: a .wasm, a native plugin's .zip, or a hash from the flows hub",
     )
     add.add_argument(
-        "module", help="a .wasm file, or `sha256:<hex>` as a twin's `modules:` names it"
+        "module",
+        help="a .wasm file, a .zip made by `plugin pack`, or `sha256:<hex>` as a twin's "
+        "`modules:` names it",
     )
+    pack = steps.add_parser(
+        "pack", help="zip a native plugin you built, to hand to someone for `plugin add`"
+    )
+    pack.add_argument("name", help="the plugin's folder in the plugins folder")
+    pack.add_argument("--out", help="the zip to write (<name>.zip)")
     hub_ = commands.add_parser(
         "cloud", help="the flows hub (sign in with Google, share flows): on, off, or which one"
     )
@@ -279,12 +286,26 @@ def _app(args) -> int:
 
 
 def _plugin(args) -> int:
+    if args.action == "pack":
+        try:
+            out = wasm.pack(args.name, Path(args.out) if args.out else None)
+        except wasm.ModuleError as e:
+            print(f"agrotwin plugin: {e.detail}; fix: {e.fix}", file=sys.stderr)
+            return 2
+        print(f"{out}: give it to who needs {args.name}; they run `agrotwin plugin add {out.name}`")
+        return 0
     if args.action == "add":
         try:
             got = wasm.add(plugins_.new(), args.module)
         except wasm.ModuleError as e:
             print(f"agrotwin plugin: {e.detail}; fix: {e.fix}", file=sys.stderr)
             return 2
+        if got.get("restart"):
+            print(
+                f"{got['name']} installed in {wasm.folder()}. A native plugin runs with your "
+                "permissions: install only ones from people you trust. Restart agrotwin to load it."
+            )
+            return 0
         print(f"{got['name']} {got['sha256']}: {', '.join(got['ops'])}")
         return 0
     try:

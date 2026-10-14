@@ -10,6 +10,7 @@ import { Inspector } from "./Inspector";
 import { DebugTab } from "./Sides";
 import { Palette } from "./Palette";
 import { PickParam } from "./PickParam";
+import { DropMenu } from "./DropMenu";
 import { StatusBar } from "./StatusBar";
 import { TopBar } from "./TopBar";
 import { Workspace } from "./Workspace";
@@ -65,6 +66,7 @@ export function App() {
         <StatusBar state={state} />
       </AppShell.Footer>
       <PickParam state={state} />
+      <DropMenu state={state} />
     </AppShell>
   );
 }

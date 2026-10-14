@@ -1198,6 +1198,36 @@ fn describe<'py>(
     from_json(py, &doc)
 }
 
+/// The steps worth adding after `node` (an id, or `id.output`) of `graph`, best first:
+/// `[{op, title, sector, from, seen, why}]`, each reading `from` on its first input. `history`
+/// is the twins whose usage ranks them (graphs; one that does not parse is left out).
+#[pyfunction]
+#[pyo3(signature = (graph, node, history=None, plugins=None, most=8))]
+fn next<'py>(
+    py: Python<'py>,
+    graph: &Bound<'py, PyAny>,
+    node: &str,
+    history: Option<Vec<Bound<'py, PyAny>>>,
+    plugins: Option<&Bound<'py, Plugins>>,
+    most: usize,
+) -> PyResult<Bound<'py, PyAny>> {
+    let graph = graph_of(py, graph)?;
+    let graph = graph::normalize_written(&graph).map_err(|e| engine_error(py, &e))?;
+    let registry = registry_of(plugins);
+    let part = agrotwin_engine::next::upstream(&graph, node);
+    let specs = Session::builtin()
+        .with_plugins(registry.clone())
+        .add_graph(&part)
+        .map_err(|e| engine_error(py, &e))?;
+    let history: Vec<Graph> = (history.unwrap_or_default().iter())
+        .filter_map(|g| graph_of(py, g).ok())
+        .collect();
+    let usage = agrotwin_engine::next::Usage::of(&history);
+    let ops = agrotwin_engine::describe::ops(&registry);
+    let got = agrotwin_engine::next::suggest(&ops, &part, &specs, node, &usage, most);
+    from_json(py, &serde_json::to_value(got).unwrap_or(Value::Null))
+}
+
 /// The units a layer in `units` converts to, from the units an editor lists (`describe`'s
 /// `units.choices`): `[{code, title, dimension}]`, empty when `units` does not parse.
 #[pyfunction]
@@ -1769,6 +1799,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(normalized, m)?)?;
     m.add_function(wrap_pyfunction!(plan, m)?)?;
     m.add_function(wrap_pyfunction!(describe, m)?)?;
+    m.add_function(wrap_pyfunction!(next, m)?)?;
     m.add_function(wrap_pyfunction!(unit_choices, m)?)?;
     m.add_function(wrap_pyfunction!(connectors, m)?)?;
     m.add_function(wrap_pyfunction!(output, m)?)?;
