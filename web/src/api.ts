@@ -338,6 +338,8 @@ export const api = {
   /** Installs the plugin in WebAssembly a twin's `modules:` names, fetched from the flows hub by its
    * hash (`sha256:<hex>`); its ops are in the next `describe`. */
   fetchModule: (sha256: string) => call<Module>("POST", "/api/modules/fetch", { sha256 }),
+  /** Installs a plugin in WebAssembly from its bytes (`wasm`, base64); its ops are in the next `describe`. */
+  addModule: (wasm: string) => call<Module>("POST", "/api/modules", { wasm }),
   /** An installed module's bytes (`wasm`, base64), to share it with a flow. */
   readModule: (sha256: string) => call<Module & { wasm: string }>("POST", "/api/modules/read", { sha256 }),
   /** The plugins and whether each is on; `kept` is the file that says. */

@@ -2,9 +2,10 @@
 // `~/agrotwin/plugins.yaml`; the server starts again to load the ops of those that are on, and the
 // page follows it.
 
-import { Badge, Button, Collapse, Group, Modal, SegmentedControl, Stack, Switch, Text, TextInput } from "@mantine/core";
+import { Badge, Button, Collapse, FileButton, Group, Modal, SegmentedControl, Stack, Switch, Text, TextInput } from "@mantine/core";
 import { useEffect, useMemo, useState } from "react";
-import { api, type OpDoc, type PluginDoc } from "../api";
+import { api, ApiError, type OpDoc, type PluginDoc } from "../api";
+import { installPlugin } from "../store";
 import { entries, matching, search, type Filter } from "../pluginLibrary";
 
 async function whenBack(): Promise<boolean> {
@@ -29,9 +30,10 @@ export function PluginsDialog({ opened, onClose }: { opened: boolean; onClose: (
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [open, setOpen] = useState<string | null>(null);
+  const [hash, setHash] = useState("");
+  const [note, setNote] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!opened) return;
+  const load = () => {
     api.describe().then((d) => setOps(d.ops)).catch(() => undefined);
     api
       .plugins()
@@ -40,7 +42,28 @@ export function PluginsDialog({ opened, onClose }: { opened: boolean; onClose: (
         setFile(r.kept);
       })
       .catch((e) => setError(String(e?.error?.detail ?? e)));
+  };
+
+  useEffect(() => {
+    if (opened) load();
   }, [opened]);
+
+  // A plugin in WebAssembly runs sandboxed (it reads nothing but its inputs), so installing one
+  // needs no trust in who made it; its steps are in the palette at once, with no restart.
+  const install = async (what: File | string) => {
+    setBusy("install");
+    setError(null);
+    setNote(null);
+    try {
+      const got = await installPlugin(what);
+      setNote(`Installed ${got.name}: ${got.ops?.length ?? 0} steps, in the palette for every twin.`);
+      setHash("");
+      load();
+    } catch (e) {
+      setError(e instanceof ApiError ? `${e.error.detail} (${e.error.fix[0] ?? ""})` : String(e));
+    }
+    setBusy(null);
+  };
 
   const toggle = async (p: PluginDoc, on: boolean) => {
     setBusy(p.name);
@@ -84,6 +107,26 @@ export function PluginsDialog({ opened, onClose }: { opened: boolean; onClose: (
             { value: "off", label: "Off" },
           ]}
         />
+      </Group>
+      <Group mb="md" wrap="nowrap" align="flex-end">
+        <TextInput
+          style={{ flex: 1 }}
+          label="Install a plugin"
+          description="A .wasm file, or the sha256:… of one in the flows hub."
+          placeholder="sha256:…"
+          value={hash}
+          onChange={(e) => setHash(e.currentTarget.value)}
+        />
+        <Button variant="default" disabled={busy !== null || hash.trim() === ""} onClick={() => void install(hash)}>
+          Install
+        </Button>
+        <FileButton onChange={(f) => f && void install(f)} accept=".wasm,application/wasm">
+          {(props) => (
+            <Button variant="default" disabled={busy !== null} {...props}>
+              Choose .wasm
+            </Button>
+          )}
+        </FileButton>
       </Group>
       <Stack gap="md" mah="55vh" style={{ overflowY: "auto" }}>
         {shown.map(({ plugin: p, ops: own }) => {
@@ -143,7 +186,17 @@ export function PluginsDialog({ opened, onClose }: { opened: boolean; onClose: (
           </Text>
         )}
       </Stack>
-      {busy && (
+      {busy === "install" && (
+        <Text size="sm" mt="md">
+          Installing…
+        </Text>
+      )}
+      {note && (
+        <Text size="sm" c="green" mt="md">
+          {note}
+        </Text>
+      )}
+      {busy && busy !== "install" && (
         <Text size="sm" mt="md">
           Restarting the server…
         </Text>

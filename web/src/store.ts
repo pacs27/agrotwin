@@ -11,6 +11,7 @@ import {
   type Describe,
   type Inside,
   type EngineError,
+  type Module,
   type OpDoc,
   type Report,
   type Spec,
@@ -1209,6 +1210,23 @@ export async function installModule(name: string): Promise<void> {
   } catch (e) {
     status(e instanceof ApiError ? `${e.error.detail} (${e.error.fix[0] ?? ""})` : String(e), "bad");
   }
+}
+
+/**
+ * Installs a plugin in WebAssembly from a `.wasm` file or, given `sha256:<hex>`, from the flows
+ * hub, and puts its ops in the palette with no restart. Throws the server's `ApiError`.
+ */
+export async function installPlugin(what: File | string): Promise<Module> {
+  const got =
+    typeof what === "string"
+      ? await api.fetchModule(what.trim())
+      : await api.addModule(base64(new Uint8Array(await what.arrayBuffer())));
+  const doc = await api.describe();
+  state.describe = doc;
+  state.ops = new Map(doc.ops.map((o) => [o.op, o]));
+  emit();
+  await check();
+  return got;
 }
 
 /** Bytes as base64, in chunks so a large file does not overflow the call stack. */
