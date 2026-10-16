@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
 import sys
 import threading
 import urllib.request
@@ -13,10 +14,11 @@ from pathlib import Path
 
 import yaml
 
-from . import _native, cloud, functions, home, hub, models, plugin_set, wasm
+from . import _native, cloud, functions, home, hub, models, plugin_set, running, tunnel, wasm
 from . import plugins as plugins_
+from . import runs as runs_
 from .console import workspace
-from .runner import CHECK, Runner, token_from_env
+from .runner import CHECK, Runner, run_at, token_from_env
 from .serve import EDITOR, EXAMPLES, OP_DOCS, Server, load_flows
 
 # Where flows installed for every twin live.
@@ -58,7 +60,9 @@ def main(argv: list[str] | None = None) -> int:
     ops.add_argument("query", nargs="?", help="an op (`sentinel2/l2a@2`) or words to search")
     _plugin_args(ops)
     check = commands.add_parser("check", help="check a twin: what each node gives, or the error")
-    check.add_argument("twin", help="the .twin.yaml file to check")
+    check.add_argument(
+        "twin", help="the .twin.yaml file to check, or a run (its folder `runs/<name>`)"
+    )
     _plugin_args(check)
     draft = commands.add_parser(
         "draft",
@@ -123,13 +127,23 @@ def main(argv: list[str] | None = None) -> int:
     run = commands.add_parser(
         "run", help="run a twin as a service: answer its endpoints, tick its triggers"
     )
-    run.add_argument("twin", help="the .twin.yaml file to run")
+    run.add_argument(
+        "twin",
+        help="the .twin.yaml file to run, a run (its folder `runs/<name>`), or a folder: every "
+        f"twin and run open in the editor there, on one port (its {running.FILE})",
+    )
     run.add_argument("--host", default="127.0.0.1", help="address to listen on (127.0.0.1)")
     run.add_argument("--port", type=int, default=8766, help="port (8766; 0 takes a free one)")
     run.add_argument(
         "--token",
         help="a token every request must carry (default: $AGROTWIN_TOKEN); "
         "needed to listen on an address other computers reach",
+    )
+    run.add_argument(
+        "--tunnel",
+        choices=tunnel.PROVIDERS,
+        help="also answer at a public https address through this tunnel program "
+        "(cloudflared, or ngrok with your account); a token is made when none is given",
     )
     run.add_argument("--cache", help="folder where results are kept (~/.cache/agrotwin)")
     run.add_argument("--state", help="file where the triggers' state is kept between restarts")
@@ -165,11 +179,46 @@ def main(argv: list[str] | None = None) -> int:
         metavar="HOST:PORT",
         help="a field device (Modbus) the twin may drive (repeatable; also AGROTWIN_DEVICES)",
     )
+    runs_cmd = commands.add_parser(
+        "runs", help="the runs of a folder: one twin run over several fields, each with its values"
+    )
+    runs_cmd.add_argument(
+        "--folder", default=str(home.HOME), help=f"the folder of twins ({home.HOME})"
+    )
+    _plugin_args(runs_cmd)
+    act = runs_cmd.add_subparsers(dest="action")
+    listed = act.add_parser("list", help="every run, with its twin and values (the default)")
+    listed.add_argument("--twin", help="only the runs of this twin file")
+    new = act.add_parser("new", help="a new run of a twin")
+    new.add_argument("name", help="its name (letters, digits, `_`, `-`)")
+    new.add_argument("--twin", required=True, help="the twin file it runs, in the folder")
+    new.add_argument("--note", help="what the run is (a field, a season)")
+    for one in (new, act.add_parser("set", help="change the values of a run")):
+        if one is not new:
+            one.add_argument("name", help="the run")
+            one.add_argument("--unset", action="append", default=[], metavar="KEY")
+            one.add_argument("--note", help="what the run is (an empty text drops it)")
+            one.add_argument("--triggers", choices=["on", "off"], help="whether its triggers fire")
+        one.add_argument(
+            "values",
+            nargs="*",
+            metavar="KEY=VALUE",
+            help="a setting or shape of the twin (`sowing=2026-03-01`), a param of its flow, or "
+            "`<node>.<param>=<value>`; a value is read as YAML, `@file` reads a file (GeoJSON)",
+        )
+    act.add_parser("show", help="a run's file and what its twin gives with it").add_argument(
+        "name", help="the run"
+    )
+    act.add_parser("rm", help="delete a run, its readings and all").add_argument(
+        "name", help="the run"
+    )
     args = parser.parse_args(argv)
     for line in home.settle():
         print(f"agrotwin: {line}", file=sys.stderr)
     if args.command == "run":
         return _run(args)
+    if args.command == "runs":
+        return _runs(args)
     if args.command == "ops":
         return _ops(args)
     if args.command == "check":
@@ -449,10 +498,17 @@ def _draft(args) -> int:
 def _check(args) -> int:
     """What each node of the twin gives, as the engine infers it without reading data."""
     try:
-        graph = _native.loads(Path(args.twin).read_text())
         plugins = _plugins(args)
-        hub.use(graph, plugins)
+        run = run_at(args.twin)
+        if run is not None:
+            graph = run.bound(plugins)[0]
+        else:
+            graph = _native.loads(Path(args.twin).read_text())
+            hub.use(graph, plugins)
         specs = _native.add(graph, plugins)
+    except runs_.RunError as e:
+        print(f"agrotwin check: {e.detail}\n  fix: {e.fix}", file=sys.stderr)
+        return 2
     except OSError as e:
         print(f"agrotwin check: {e}", file=sys.stderr)
         return 2
@@ -486,13 +542,19 @@ def _functions(args) -> _native.Plugins:
 
 
 def _run(args) -> int:
+    if Path(args.twin).is_dir() and run_at(args.twin) is None:
+        return _run_folder(args)
+    token = args.token or token_from_env()
+    # Requests through a tunnel come from 127.0.0.1: only a token tells them apart.
+    if args.tunnel and not token:
+        token = secrets.token_urlsafe(24)
     try:
         runner = Runner(
             args.twin,
             plugins=_functions(args),
             host=args.host,
             port=args.port,
-            token=args.token or token_from_env(),
+            token=token,
             cache=args.cache,
             state=args.state,
             check=args.check,
@@ -511,21 +573,155 @@ def _run(args) -> int:
     for path, why in runner.flow_errors:
         print(f"skipped flow {path}: {why}", file=sys.stderr)
     endpoints, triggers = graph.get("endpoints", []), graph.get("triggers", [])
+    what = runner.twin.name
+    if runner.run is not None:
+        what = f"the run {runner.run.name} of {what}"
     print(
-        f"agrotwin {_native.version()} running {runner.twin.name} at {runner.url}: "
+        f"agrotwin {_native.version()} running {what} at {runner.url}: "
         f"{len(endpoints)} endpoints, {len(triggers)} triggers (Ctrl-C stops)",
         flush=True,
     )
     for e in endpoints:
         print(f"  {runner.url}/{e['path']}  ({e['layer']}, {e['format']})", flush=True)
+    public = None
+    if args.tunnel:
+        threading.Thread(target=runner.serve_forever, daemon=True).start()
+        try:
+            public = tunnel.open_(args.tunnel, runner.server_address[1])
+        except OSError as e:
+            print(f"agrotwin run: no public address: {e}", file=sys.stderr)
+            runner.shutdown()
+            runner.server_close()
+            return 2
+        print(f"public at {public.url} (every request carries the token)", flush=True)
+        if not args.token and not token_from_env():
+            print(f"  token: {token}", flush=True)
+        for e in endpoints:
+            print(f"  {public.url}/{e['path']}?token={token}", flush=True)
     threading.Thread(target=runner.tick_forever, daemon=True).start()
     try:
-        runner.serve_forever()
+        if public is None:
+            runner.serve_forever()
+        else:
+            threading.Event().wait()
     except KeyboardInterrupt:
         pass
     finally:
+        if public is not None:
+            public.close()
+            runner.shutdown()
         runner.server_close()
     return 0
+
+
+def _run_folder(args) -> int:
+    """The twins open in a folder's editor, on the port they share (one behind a tunnel on its own)."""
+    folder = running.Running(args.twin, plugins=_functions(args), cache=args.cache)
+    load_flows(folder.plugins, [FLOWS, *args.flows])
+    for line in folder.restore():
+        print(f"agrotwin run: {line}", file=sys.stderr)
+    twins = folder.list()
+    if not twins:
+        print(
+            f"agrotwin run: no twin is open in {folder.folder}; open one in the "
+            "editor, or run one file: `agrotwin run field.twin.yaml`",
+            file=sys.stderr,
+        )
+        return 2
+    print(f"agrotwin {_native.version()} running {folder.folder} (Ctrl-C stops)", flush=True)
+    for t in twins:
+        said = "  ".join(w for w in (t.get("url"), t.get("error")) if w)
+        print(f"  {t['file']}  {said}", flush=True)
+    try:
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        folder.close()
+    return 0
+
+
+def _runs(args) -> int:
+    """`agrotwin runs`: list, make, change, show and delete the runs of a folder of twins."""
+    folder, action = Path(args.folder).expanduser(), args.action or "list"
+    try:
+        plugins = _plugins(args)
+        if action == "list":
+            for run in runs_.runs(folder, getattr(args, "twin", None)):
+                e = run.entry()
+                if "error" in e:
+                    print(f"{run.name:<20} {e['error']}")
+                    continue
+                values = ", ".join(f"{k}={_short(v)}" for k, v in e["set"].items())
+                off = "" if e["triggers"] else "  (triggers off)"
+                print(f"{run.name:<20} {e['twin']:<28} {values}{off}")
+            return 0
+        if action == "new":
+            run = runs_.create(
+                folder, args.name, args.twin, _values(args.values), args.note, plugins
+            )
+            print(run.file.read_text(), end="")
+            return 0
+        if action == "set":
+            run = runs_.Run(folder, args.name)
+            fields = {}
+            if args.note is not None:
+                fields["note"] = args.note or None
+            if args.triggers:
+                fields["triggers"] = args.triggers == "on"
+            run.update(_values(args.values), args.unset, plugins, **fields)
+            print(run.file.read_text(), end="")
+            return 0
+        if action == "show":
+            run = runs_.Run(folder, args.name)
+            print(run.file.read_text(), end="")
+            graph, _ = run.bound(plugins)
+            specs = _native.add(graph, plugins)
+            print(f"ok: {run.twin_path().name} with these values, {len(specs)} nodes")
+            return 0
+        if action == "rm":
+            run = runs_.Run(folder, args.name)
+            run.read()  # says when there is none
+            runs_.delete(folder, run.name)
+            print(f"deleted the run {run.name}")
+            return 0
+    except runs_.RunError as e:
+        print(f"agrotwin runs: {e.detail}\n  fix: {e.fix}", file=sys.stderr)
+        return 2
+    except (OSError, ValueError) as e:
+        print(f"agrotwin runs: {e}", file=sys.stderr)
+        return 2
+    except _native.AgrotwinError as e:
+        fix = e.fix if isinstance(e.fix, list) else [e.fix]
+        print(f"{e.code} at {e.where or '/'}: {e.detail}", file=sys.stderr)
+        for f in fix:
+            print(f"  fix: {f}", file=sys.stderr)
+        return 1
+    return 2
+
+
+def _values(pairs: list[str]) -> dict:
+    """`KEY=VALUE` pairs as a run's values: each value read as YAML, `@file` as the file's text
+    read as YAML (a GeoJSON shape)."""
+    out = {}
+    for pair in pairs:
+        key, eq, text = pair.partition("=")
+        if not eq or not key.strip():
+            raise ValueError(f"`{pair}` is not KEY=VALUE")
+        if text.startswith("@"):
+            text = Path(text[1:]).expanduser().read_text()
+        value = yaml.safe_load(text) if text.strip() else ""
+        # A date YAML reads as a date is the text the engine reads.
+        out[key.strip()] = value.isoformat() if hasattr(value, "isoformat") else value
+    return out
+
+
+def _short(value) -> str:
+    """A value on a short line: a shape as its type."""
+    if isinstance(value, dict) and "type" in value:
+        return f"<{value['type']}>"
+    text = json.dumps(value) if not isinstance(value, str) else value
+    return text if len(text) <= 40 else text[:37] + "..."
 
 
 if __name__ == "__main__":

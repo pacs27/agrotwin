@@ -23,6 +23,11 @@ The messages of the triggers (`notify:`, written by the engine) are sent by `agr
 after each tick, with the credentials of the environment it runs in. One that cannot be sent (a
 server down) is kept in the state file and tried again at each tick, for a day.
 
+A run (`agrotwin.runs`: a folder `runs/<name>/` with its `run.yaml`) is served the same way: the
+twin it names with the run's values in place, its readings and imported files in the run's own
+`data/`, its triggers' state of its own, and its triggers silent when the run says
+`triggers: false`. Several runs of one twin, each on its port, are that twin over several fields.
+
 The twin file is read at every request and every tick, so a saved edit is served at once. Its
 `core/input` nodes read `data/<id>.tif` next to it (what the editor's import keeps), so a new
 file there is new data for an `on_new` trigger. Nothing here knows what a layer or a format is:
@@ -51,6 +56,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 from . import _native, home, hub, notify
 from . import plugins as plugins_
+from . import runs as runs_
 from .clock import Clock
 from .mqtt import Subscriber, matches
 from .serve import LOOPBACK, kept_inputs, load_flows
@@ -77,7 +83,10 @@ def is_local(host: str) -> bool:
 
 
 class Runner(ThreadingHTTPServer):
-    """A twin file served and ticked. `port=0` takes a free port (`runner.url` says which).
+    """A twin file, or a run of one (its folder `runs/<name>/` or its `run.yaml`), served and
+    ticked. `port=0` takes a free port (`runner.url` says which); `port=None` listens on none:
+    another server answers for it (`agrotwin.running.Shared`, one port for many twins), at
+    `base_url`.
 
     `cache` is a folder (default `~/.cache/agrotwin`) or an `agrotwin.Cache`; `state` the file
     where the triggers' state is kept between restarts (default: under the cache folder, named
@@ -92,7 +101,7 @@ class Runner(ThreadingHTTPServer):
         self,
         twin: str | Path,
         host: str = "127.0.0.1",
-        port: int = 8766,
+        port: int | None = 8766,
         token: str | None = None,
         cache=None,
         state: str | Path | None = None,
@@ -109,23 +118,36 @@ class Runner(ThreadingHTTPServer):
                 f"`{host}` can be reached from other computers, and the twin has no token; "
                 "give one with `--token` (or `AGROTWIN_TOKEN`), or listen on 127.0.0.1"
             )
-        self.twin = Path(twin).resolve()
+        # A run: the twin it names, with its values in place and its own data and state.
+        self.run = run_at(twin)
+        if self.run is not None:
+            self.twin = self.run.twin_path().resolve()
+        else:
+            self.twin = Path(twin).resolve()
         if not self.twin.is_file():
             raise FileNotFoundError(f"no twin file at {self.twin}")
         folder = home.CACHE
         if cache is None:
             cache = folder
         self.cache = cache if isinstance(cache, _native.Cache) else _native.Cache(str(cache))
+        if self.cache.name is None:
+            # Its entries written down under the twin's name, as the editor's are.
+            self.cache = self.cache.named(
+                self.twin.name.removesuffix(".yaml").removesuffix(".twin")
+            )
         if state is None:
             base = Path(cache) if isinstance(cache, str | Path) else folder
-            name = hashlib.sha256(str(self.twin).encode()).hexdigest()[:16]
-            state = base / "state" / f"{self.twin.stem.removesuffix('.twin')}-{name}.json"
+            what = self.run.dir if self.run is not None else self.twin
+            name = hashlib.sha256(str(what).encode()).hexdigest()[:16]
+            stem = f"run-{self.run.name}" if self.run is not None else self.twin.stem
+            state = base / "state" / f"{stem.removesuffix('.twin')}-{name}.json"
         self.state = Path(state)
         self.token = token
         # A twin file may come from anyone: its triggers write only in its folder and those
         # given, and drive only the devices listed here (`agrotwin_engine::reach`).
         self.allow_write = [
             str(self.twin.parent),
+            *([str(self.run.dir)] if self.run is not None else []),
             *(str(Path(d).resolve()) for d in allow_write or []),
         ]
         self.devices = [*(devices or []), *devices_from_env()]
@@ -141,40 +163,76 @@ class Runner(ThreadingHTTPServer):
         self._poked = False
         self.subscribers: dict[str, Subscriber] = {}
         self._said: dict[str, str] = {}
-        super().__init__((host, port), _Handler)
+        # Without a port of its own, the address of the server that answers for it.
+        self.base_url: str | None = None
+        self._serving = False
+        super().__init__((host, port or 0), _Handler, bind_and_activate=port is not None)
+        self.own_port = port is not None
 
     @property
     def url(self) -> str:
+        if not self.own_port and self.base_url:
+            return self.base_url
         host, port = self.server_address[:2]
         return f"http://{host}:{port}"
 
+    def routes(self) -> set[str]:
+        """The paths the twin answers at (its endpoints) and takes messages at (its webhooks),
+        without the leading `/`."""
+        graph = self.graph()
+        paths = {e["path"] for e in graph.get("endpoints", [])}
+        return paths | {s["path"] for s in _native.live_sources(graph) if "path" in s}
+
     @property
     def data(self) -> Path:
-        """Where the files of `core/input` nodes are: `data/` next to the twin."""
-        return self.twin.parent / "data"
+        """Where the readings of live nodes and the files of `core/input` nodes are: `data/` next
+        to the twin, or the run's own."""
+        return self.run.data if self.run is not None else self.twin.parent / "data"
 
     def graph(self) -> dict:
-        """The twin as it is saved now, every value canonical (its errors raised with a fix)."""
+        """The twin as it is saved now, with the run's values in place for a run, every value
+        canonical (its errors raised with a fix)."""
+        if self.run is not None:
+            # The run may have been pointed at the twin under a new name.
+            self.twin = self.run.twin_path().resolve()
+            return self.run.bound(self.plugins, self.store)[0]
         graph = _native.loads(self.twin.read_text())
         hub.use(graph, self.plugins, self.store)
         return _native.canonical(graph, self.plugins)
 
+    def triggers_on(self) -> bool:
+        """Whether the triggers fire: always for a twin, as its `run.yaml` says for a run."""
+        return self.run is None or bool(self.run.read().get("triggers", True))
+
+    def inputs(self, graph: dict, now: str) -> dict:
+        """The readings and imported files the twin's nodes read at `now`: the run's own, and for
+        a run the files imported into the twin's `data/` that it has none of."""
+        shared = self.twin.parent / "data" if self.run is not None else None
+        return kept_inputs(graph, self.data, now=now, shared=shared)
+
     def start(self, tick: bool = True, listen: bool = True) -> Runner:
         """Serves, with `tick` ticks and with `listen` subscribes to the twin's MQTT topics, on
         background threads (for tests and notebooks); `shutdown()` stops them all."""
-        threading.Thread(target=self.serve_forever, daemon=True).start()
+        if self.own_port:
+            self._serving = True
+            threading.Thread(target=self.serve_forever, daemon=True).start()
         if listen:
             self.listen()
         if tick:
             threading.Thread(target=self.tick_forever, daemon=True).start()
         return self
 
+    def serve_forever(self, poll_interval: float = 0.5) -> None:
+        self._serving = True
+        super().serve_forever(poll_interval)
+
     def shutdown(self) -> None:
         self._stop.set()
         for sub in self.subscribers.values():
             sub.stop()
         self.subscribers = {}
-        super().shutdown()
+        if self._serving:
+            super().shutdown()
 
     # --- what a request asks ----------------------------------------------------------------
 
@@ -187,7 +245,7 @@ class Runner(ThreadingHTTPServer):
             graph,
             path,
             query,
-            kept_inputs(graph, self.data, now=now),
+            self.inputs(graph, now),
             self.plugins,
             now=now,
             cache=self.cache,
@@ -219,7 +277,7 @@ class Runner(ThreadingHTTPServer):
         now = now or self.clock.now()
         return _native.debug_report(
             graph,
-            kept_inputs(graph, self.data, now=now),
+            self.inputs(graph, now),
             self.plugins,
             now=now,
             cache=self.cache,
@@ -251,6 +309,7 @@ class Runner(ThreadingHTTPServer):
         injects = [{**i, "url": f"/api/inject/{k}"} for k, i in enumerate(graph.get("inject", []))]
         return {
             "twin": self.twin.name,
+            **({"run": self.run.name} if self.run is not None else {}),
             "now": now,
             "endpoints": endpoints,
             "triggers": triggers,
@@ -267,7 +326,7 @@ class Runner(ThreadingHTTPServer):
         now = now or self.clock.now()
         with self._tick_lock:
             graph = self.graph()
-            triggers = graph.get("triggers", [])
+            triggers = graph.get("triggers", []) if self.triggers_on() else []
             kept = self._read_state()
             pending = kept.get("pending", [])
             if not triggers and not pending:
@@ -280,7 +339,7 @@ class Runner(ThreadingHTTPServer):
                     triggers,
                     state,
                     now,
-                    kept_inputs(graph, self.data, now=now),
+                    self.inputs(graph, now),
                     self.plugins,
                     cache=self.cache,
                     allow_write=self.allow_write,
@@ -651,6 +710,16 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
+
+
+def run_at(path: str | Path) -> runs_.Run | None:
+    """The run at `path` (its folder `runs/<name>/`, or its `run.yaml`), or `None` for a twin."""
+    path = Path(path).expanduser().resolve()
+    if path.name == runs_.FILE:
+        path = path.parent
+    if not (path / runs_.FILE).is_file() or path.parent.name != runs_.FOLDER:
+        return None
+    return runs_.Run(path.parent.parent, path.name)
 
 
 def devices_from_env() -> list[str]:

@@ -136,6 +136,18 @@ def test_a_run_answers_values_and_what_it_computed(server):
     assert status == 422 and "6 values" in answer["error"]["detail"] and answer["error"]["fix"]
 
 
+def test_progress_says_what_the_runs_under_way_have_done(server):
+    assert call(server, "/api/progress") == (200, {"running": False, "nodes": {}})
+    progress = agrotwin.Progress()
+    agrotwin.run(graph(), {"ndvi": (3, 2, [0.5] * 12, DAYS)}, ["kc"], progress=progress)
+    done = progress.snapshot()
+    assert done["kc"]["computed"] >= 1 and "total" not in done["kc"]
+    # A run's progress is listed only while it goes.
+    with server._following() as p:
+        assert p in server._progress
+    assert call(server, "/api/progress")[1]["running"] is False
+
+
 def test_layers_are_written_under_files(server, tmp_path):
     body = {"graph": graph(), "layer": "kc", "format": "cog", "inputs": {"ndvi": NDVI}}
     status, answer = call(server, "/api/output", body)
@@ -215,6 +227,11 @@ def test_the_editor_s_draft_is_what_the_console_reads_of_its_page(server, tmp_pa
     status, _ = call(server, "/api/draft", headers={"Authorization": "Bearer nope"})
     assert status == 401
     assert not (tmp_path / "field.twin.yaml").exists()
+    # The unsaved work is kept beside the twins, to get it back; once a minute, not at every edit.
+    kept = list((tmp_path / ".history" / "field").glob("*.twin.yaml"))
+    assert len(kept) == 1 and "id: kc, op: core/expr@1" in kept[0].read_text()
+    call(server, "/api/draft", body, method="PUT")
+    assert len(list((tmp_path / ".history" / "field").glob("*.twin.yaml"))) == 1
 
     monkeypatch.setenv("AGROTWIN_URL", server.url)
     monkeypatch.setenv("AGROTWIN_TOKEN", server.token)
@@ -974,3 +991,58 @@ def test_the_flows_hub_reads_and_writes_twins_of_the_folder(server, tmp_path, mo
     cloud.set_enabled(True)
     monkeypatch.setenv("AGROTWIN_CLOUD_URL", "file:///etc")
     assert call(server, "/api/cloud") == (200, {})
+
+
+def test_the_cache_says_what_each_twin_holds_and_clears_it(tmp_path):
+    cache = tmp_path / "cache"
+    s = agrotwin.Server(port=0, twin=tmp_path / "field.twin.yaml", cache=cache).start()
+    try:
+        body = {"graph": graph(), "want": ["kc"], "inputs": {"ndvi": NDVI}}
+        call(s, "/api/run", body)
+        (cache / "state").mkdir(exist_ok=True)
+        (cache / "state" / "t.json").write_text("{}")
+        status, usage = call(s, "/api/cache")
+        assert status == 200 and usage["enabled"] and usage["twin"] == "field"
+        (field,) = usage["twins"]
+        assert field["name"] == "field" and field["entries"] > 0
+        assert field["bytes"] == field["own_bytes"] == usage["bytes"] > 0
+        assert usage["untracked_entries"] == 0 and usage["other"]["state"] == 2
+        status, answer = call(s, "/api/cache/clear", {"twin": "field"})
+        assert status == 200 and answer["cleared"]["bytes"] == field["bytes"]
+        assert answer["usage"]["entries"] == 0 and answer["usage"]["twins"] == []
+        # Computed again, and written down again.
+        _, ran = call(s, "/api/run", body)
+        assert ran["report"]["kc"]["computed"] == 2
+        _, usage = call(s, "/api/cache")
+        assert usage["twins"][0]["entries"] == field["entries"]
+        assert usage["disk_free"] > 0 and usage["disk_total"] >= usage["disk_free"]
+        status, answer = call(s, "/api/cache/clear", {"untracked": True})
+        assert status == 200 and answer["cleared"]["entries"] == 0
+        status, answer = call(s, "/api/cache/clear", {"all": True})
+        assert status == 200 and answer["usage"]["entries"] == 0
+        assert (cache / "state" / "t.json").exists()
+        status, answer = call(s, "/api/cache/clear", {})
+        assert status == 400 and "{all: true}" in answer["error"]["fix"][0]
+    finally:
+        s.shutdown()
+        s.server_close()
+
+
+def test_folders_kept_in_the_cache_open_in_the_file_manager(tmp_path, monkeypatch):
+    opened = []
+    monkeypatch.setattr(serve.subprocess, "Popen", lambda args, **_: opened.append(args[-1]))
+    cache = tmp_path / "cache"
+    (cache / "drone").mkdir(parents=True)
+    s = agrotwin.Server(port=0, cache=cache).start()
+    try:
+        status, answer = call(s, "/api/cache/reveal", {"folder": "drone"})
+        assert status == 200 and opened == [str(cache / "drone")]
+        status, _ = call(s, "/api/cache/reveal", {})
+        assert status == 200 and opened[-1] == str(cache)
+        for bad in ["../etc", "sigpac", ".hidden", 7, "00/x"]:
+            status, answer = call(s, "/api/cache/reveal", {"folder": bad})
+            assert status == 400 and "`other`" in answer["error"]["fix"][0], bad
+        assert len(opened) == 2
+    finally:
+        s.shutdown()
+        s.server_close()

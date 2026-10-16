@@ -47,21 +47,31 @@ fn exe_name() -> &'static str {
     }
 }
 
-/// The program: the one [`ENV`] names, else the first `geolibre` on the `PATH`.
+/// The program: the one [`ENV`] names, else the first `geolibre` on the `PATH`, else the one the
+/// editor's Plugins dialog installs in the user's agrotwin folder (`AGROTWIN_HOME/bin`,
+/// `~/agrotwin/bin`).
 fn locate() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os(ENV).filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(p));
     }
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(exe_name()))
-        .find(|p| p.is_file())
+    let on_path = std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|dir| dir.join(exe_name()))
+            .find(|p| p.is_file())
+    });
+    on_path.or_else(|| {
+        let home = std::env::var_os("AGROTWIN_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("agrotwin")))?;
+        Some(home.join("bin").join(exe_name())).filter(|p| p.is_file())
+    })
 }
 
 fn missing() -> PluginError {
     PluginError::new(
         "the whitebox ops run in the `geolibre` program, and it is not installed",
         format!(
-            "download geolibre {VERSION} for this computer from {DOWNLOAD}, unpack it and put `geolibre` on the PATH, or set {ENV} to where it is"
+            "install it from the editor's Plugins dialog (whitebox, Install), or download geolibre {VERSION} for this computer from {DOWNLOAD}, unpack it and put `geolibre` on the PATH, or set {ENV} to where it is"
         ),
     )
 }

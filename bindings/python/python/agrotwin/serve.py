@@ -13,14 +13,22 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
                                   first, ranked by what the examples, the folder's twins and the
                                   flows read after the same op
     POST /api/plan     {graph}    the steps the engine would run, without reading data
-    POST /api/run      {graph, want?, inputs?, scenario?}  values of the wanted layers, at every time
+    POST /api/run      {graph, want?, inputs?, scenario?, cached_only?}  values of the wanted layers,
+                                  at every time (`cached_only`: from results already kept only)
+    GET  /api/progress            what the runs going on now have done, by node: results
+                                  computed and read from the cache, and the times a timed
+                                  source gives in all (`total`), to follow a long download
     POST /api/output   {graph, layer, format, series?, options?, inputs?, scenario?}
                                   writes the layer (cog, geojson, isoxml, shp, kml) under /files/, of
                                   the graph or of one of its scenarios
-    POST /api/view     {graph, layer, scenario?, inputs?}
+    POST /api/view     {graph, layer, scenario?, inputs?, cached_only?}
                                   the layer as a map draws it: its own pixels (one base64 string
                                   per time, little-endian float32, NaN nodata) and the WGS 84
-                                  corners of its blocks (`agrotwin_engine::view`)
+                                  corners of its blocks (`agrotwin_engine::view`); with
+                                  `cached_only`, only from results already kept (nothing is
+                                  downloaded), else a `NotCached` error; with `preview: n`, only
+                                  its last time, its pixels sampled to at most `n` a side (what a
+                                  node's box draws, a few kilobytes)
     POST /api/load     {text}     `.twin.yaml` text as a graph
     POST /api/dump     {graph}    a graph as canonical `.twin.yaml` text
     POST /api/split    {graph, node}
@@ -37,6 +45,11 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
     GET  /api/twins               the `.twin.yaml` files in the twin file's folder (the workspace
                                   with a console), and which one is open
     POST /api/twins/open  {name}  makes `name`, a file of that folder, the twin file
+    GET  /api/running             the twins of that folder running (`agrotwin.running`): where
+                                  each answers its endpoints and takes readings, on the port
+                                  they share, and the paths two of them both have
+    PUT  /api/running  {name, on} runs the twin file `name` (the editor does as it opens one),
+                                  or stops it (as it closes it)
     POST /api/twins/rename  {from?, to}
                                   renames a file of that folder (default: the one open), which
                                   stays open; `olive grove` names `olive grove.twin.yaml`
@@ -55,11 +68,26 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
     GET  /api/cloud               the flows hub's address and public key, or `{}` when it is
                                   off (`agrotwin cloud disable`) or there is none
     PUT  /api/draft    {graph, file?, dirty?, selected?}
-                                  what the editor shows now, saved or not (kept in memory only),
-                                  so the console's assistant sees the page the user sees
+                                  what the editor shows now, saved or not, so the console's
+                                  assistant sees the page the user sees; unsaved work of a twin
+                                  of the folder is also kept in `.history/<twin>/` (one a minute,
+                                  the last 50) to get a twin lost back
     GET  /api/draft               that, with `at` (when it was sent); `{graph: null}` before any
     GET  /api/twin/stamp          when that file last changed (`null` while there is none), so
                                   the editor reloads it after another program edits it
+    GET  /api/runs                the runs of that folder (`agrotwin.runs`, `runs/<name>/run.yaml`):
+                                  each a twin of it with values of its own
+    POST /api/runs/settable {graph}
+                                  what a run of `graph` sets by a name of its own: its settings,
+                                  the shapes it draws and the params of its `flow:` block
+    POST /api/runs/new {name, twin?, set?, note?, from?}
+                                  makes a run of `twin` (default: the twin open), or a copy of the
+                                  run `from`, its values checked against the twin
+    PUT  /api/runs     {name, set?, note?, triggers?}
+                                  writes the run's values (each in its one spelling, the errors at
+                                  `/set/<key>`), its note and whether its triggers fire
+    POST /api/runs/rename {name, to}  renames a run, its readings with it
+    POST /api/runs/delete {name}  stops a run and deletes it, readings and all
     POST /api/tick     {now?}     ticks the triggers saved in that file once, at `now` (default:
                                   the time it is), and says what fired and when each fires next
     POST /api/import   {id, filename, data}
@@ -74,7 +102,13 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
                                   OneDrive or SharePoint share link, `s3://`, `gs://` or any
                                   `https://` address; `links.py`) and answers its `filename` and
                                   the `ticket` that `/api/import` takes, within a day
-    GET  /api/plugins             the plugins and whether each is on, `{plugins: [...], kept}`
+    GET  /api/plugins             the plugins and whether each is on, `{plugins: [...], kept,
+                                  needs}`: what each needs besides itself (a program, Python
+                                  packages, an account) and whether this computer has it
+    POST /api/plugins/install {name? | all: true}
+                                  installs what plugin `name` needs (`agrotwin.needs`), or with
+                                  `all` turns every plugin on and installs what each needs; the
+                                  server starts again when a plugin was off (`restarting`)
     PUT  /api/plugins {name, enabled}
                                   turns a plugin on or off in ~/agrotwin/plugins.yaml and starts
                                   the server again to load its ops (`restarting`)
@@ -100,6 +134,12 @@ node is. Bodies and answers are JSON; NaN (nodata) travels as `null`.
     GET  /files/<path>            a file written by /api/output
     GET  /<path>                  the web editor (`web`), when there is one
 
+`run` (on `/api/add`, `/api/plan`, `/api/run`, `/api/view`, `/api/output`, `/api/debug` and
+`/api/inject`) names a run of the folder: the graph sent is computed with that run's values in
+place (`_native.bind`), reading the run's own data, so the editor shows a twin over the field of
+one run while the twin is being edited. A run runs with `PUT /api/running {name:
+"runs/<name>", on: true}`.
+
 `inputs` binds `core/input` layers as `agrotwin.run` does: `{id: [width, height, values]}`, or
 with the times of a series as a fourth item. A `core/input` node the request does not bind reads
 the file `/api/import` kept for it, `<id>.tif` in the folder of data: `data/` next to the twin
@@ -115,6 +155,7 @@ folder) is a shell of the user's: it is offered only on a loopback address, and 
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import ipaddress
@@ -139,9 +180,10 @@ from urllib.parse import unquote, urlsplit
 
 import yaml
 
-from . import _native, cloud, hub, links, plugin_set, wasm
+from . import _native, cloud, hub, links, needs, plugin_set, wasm
 from . import models as models_
 from . import plugins as plugins_
+from . import runs as runs_
 from .console import Console, workspace
 
 # The web editor a wheel from `just wheel` carries (a checkout serves `web/dist` with `--web`).
@@ -189,6 +231,21 @@ _INDEX = """<!doctype html>
 (start with <a href="/api/describe">/api/describe</a>).
 Start it with <code>--web &lt;folder&gt;</code> to serve a web editor here.</p>
 """
+
+
+def _preview(view: dict, most: int) -> dict:
+    """A view cut to what a thumbnail needs: its last time, every `k`-th pixel each way so that
+    no side has more than `most` (sampled, not averaged: classes keep their own values)."""
+    import numpy as np
+
+    w, h = view["width"], view["height"]
+    k = max(1, -(-max(w, h) // max(1, most)))
+    last = np.frombuffer(view["values"][-1], dtype="<f4").reshape(h, w)[::k, ::k]
+    out = {**view, "width": last.shape[1], "height": last.shape[0], "preview": True}
+    out["values"] = [np.ascontiguousarray(last).tobytes()]
+    if view.get("times"):
+        out["times"] = view["times"][-1:]
+    return out
 
 
 class BadRequest(Exception):
@@ -299,8 +356,21 @@ class Server(ThreadingHTTPServer):
         # The command line that starts this same server again (`agrotwin serve`/`app` set it),
         # for `/api/restart`; a server started otherwise (tests, notebooks) cannot restart.
         self.relaunch: list[str] | None = None
-        # What the editor shows now, saved or not (`PUT /api/draft`); never written to disk.
+        # What the editor shows now, saved or not (`PUT /api/draft`).
         self.draft: dict = {"graph": None}
+        # When each twin's unsaved work was last kept in `.history/` (`_journal`).
+        self._journaled: dict[str, float] = {}
+        # What the runs going on now have done (`GET /api/progress`), one per request.
+        self._progress: set = set()
+        self._progress_lock = threading.Lock()
+        # The twins of the folder running (`agrotwin.running`), every one open, started again with it.
+        self.running = None
+        if self.twin is not None:
+            from .running import Running  # it imports this module (`runner` reads its helpers)
+
+            self.running = Running(self.twin.parent, self.plugins, self.cache, store)
+            for line in self.running.restore():
+                print(f"agrotwin: {line}", file=sys.stderr)
 
     @property
     def url(self) -> str:
@@ -314,6 +384,8 @@ class Server(ThreadingHTTPServer):
 
     def server_close(self) -> None:
         super().server_close()
+        if getattr(self, "running", None) is not None:
+            self.running.close()
         if self.console is not None:
             self.console.close()
         if hasattr(self, "_tmp"):
@@ -380,7 +452,7 @@ class Server(ThreadingHTTPServer):
         return out
 
     def add(self, body) -> dict:
-        graph = _field(body, "graph")
+        graph = self._graph(body)
         specs = _native.add(graph, self.plugins)
         twin = _native.canonical(graph, self.plugins)
         return {
@@ -393,24 +465,54 @@ class Server(ThreadingHTTPServer):
         }
 
     def plan(self, body) -> dict:
-        return _native.plan(_field(body, "graph"), self.plugins)
+        return _native.plan(self._graph(body), self.plugins)
 
     def run(self, body) -> dict:
-        graph = _field(body, "graph")
+        graph = self._graph(body)
         if body.get("scenario") is not None:
             graph = self._scenario(graph, body["scenario"])
-        out, report = _native.run(
-            graph,
-            self._inputs(body, graph),
-            body.get("want"),
-            self.plugins,
-            cache=self.cache,
-            report=True,
-        )
+        with self._following() as progress:
+            out, report = _native.run(
+                graph,
+                self._inputs(body, graph),
+                body.get("want"),
+                self.plugins,
+                cache=self._cache(),
+                report=True,
+                progress=progress,
+                cached_only=bool(body.get("cached_only")),
+            )
         return {"layers": {k: _layer(v) for k, v in out.items()}, "report": report}
 
+    @contextlib.contextmanager
+    def _following(self):
+        """A `Progress` for one run, listed in `GET /api/progress` while the run goes."""
+        progress = _native.Progress()
+        with self._progress_lock:
+            self._progress.add(progress)
+        try:
+            yield progress
+        finally:
+            with self._progress_lock:
+                self._progress.discard(progress)
+
+    def progress(self, _body) -> dict:
+        """What the runs going on now have done, by node: `{running, nodes: {id: {computed,
+        cached, total?}}}`, `total` the times a timed source gives in all (its scenes)."""
+        with self._progress_lock:
+            going = list(self._progress)
+        nodes: dict[str, dict] = {}
+        for p in going:
+            for id_, c in p.snapshot().items():
+                n = nodes.setdefault(id_, {"computed": 0, "cached": 0})
+                n["computed"] += c["computed"]
+                n["cached"] += c["cached"]
+                if "total" in c:
+                    n["total"] = max(n.get("total", 0), c["total"])
+        return {"running": bool(going), "nodes": nodes}
+
     def output(self, body) -> dict:
-        graph, layer, format = _field(body, "graph"), _field(body, "layer"), _field(body, "format")
+        graph, layer, format = self._graph(body), _field(body, "layer"), _field(body, "format")
         if body.get("scenario") is not None:
             graph = self._scenario(graph, body["scenario"])
         ext = _FILES.get(str(format).strip().lower())
@@ -429,7 +531,7 @@ class Server(ThreadingHTTPServer):
             item["options"] = body["options"]
         inputs = self._inputs(body, graph)
         written, report = _native.output(
-            graph, item, inputs, self.plugins, cache=self.cache, **self._reach()
+            graph, item, inputs, self.plugins, cache=self._cache(), **self._reach()
         )
         files = [
             f"/files/{Path(p).resolve().relative_to(self.outputs).as_posix()}" for p in written
@@ -447,11 +549,22 @@ class Server(ThreadingHTTPServer):
         }
 
     def view(self, body) -> dict:
-        graph, layer = _field(body, "graph"), _field(body, "layer")
+        graph, layer = self._graph(body), _field(body, "layer")
         if body.get("scenario") is not None:
             graph = self._scenario(graph, body["scenario"])
         inputs = self._inputs(body, graph)
-        out, report = _native.view(graph, layer, inputs, self.plugins, cache=self.cache)
+        with self._following() as progress:
+            out, report = _native.view(
+                graph,
+                layer,
+                inputs,
+                self.plugins,
+                cache=self._cache(),
+                progress=progress,
+                cached_only=bool(body.get("cached_only")),
+            )
+        if body.get("preview"):
+            out = _preview(out, int(body["preview"]))
         out["values"] = [base64.b64encode(v).decode("ascii") for v in out["values"]]
         return {**out, "report": report}
 
@@ -528,14 +641,19 @@ class Server(ThreadingHTTPServer):
     def reveal_twins(self, _body) -> dict:
         """Shows the twin file's folder in the file manager of this computer, which is the
         user's only when the server listens on a loopback address."""
+        folder = self._twin_file().parent
+        folder.mkdir(parents=True, exist_ok=True)
+        return self._open_folder(folder)
+
+    def _open_folder(self, folder: Path) -> dict:
+        """Opens `folder` in this computer's file manager (the user's only on a loopback
+        address): `{folder}`."""
         if not _loopback(self.server_address[0]):
             raise BadRequest(
                 "the folder is on the computer serving agrotwin, not on yours",
                 "open it there, or serve on 127.0.0.1",
                 HTTPStatus.FORBIDDEN,
             )
-        folder = self._twin_file().parent
-        folder.mkdir(parents=True, exist_ok=True)
         if sys.platform == "darwin":
             args = ["open", str(folder)]
         elif sys.platform == "win32":
@@ -622,10 +740,44 @@ class Server(ThreadingHTTPServer):
             )
         if old.is_file():
             old.rename(new)
+            if self.running is not None:
+                self.running.rename(old.name, new.name)
+            # Its runs go on running it under its new name.
+            runs_.follow(folder, old.name, new.name, self.plugins, self.store)
         with self._tick_lock:
             if self.twin is not None and self.twin.name == old.name:
                 self.twin = new
         return {**self.twins(None), "name": new.name}
+
+    def get_running(self, _body) -> dict:
+        return {"twins": self._running().list()}
+
+    def put_running(self, body) -> dict:
+        """Runs the twin file `name` (`on: true`) or stops it (`on: false`); with
+        `tunnel` (`cloudflare`, `ngrok`, or `null` to close it) opens a public address to it."""
+        running = self._running()
+        name = _field(body, "name")
+        on = body.get("on") if isinstance(body, dict) else None
+        has_tunnel = isinstance(body, dict) and "tunnel" in body
+        if not isinstance(on, bool) and not has_tunnel:
+            raise BadRequest(
+                "`on` is true or false",
+                'send `{name, on: true}` to run it, or `{name, tunnel: "cloudflare"}`',
+            )
+        try:
+            if on is True:
+                running.start(name)
+            elif on is False:
+                running.stop(name)
+            if has_tunnel and on is not False:
+                running.tunnel(name, body["tunnel"])
+        except (OSError, ValueError) as e:
+            raise BadRequest(str(e), "send a name `GET /api/twins` lists, saved once") from e
+        return {"twins": running.list()}
+
+    def _running(self):
+        self._twin_file()
+        return self.running
 
     def twin_texts(self, _body) -> dict:
         """The text of every twin file of the folder, by name: what the flows hub compares with
@@ -740,10 +892,33 @@ class Server(ThreadingHTTPServer):
 
     def plugins_list(self, _body) -> dict:
         """The plugins of this build and of the engine's table, each with whether it is on."""
+        plugins = _native.describe(self.plugins)["plugins"]
         return {
-            "plugins": _native.describe(self.plugins)["plugins"],
+            "plugins": plugins,
             "kept": str(plugin_set.file()),
+            "needs": needs.status([p["name"] for p in plugins]),
         }
+
+    def install_plugins(self, body) -> dict:
+        """Installs what plugin `name` needs, turning it on; with `all: true`, every plugin."""
+        everything = isinstance(body, dict) and body.get("all") is True
+        name = None if everything else _field(body, "name")
+        known = plugin_set.bundled()
+        if not everything and name not in known:
+            raise BadRequest(
+                f"`{name}` is not a plugin of this build",
+                'send `{"name": "whitebox"}`, or `{"all": true}` for every plugin',
+            )
+        names = known if everything else [name]
+        on = plugin_set.enabled()
+        off = [n for n in names if on is not None and n not in on]
+        done = needs.install(names)
+        if off:
+            plugin_set.save(sorted({*(on or []), *off}))
+            plugin_set.apply()
+            if self.relaunch is not None:
+                threading.Thread(target=self._relaunch, daemon=True).start()
+        return {"needs": done, "restarting": bool(off) and self.relaunch is not None}
 
     def put_plugins(self, body) -> dict:
         name, enabled = _field(body, "name"), _field(body, "enabled")
@@ -873,7 +1048,35 @@ class Server(ThreadingHTTPServer):
             "selected": body.get("selected"),
             "at": datetime.now(UTC).isoformat(timespec="seconds"),
         }
+        self._journal(body.get("file"), graph, bool(body.get("dirty")))
         return {}
+
+    def _journal(self, file, graph: dict, dirty: bool) -> None:
+        """Keeps the unsaved work of a twin of the folder as it goes, to get back a twin lost (a tab
+        closed, the browser gone): `.history/<twin>/<UTC time>.twin.yaml` beside the twins, at most
+        one a minute and the last `_JOURNAL_KEEP` of each. A few KB each; never read by the server."""
+        if not dirty or self.twin is None or not isinstance(file, str) or not graph.get("nodes"):
+            return
+        name = Path(file).name
+        if name != file or not name.endswith(_TWIN):
+            return
+        now = time.monotonic()
+        if now - self._journaled.get(name, -1e9) < 60:
+            return
+        try:
+            text = _native.dump(graph, self.plugins)
+        except (_native.AgrotwinError, TypeError, ValueError):  # not writable yet: kept as it came
+            text = yaml.safe_dump(graph, sort_keys=False)
+        folder = self.twin.parent / ".history" / name[: -len(_TWIN)]
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+            (folder / f"{stamp}{_TWIN}").write_text(text)
+            for old in sorted(folder.glob(f"*{_TWIN}"))[:-_JOURNAL_KEEP]:
+                old.unlink()
+        except OSError:
+            return
+        self._journaled[name] = now
 
     def get_draft(self, _body) -> dict:
         return self.draft
@@ -918,7 +1121,7 @@ class Server(ThreadingHTTPServer):
             last, state = self._ticks
             state = state if last == triggers else []
             fired, state, report = _native.tick(
-                graph, triggers, state, now, {}, self.plugins, cache=self.cache, **self._reach()
+                graph, triggers, state, now, {}, self.plugins, cache=self._cache(), **self._reach()
             )
             self._ticks = (triggers, state)
         canonical = _native.canonical(graph, self.plugins)["triggers"]
@@ -926,22 +1129,25 @@ class Server(ThreadingHTTPServer):
         return {"now": now, "fired": fired, "report": report, "next": after}
 
     def debug(self, body) -> dict:
-        """What the graph's `debug:` entries show now, from the data kept next to the twin."""
-        graph = _field(body, "graph")
+        """What the graph's `debug:` entries show now, from the data kept next to the twin (or the
+        run's)."""
+        graph = self._graph(body)
         lines = _native.debug_report(
-            graph, self._inputs(body, graph), self.plugins, cache=self.cache
+            graph, self._inputs(body, graph), self.plugins, cache=self._cache()
         )
         return {"lines": lines}
 
     def inject(self, body) -> dict:
         """Sends the graph's inject `index`: its message kept with the node's readings in the
         data folder, as if it had just arrived."""
-        graph, index = _field(body, "graph"), _field(body, "index")
+        graph, index = self._graph(body), _field(body, "index")
         if not isinstance(index, int) or isinstance(index, bool):
             raise BadRequest(
                 f"`{index}` is not an inject", "send its position in `inject:`, 0 first"
             )
-        node, readings = _native.inject(graph, index, str(self.data))
+        run = self._run_of(body)
+        data = run.data if run is not None else self.data
+        node, readings = _native.inject(graph, index, str(data))
         return {"node": node, "readings": readings}
 
     @property
@@ -1014,8 +1220,189 @@ class Server(ThreadingHTTPServer):
         return {"filename": name, "ticket": ticket}
 
     def _inputs(self, body, graph) -> dict:
-        """The request's `inputs`, and the files kept for the `core/input` nodes it leaves out."""
+        """The request's `inputs`, and the files kept for the `core/input` nodes it leaves out:
+        the run's own first, for a request that names one."""
+        run = self._run_of(body)
+        if run is not None:
+            return kept_inputs(graph, run.data, _inputs(body), shared=self.data)
         return kept_inputs(graph, self.data, _inputs(body))
+
+    # --- runs: a twin with values of its own ----------------------------------------------
+
+    def _run_of(self, body) -> runs_.Run | None:
+        """The run a request names (`run`), which must be one of the folder; `None` for none."""
+        name = body.get("run") if isinstance(body, dict) else None
+        if name is None:
+            return None
+        try:
+            run = runs_.Run(self._twin_file().parent, name)
+        except runs_.RunError as e:
+            raise BadRequest(e.detail, e.fix) from e
+        if not run.exists():
+            raise BadRequest(
+                f"there is no run `{run.name}`",
+                "send a name `GET /api/runs` lists",
+                HTTPStatus.NOT_FOUND,
+            )
+        return run
+
+    def _graph(self, body) -> dict:
+        """The request's graph, with the values of the run it names in place."""
+        graph = _field(body, "graph")
+        run = self._run_of(body)
+        if run is None:
+            return graph
+        try:
+            values = run.read()["set"]
+        except runs_.RunError as e:
+            raise BadRequest(e.detail, e.fix, HTTPStatus.NOT_FOUND) from e
+        return _native.bind(graph, values, self.plugins)["graph"]
+
+    def list_runs(self, _body) -> dict:
+        folder = self._twin_file().parent
+        return {"runs": [r.entry() for r in runs_.runs(folder)]}
+
+    def runs_settable(self, body) -> list:
+        return _native.settable(_field(body, "graph"), self.plugins)
+
+    def new_run(self, body) -> dict:
+        folder = self._twin_file().parent
+        name = _field(body, "name")
+        try:
+            if body.get("from") is not None:
+                run = runs_.copy(folder, body["from"], name, self.plugins, self.store)
+            else:
+                twin = body.get("twin") or self._twin_file().name
+                values = body.get("set") or {}
+                if not isinstance(values, dict):
+                    raise BadRequest("`set` is not an object", "send `set: {key: value}`")
+                run = runs_.create(
+                    folder, name, twin, values, body.get("note"), self.plugins, self.store
+                )
+        except runs_.RunError as e:
+            raise BadRequest(e.detail, e.fix, HTTPStatus.CONFLICT) from e
+        return {**self.list_runs(None), "name": run.name}
+
+    def put_run(self, body) -> dict:
+        folder = self._twin_file().parent
+        try:
+            run = runs_.Run(folder, _field(body, "name"))
+            kept = run.read()
+        except runs_.RunError as e:
+            raise BadRequest(e.detail, e.fix, HTTPStatus.NOT_FOUND) from e
+        for key in ("set", "note", "triggers", "twin"):
+            if key in body:
+                kept[key] = body[key]
+        if kept.get("note") is None:
+            kept.pop("note", None)
+        try:
+            run.write(kept, self.plugins, self.store)
+        except runs_.RunError as e:
+            raise BadRequest(e.detail, e.fix, HTTPStatus.NOT_FOUND) from e
+        return {**self.list_runs(None), "name": run.name}
+
+    def rename_run(self, body) -> dict:
+        folder = self._twin_file().parent
+        name, to = _field(body, "name"), _field(body, "to")
+        was = self.running is not None and f"{runs_.FOLDER}/{name}" in self.running.runners
+        try:
+            if was:
+                self.running.stop(f"{runs_.FOLDER}/{name}")
+            run = runs_.rename(folder, name, to)
+        except runs_.RunError as e:
+            raise BadRequest(e.detail, e.fix, HTTPStatus.CONFLICT) from e
+        if was:
+            self.running.start(f"{runs_.FOLDER}/{run.name}")
+        return {**self.list_runs(None), "name": run.name}
+
+    def delete_run(self, body) -> dict:
+        folder = self._twin_file().parent
+        try:
+            name = runs_.name_of(_field(body, "name"))
+        except runs_.RunError as e:
+            raise BadRequest(e.detail, e.fix) from e
+        if self.running is not None:
+            self.running.stop(f"{runs_.FOLDER}/{name}")
+        runs_.delete(folder, name)
+        return self.list_runs(None)
+
+    def _cache(self):
+        """The cache, writing down the entries of the twin open (by its name), so `GET
+        /api/cache` can say how much each twin holds; `None` without a cache."""
+        if self.cache is None or self.twin is None:
+            return self.cache
+        name = _cache_name(self.twin)
+        named = getattr(self, "_named_caches", None)
+        if named is None:
+            named = self._named_caches = {}
+        if name not in named:
+            named[name] = self.cache.named(name)
+        return named[name]
+
+    def cache_usage(self, _body) -> dict:
+        """How the cache folder is used: its size, each twin's (largest first; `own_bytes` what
+        clearing it frees), what no twin is known to have used, and the folders kept beside the
+        entries; `twin` is the name of the twin open."""
+        if self.cache is None:
+            return {"enabled": False}
+        usage = self.cache.usage()
+        disk = shutil.disk_usage(self.cache.path) if Path(self.cache.path).exists() else None
+        return {
+            "enabled": True,
+            "folder": _shown(self.cache.path),
+            "disk_free": disk.free if disk else None,
+            "disk_total": disk.total if disk else None,
+            "twin": _cache_name(self.twin) if self.twin is not None else None,
+            **usage,
+        }
+
+    def cache_reveal(self, body) -> dict:
+        """Opens the cache folder (`{}`) or one folder kept in it (`{folder: "drone"}`, a name
+        from GET /api/cache's `other`) in this computer's file manager."""
+        if self.cache is None:
+            raise BadRequest("the server runs with no cache", "start it with `--cache DIR`")
+        root = Path(self.cache.path)
+        name = body.get("folder")
+        if name is None:
+            target = root
+        else:
+            target = root / str(name)
+            if (
+                not isinstance(name, str)
+                or not name
+                or "/" in name
+                or "\\" in name
+                or name.startswith(".")
+                or not target.is_dir()
+            ):
+                raise BadRequest(
+                    f"`{name}` is not a folder kept in the cache",
+                    "send a name from GET /api/cache's `other`, or nothing for the cache folder",
+                )
+        return self._open_folder(target)
+
+    def cache_clear(self, body) -> dict:
+        """Removes the entries of one twin (`{twin: name}`), those no twin is known to have used
+        (`{untracked: true}`) or every entry (`{all: true}`); answers what went and how the
+        folder is used now."""
+        if self.cache is None:
+            raise BadRequest("the server runs with no cache", "start it with `--cache DIR`")
+        if body.get("untracked") is True:
+            cleared = self.cache.clear_untracked()
+        elif body.get("all") is True:
+            cleared = self.cache.clear()
+            if hasattr(self, "_named_caches"):
+                self._named_caches.clear()
+        else:
+            name = body.get("twin")
+            if not isinstance(name, str) or not name.strip():
+                raise BadRequest(
+                    "no twin is named to clear",
+                    "send `{twin: <name>}` (a name from GET /api/cache), `{untracked: true}` or `{all: true}`",
+                )
+            cleared = self.cache.clear(name.strip())
+            getattr(self, "_named_caches", {}).pop(name.strip(), None)
+        return {"cleared": cleared, "usage": self.cache_usage(body)}
 
     def _twin_file(self) -> Path:
         if self.twin is None:
@@ -1027,13 +1414,32 @@ class Server(ThreadingHTTPServer):
         return self.twin
 
 
+def _cache_name(path: Path) -> str:
+    """`estudio.twin.yaml` is `estudio`: the name a twin's cache entries are written down by."""
+    name = Path(path).name
+    for suffix in (".twin.yaml", ".yaml", ".yml"):
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
+def _shown(path) -> str:
+    """A folder as people write it: `~/...` under the home folder."""
+    path, home = Path(path), Path.home()
+    return f"~/{path.relative_to(home)}" if path.is_relative_to(home) else str(path)
+
+
 _ROUTES = {
     ("GET", "/api/describe"): Server.describe,
+    ("GET", "/api/cache"): Server.cache_usage,
+    ("POST", "/api/cache/clear"): Server.cache_clear,
+    ("POST", "/api/cache/reveal"): Server.cache_reveal,
     ("POST", "/api/add"): Server.add,
     ("POST", "/api/units"): Server.units,
     ("POST", "/api/next"): Server.next_steps,
     ("POST", "/api/plan"): Server.plan,
     ("POST", "/api/run"): Server.run,
+    ("GET", "/api/progress"): Server.progress,
     ("POST", "/api/restart"): Server.restart,
     ("POST", "/api/output"): Server.output,
     ("POST", "/api/view"): Server.view,
@@ -1057,6 +1463,14 @@ _ROUTES = {
     ("POST", "/api/twins/reveal"): Server.reveal_twins,
     ("POST", "/api/twins/texts"): Server.twin_texts,
     ("POST", "/api/twins/write"): Server.write_twin,
+    ("GET", "/api/running"): Server.get_running,
+    ("GET", "/api/runs"): Server.list_runs,
+    ("POST", "/api/runs/settable"): Server.runs_settable,
+    ("POST", "/api/runs/new"): Server.new_run,
+    ("PUT", "/api/runs"): Server.put_run,
+    ("POST", "/api/runs/rename"): Server.rename_run,
+    ("POST", "/api/runs/delete"): Server.delete_run,
+    ("PUT", "/api/running"): Server.put_running,
     ("GET", "/api/cloud"): Server.cloud,
     ("POST", "/api/console"): Server.console_start,
     ("POST", "/api/console/input"): Server.console_input,
@@ -1066,6 +1480,7 @@ _ROUTES = {
     ("GET", "/api/models"): Server.list_models,
     ("GET", "/api/plugins"): Server.plugins_list,
     ("PUT", "/api/plugins"): Server.put_plugins,
+    ("POST", "/api/plugins/install"): Server.install_plugins,
     ("POST", "/api/modules"): Server.add_module,
     ("POST", "/api/modules/fetch"): Server.fetch_module,
     ("POST", "/api/modules/read"): Server.read_module,
@@ -1082,17 +1497,25 @@ _ROUTES = {
 }
 
 
-def kept_inputs(graph, folder: Path, inputs: dict | None = None, now: str | None = None) -> dict:
+def kept_inputs(
+    graph,
+    folder: Path,
+    inputs: dict | None = None,
+    now: str | None = None,
+    shared: Path | None = None,
+) -> dict:
     """`inputs`, and for each `core/input` node of `graph` they leave out, the file kept for it
-    in `folder` (`<id>.tif`, as `/api/import` keeps it), when there is one; for each live node
-    (`http/webhook@1`, `mqtt/subscribe@1`), the readings kept for it (`<id>.jsonl`) as they are
-    at `now` (default the clock)."""
+    in `folder` (`<id>.tif`, as `/api/import` keeps it), else in `shared` (a run's twin's data),
+    when there is one; for each live node (`http/webhook@1`, `mqtt/subscribe@1`), the readings
+    kept for it (`<id>.jsonl`) in `folder` as they are at `now` (default the clock)."""
     inputs = dict(inputs or {})
     if isinstance(graph, dict):
         for id, series in _native.live_inputs(graph, str(folder), now).items():
             inputs.setdefault(id, series)
     for node in graph.get("nodes", []) if isinstance(graph, dict) else []:
         path = folder / f"{node.get('id')}.tif"
+        if not path.is_file() and shared is not None:
+            path = shared / f"{node.get('id')}.tif"
         is_input = node.get("op", "").startswith("core/input@")
         if is_input and node["id"] not in inputs and path.is_file():
             units = (node.get("params") or {}).get("units", "1")
@@ -1171,6 +1594,8 @@ def _field(body, name: str):
 
 
 _TWIN = ".twin.yaml"
+# How many versions of a twin `.history/` keeps (`Server._journal`).
+_JOURNAL_KEEP = 50
 
 
 def _about(path: Path) -> str:

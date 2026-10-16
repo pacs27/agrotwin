@@ -42,8 +42,12 @@ With `core/percent_rank@1`'s `zones` it ranks each field among others of its own
 surface models, filters, radar speckle, classes), each a raster in and a raster out. The tools are
 not linked: they run in the `geolibre` program ([opengeos/geolibre-rust](https://github.com/opengeos/geolibre-rust),
 version 1.6), which the user installs apart, because part of the code it links is under the AGPL.
-Put `geolibre` on the `PATH` or set `AGROTWIN_GEOLIBRE` to it; without it a `whitebox/*` node still
-adds, and fails when computed with a `fix` that says where to get it. Its tests that run tools are
+The editor's Plugins dialog installs it with one click (Install, or Install everything for every
+plugin): it downloads the release for this computer, checks its SHA-256 and keeps it in
+`~/agrotwin/bin` (`bindings/python/python/agrotwin/needs.py`, which also says what the other
+plugins need: pycolmap for `drone`, installed the same way, and the user's account for `gee` and
+`cdse`). Otherwise put `geolibre` on the `PATH` or set `AGROTWIN_GEOLIBRE` to it; without it a
+`whitebox/*` node still adds, and fails when computed with a `fix` that says where to get it. Its tests that run tools are
 skipped when it is missing.
 
 A plugin can also live outside this repository and be read from a folder at start

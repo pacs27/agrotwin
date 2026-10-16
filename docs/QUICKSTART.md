@@ -175,9 +175,17 @@ nothing.
 ## 6. Serve it, or share it
 
 **Serve it.** `agrotwin run field.twin.yaml` runs the twin as a service: it answers the URLs in
-its `endpoints:` (any plot a request brings, by `?bbox=` or a posted GeoJSON), takes readings
+its `endpoints:` (any plot a request brings, by `?bbox=` or a posted GeoJSON, and any setting
+the endpoint lists in `params:`, by `?<setting>=<value>`), takes readings
 from webhooks and MQTT, and ticks its `triggers:` on a schedule to send alerts by email, MQTT,
 HTTP or Telegram. See [`examples/ndvi_http.twin.yaml`](../examples/ndvi_http.twin.yaml).
+
+**Run it over many fields.** A twin is the recipe; a **run** is that recipe over one field, with
+values of its own. Pick **Runs** beside the twin's name, type a name (`north_block`) and draw its
+plot or change its settings: with a run on show, its settings and shapes are its own and the twin
+keeps the steps for every run. Each run keeps its readings, its triggers and its own live
+service (`agrotwin run ~/agrotwin/runs/north_block`). From a terminal:
+`agrotwin runs new north_block --twin olives.twin.yaml plot=@north.geojson sowing=2026-03-01`.
 
 **Share it.** The editor's home (the house icon) is **agrotwin cloud**, a free hub of the
 community's twins and flows. Sign in with Google to publish yours (private first, public with
