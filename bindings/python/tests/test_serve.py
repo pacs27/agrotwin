@@ -109,7 +109,7 @@ def test_next_steps_are_ranked_by_what_the_folder_s_twins_read(server, tmp_path)
     assert status == 200 and steps[0]["op"] == "copernicus/dem@2"
     assert steps[0]["from"] == "f" and steps[0]["why"] == "Comes after Polygons in one twin."
     status, steps = call(server, "/api/next", {"graph": graph, "node": "dem"})
-    assert status == 200 and steps[0]["op"] == "core/slope@1" and steps[0]["named"]
+    assert status == 200 and steps[0]["op"] == "core/slope@2" and steps[0]["named"]
     status, answer = call(server, "/api/next", {"graph": graph})
     assert status == 400 and "node" in answer["error"]["detail"]
 

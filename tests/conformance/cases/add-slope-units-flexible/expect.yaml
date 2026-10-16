@@ -1,0 +1,7 @@
+add: true
+specs:
+  percent: {kind: focal, units: "%"}
+  degrees: {kind: focal, units: deg}
+normalized:
+  percent: {units: "%"}
+  degrees: {units: deg}

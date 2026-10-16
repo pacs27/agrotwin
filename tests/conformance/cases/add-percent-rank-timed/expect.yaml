@@ -1,0 +1,2 @@
+add: true
+error: {code: Misaligned, where: /nodes/1/inputs/0}

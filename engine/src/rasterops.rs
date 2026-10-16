@@ -11,9 +11,11 @@
 //!   (or corner-connected, with `touch: corners`)
 //!   holding one value numbered, the patches smaller than an area left out ([`regions`]); its
 //!   GeoJSON is one polygon per patch.
+//! - `core/percent_rank@1` (the percent rank of a spreadsheet, `PERCENTRANK`): each pixel's
+//!   place among every valid pixel of the layer, 0 to 100 ([`percent_rank`]).
 //! - `core/region_centres@1`: 1 at the middle pixel of each region, to count them or draw them
 //!   as points ([`region_centres`]).
-//! - `core/slope@1`, `core/aspect@1`, `core/hillshade@1`, `core/ruggedness@1` (QGIS "Raster
+//! - `core/slope@1`, `core/slope@2` (in `%` or degrees), `core/aspect@1`, `core/hillshade@1`, `core/ruggedness@1` (QGIS "Raster
 //!   terrain analysis"): from a raster of elevations, by Horn's method as `gdaldem` computes them
 //!   (the slope and aspect kernel is [`crate::terrain::horn`]).
 //!
@@ -615,6 +617,48 @@ pub fn regions(
     out
 }
 
+/// `core/percent_rank@1`: each valid pixel's place among every valid pixel of `data`, in percent:
+/// the share of them below it plus half the share equal to it (its mid-rank), so the lowest of
+/// many is near 0, the highest near 100 and the median 50, and ties share one rank. Nodata stays
+/// nodata and is not counted.
+pub fn percent_rank(data: &[f64]) -> Vec<f64> {
+    percent_rank_in(data, None)
+}
+
+/// [`percent_rank`] of each pixel among the valid pixels of its own zone (the pixels of `zones`
+/// holding one number); a pixel with no zone is nodata.
+pub fn percent_rank_in(data: &[f64], zones: Option<&[f64]>) -> Vec<f64> {
+    use std::collections::HashMap;
+    let zone = |p: usize| match zones {
+        None => Some(0u64),
+        Some(z) => z[p].is_finite().then(|| z[p].to_bits()),
+    };
+    let mut sorted: HashMap<u64, Vec<f64>> = HashMap::new();
+    for (p, &v) in data.iter().enumerate() {
+        if let (true, Some(z)) = (v.is_finite(), zone(p)) {
+            sorted.entry(z).or_default().push(v);
+        }
+    }
+    for values in sorted.values_mut() {
+        values.sort_by(f64::total_cmp);
+    }
+    data.iter()
+        .enumerate()
+        .map(|(p, &v)| {
+            let Some(sorted) = zone(p)
+                .filter(|_| v.is_finite())
+                .and_then(|z| sorted.get(&z))
+            else {
+                return f64::NAN;
+            };
+            let n = sorted.len() as f64;
+            let below = sorted.partition_point(|&x| x < v) as f64;
+            let upto = sorted.partition_point(|&x| x <= v) as f64;
+            100.0 * (below + 0.5 * (upto - below)) / n
+        })
+        .collect()
+}
+
 /// `core/region_centres@1`: 1 at one pixel of each region (the pixels holding one number, as
 /// `core/regions@1` numbers them), the one nearest the mean position of its pixels, so it lies
 /// inside the region whatever its shape; equally near pixels go to the first in reading order.
@@ -789,6 +833,8 @@ pub fn fill_nodata(padded: &[f64], width: usize, height: usize, r: usize) -> Vec
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Relief {
     Slope,
+    /// The slope as rise over run, in percent (`core/slope@2` with `units: %`).
+    SlopePercent,
     Aspect,
     /// Light from `azimuth` (degrees clockwise from north) at `altitude` degrees.
     Hillshade {
@@ -805,6 +851,10 @@ impl Relief {
             |key: &str, default: f64| params.get(key).and_then(Value::as_f64).unwrap_or(default);
         Some(match op {
             "core/slope@1" => Relief::Slope,
+            "core/slope@2" => match params.get("units").and_then(Value::as_str) {
+                Some("deg") => Relief::Slope,
+                _ => Relief::SlopePercent,
+            },
             "core/aspect@1" => Relief::Aspect,
             "core/hillshade@1" => Relief::Hillshade {
                 azimuth: number("azimuth", 315.0),
@@ -836,6 +886,10 @@ pub fn relief(
     };
     match what {
         Relief::Slope => horn(&scaled(), width, height, Terrain::Slope, pixel),
+        Relief::SlopePercent => horn(&scaled(), width, height, Terrain::Slope, pixel)
+            .into_iter()
+            .map(|deg| 100.0 * deg.to_radians().tan())
+            .collect(),
         Relief::Aspect => horn(&scaled(), width, height, Terrain::Aspect, pixel),
         Relief::Hillshade { azimuth, altitude } => {
             crate::terrain::hillshade(&scaled(), width, height, azimuth, altitude, pixel)
@@ -1356,6 +1410,9 @@ mod tests {
         let z = plane(2, 2, 0.1);
         let slope = relief(&z, 2, 2, Relief::Slope, 1.0, ten);
         assert!((slope[0] - 0.1f64.atan().to_degrees()).abs() < 1e-9);
+        // The same ground rises 1 m every 10 m: 10 %.
+        let percent = relief(&z, 2, 2, Relief::SlopePercent, 1.0, ten);
+        assert!((percent[0] - 10.0).abs() < 1e-9);
         // In centimetres the same ground has the same slope.
         let cm: Vec<f64> = z.iter().map(|v| v * 100.0).collect();
         let same = relief(&cm, 2, 2, Relief::Slope, 0.01, ten);
@@ -1400,5 +1457,17 @@ mod tests {
         let mut hole = z.clone();
         hole[0] = f64::NAN;
         assert!(relief(&hole, 2, 2, Relief::Ruggedness, 1.0, ten)[0].is_nan());
+    }
+
+    #[test]
+    fn percent_rank_is_the_mid_rank_among_valid_pixels() {
+        let got = percent_rank(&[3.0, 1.0, f64::NAN, 2.0, 2.0]);
+        // Four valid pixels: 1 has none below (half of itself: 12.5), the two 2s share one
+        // below and two equal (50), 3 has three below (87.5).
+        assert_eq!(got[0], 87.5);
+        assert_eq!(got[1], 12.5);
+        assert!(got[2].is_nan());
+        assert_eq!((got[3], got[4]), (50.0, 50.0));
+        assert!(percent_rank(&[f64::NAN]).iter().all(|v| v.is_nan()));
     }
 }

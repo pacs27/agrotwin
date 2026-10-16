@@ -529,6 +529,7 @@ impl Session {
             "core/peaks@1" => infer_peaks(node, inputs[0])?,
             "core/regions@1" => infer_regions(node, inputs[0])?,
             "core/region_centres@1" => infer_region_centres(node, inputs[0])?,
+            "core/percent_rank@1" => infer_percent_rank(node, &inputs)?,
             "core/strips@1" => infer_strips(node, inputs[0])?,
             op if crate::logic::is_logic(op) => {
                 check_params(node)?;
@@ -1576,6 +1577,18 @@ fn normalize_values(
                     );
                     out.params.insert("k".to_string(), to);
                 }
+            }
+        }
+        "core/slope@2" => {
+            // `percent`, `pct` and ` % ` are `%`; `degrees`, `degree` and `°` are `deg`.
+            if let Some(t) = text(&out, "units") {
+                let w = word(&t);
+                let to = match w.as_str() {
+                    "%" | "percent" | "pct" => "%".to_string(),
+                    "deg" | "degree" | "degrees" | "°" => "deg".to_string(),
+                    _ => w,
+                };
+                set(&mut out, "units", to);
             }
         }
         "core/regions@1" => {
@@ -3610,6 +3623,46 @@ fn infer_regions(node: &Node, input: &Spec) -> Result<Spec, Error> {
     })
 }
 
+/// `core/percent_rank@1`: each pixel's percent rank among every valid pixel of the input (of
+/// its own zone when a second input numbers zones), in `%` on the input's grid, computed once
+/// over all of it since the rank reads every pixel.
+fn infer_percent_rank(node: &Node, inputs: &[&Spec]) -> Result<Spec, Error> {
+    check_params(node)?;
+    let input = inputs[0];
+    for (j, spec) in inputs.iter().enumerate() {
+        let at = format!("/inputs/{j}");
+        needs_grid(spec, &at, "ranking pixels")?;
+        if spec.kind == Kind::Reduce {
+            return Err(error(
+                Code::InvalidParam,
+                &at,
+                "a per-zone result has no pixels to rank",
+                "connect a map, e.g. a Cell statistics node over the area to compare with",
+            ));
+        }
+        if spec.freq.is_some() {
+            return Err(error(
+                Code::Misaligned,
+                &at,
+                "the input has a value at each time, and the rank compares the pixels of one map",
+                "take one value per pixel first with core/composite@1 (e.g. `stat: p50`), then rank it",
+            ));
+        }
+    }
+    let shared = unify_inputs(inputs)?;
+    Ok(Spec {
+        variable: None,
+        units: "%".to_string(),
+        kind: Kind::Global,
+        freq: None,
+        crs: shared.crs.or_else(|| input.crs.clone()),
+        resolution: shared.resolution.or_else(|| input.resolution.clone()),
+        bbox: shared.bbox.or(input.bbox),
+        points: None,
+        shape: None,
+    })
+}
+
 /// `core/region_centres@1`: 1 at the middle pixel of each region, 0 elsewhere, on the input's
 /// grid, computed once over all of it since a region may cross any tile.
 fn infer_region_centres(node: &Node, input: &Spec) -> Result<Spec, Error> {
@@ -3822,6 +3875,18 @@ fn infer_relief(node: &Node, input: &Spec) -> Result<Spec, Error> {
     }
     let (variable, units) = match node.op.as_str() {
         "core/slope@1" => (Some("slope".to_string()), "deg".to_string()),
+        "core/slope@2" => match node.params.get("units").and_then(Value::as_str) {
+            None | Some("%") => (Some("slope".to_string()), "%".to_string()),
+            Some("deg") => (Some("slope".to_string()), "deg".to_string()),
+            Some(other) => {
+                return Err(error(
+                    Code::InvalidParam,
+                    "/params/units",
+                    format!("`units: {other}` is not a way to give a slope"),
+                    "write `units: %` (rise over run: 10 % is 1 m up every 10 m) or `units: deg` (degrees)",
+                ))
+            }
+        },
         "core/aspect@1" => (Some("aspect".to_string()), "deg".to_string()),
         "core/hillshade@1" => (None, "1".to_string()),
         _ => (None, input.units.clone()),

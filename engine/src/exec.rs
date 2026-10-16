@@ -2762,7 +2762,8 @@ impl Run<'_> {
             | "core/zones_to_map@1"
             | "core/management_zones@1"
             | "core/regions@1"
-            | "core/region_centres@1" => true,
+            | "core/region_centres@1"
+            | "core/percent_rank@1" => true,
             op if crate::code::is_code(op) => true,
             op if self.plugins.get(op).is_some_and(|o| o.whole()) => true,
             "core/on@1" | "core/on@2" => self
@@ -2887,6 +2888,10 @@ impl Run<'_> {
                 let (w, h) = self.shape(i);
                 let input = self.whole_inputs(node, (w, h))?;
                 crate::rasterops::region_centres(&input[0], w)
+            }
+            "core/percent_rank@1" => {
+                let input = self.whole_inputs(node, self.shape(i))?;
+                crate::rasterops::percent_rank_in(&input[0], input.get(1).map(|z| z.as_slice()))
             }
             "core/management_zones@1" => {
                 let cols = self.whole_inputs(node, self.shape(i))?;

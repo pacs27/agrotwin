@@ -1,0 +1,5 @@
+# The rank compares the pixels of one map: a layer with a value at each time is composited first.
+ir: agrotwin/1
+nodes:
+  - { id: ndvi, op: core/input@1, params: { units: "1", variable: ndvi, freq: 1D } }
+  - { id: rank, op: core/percent_rank@1, inputs: [ndvi] }

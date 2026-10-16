@@ -363,7 +363,7 @@ mod tests {
         let got = suggest(all(), &g, &specs, "dem", &Usage::default(), 50);
         assert!(got
             .iter()
-            .any(|n| n.op == "core/slope@1" && n.why == "Reads elevation by name."));
+            .any(|n| n.op == "core/slope@2" && n.why == "Reads elevation by name."));
         assert!(got.iter().all(|n| !n.op.starts_with("core/mul")));
     }
 

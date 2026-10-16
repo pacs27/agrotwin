@@ -1,0 +1,5 @@
+ir: agrotwin/1
+nodes:
+  - { id: ndvi, op: core/input@1, params: { units: "1" } }
+  - { id: crop, op: core/input@1, params: { units: "1" } }
+  - { id: rank, op: core/percent_rank@1, inputs: [ndvi, crop] }

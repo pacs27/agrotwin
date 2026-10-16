@@ -1,0 +1,12 @@
+# Each pixel's mid-rank among the valid pixels of its own zone, in %. Zone 3 (wheat) holds 0.8,
+# 0.6 and 0.7; zone 33 (sunflower) holds 0.2 and 0.3, so its best pixel ranks as high as wheat's
+# best though it is less green. A pixel with no zone, or no value, is nodata.
+run: true
+inputs:
+  ndvi: { width: 7, height: 1, data: [0.8, 0.2, 0.6, 0.3, 0.7, 0.9, null] }
+  crop: { width: 7, height: 1, data: [3, 33, 3, 33, 3, null, 3] }
+tiles: [1, 2, 256]
+tolerance: 1.0e-9
+outputs:
+  rank:
+    data: [83.33333333333333, 25, 16.666666666666668, 75, 50, null, null]

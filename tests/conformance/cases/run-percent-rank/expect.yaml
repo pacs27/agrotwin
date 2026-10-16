@@ -1,0 +1,11 @@
+# Each pixel's mid-rank among the valid ones, in %: below it plus half of those equal to it.
+# Four valid pixels: 0.2 is the lowest (12.5), the two 0.5 share one rank (50), 0.8 the highest
+# (87.5); nodata stays nodata. The same for every tile size: the rank reads every pixel.
+run: true
+inputs:
+  ndvi: { width: 5, height: 1, data: [0.8, 0.2, null, 0.5, 0.5] }
+tiles: [1, 2, 256]
+tolerance: 0
+outputs:
+  rank:
+    data: [87.5, 12.5, null, 50, 50]

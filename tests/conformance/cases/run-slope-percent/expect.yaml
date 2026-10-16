@@ -1,0 +1,12 @@
+# A plane rising 1 m per 10 m pixel to the east: 10 % by default (rise over run), 5.7106° in
+# degrees, as core/slope@1 gives it; the edge pixels are nodata.
+run: true
+inputs:
+  dem: { width: 3, height: 3, data: [100, 101, 102, 100, 101, 102, 100, 101, 102] }
+tiles: [1, 2, 256]
+tolerance: 1.0e-6
+outputs:
+  percent:
+    data: [null, null, null, null, 10, null, null, null, null]
+  degrees:
+    data: [null, null, null, null, 5.710593, null, null, null, null]
