@@ -77,6 +77,9 @@ pub enum Code {
     UnknownOutput,
     /// A plugin op failed or returned something the engine cannot use.
     PluginFailed,
+    /// A run asked for cached results only ([`Options::cached_only`]) needs something that is
+    /// not in the cache: a source to read or a plugin to run.
+    NotCached,
 }
 
 impl Code {
@@ -86,6 +89,7 @@ impl Code {
             Code::BadInput => "BadInput",
             Code::UnknownOutput => "UnknownOutput",
             Code::PluginFailed => "PluginFailed",
+            Code::NotCached => "NotCached",
         }
     }
 }
@@ -150,6 +154,10 @@ pub struct Options {
     pub now: Option<i64>,
     /// Where triggers may write files and which devices they may drive ([`crate::reach`]).
     pub reach: crate::reach::Reach,
+    /// Only what the cache holds, and what built-in ops make of it: a source that would be read
+    /// or a plugin that would run is a [`Code::NotCached`] error instead. What an editor shows
+    /// when it opens a twin, without downloading anything.
+    pub cached_only: bool,
 }
 
 /// How many results of one node a run computed, and how many it read from the cache instead.
@@ -161,17 +169,33 @@ pub struct Counts {
     pub cached: usize,
 }
 
-/// What a run did, by node id.
+/// What a run did, by node id. It fills while the run goes, so another thread may read it then:
+/// a timed source says first how many times it will give ([`Report::totals`]), and counts each one
+/// as it is read.
 #[derive(Debug, Default)]
-pub struct Report(std::sync::Mutex<std::collections::BTreeMap<String, Counts>>);
+pub struct Report {
+    counts: std::sync::Mutex<std::collections::BTreeMap<String, Counts>>,
+    totals: std::sync::Mutex<std::collections::BTreeMap<String, usize>>,
+}
 
 impl Report {
     pub fn counts(&self) -> std::collections::BTreeMap<String, Counts> {
-        self.0.lock().map(|m| m.clone()).unwrap_or_default()
+        self.counts.lock().map(|m| m.clone()).unwrap_or_default()
+    }
+
+    /// How many results each timed source will give in this run, said before it reads them.
+    pub fn totals(&self) -> std::collections::BTreeMap<String, usize> {
+        self.totals.lock().map(|m| m.clone()).unwrap_or_default()
+    }
+
+    fn expect(&self, id: &str, total: usize) {
+        if let Ok(mut m) = self.totals.lock() {
+            m.insert(id.to_string(), total);
+        }
     }
 
     fn add(&self, id: &str, cached: bool) {
-        if let Ok(mut m) = self.0.lock() {
+        if let Ok(mut m) = self.counts.lock() {
             let c = m.entry(id.to_string()).or_default();
             if cached {
                 c.cached += 1;
@@ -205,11 +229,24 @@ impl Default for Options {
             report: None,
             now: None,
             reach: crate::reach::Reach::Anywhere,
+            cached_only: false,
         }
     }
 }
 
 impl Options {
+    /// Errs when the run takes cached results only and `node` would have to read or run `op`.
+    fn may_compute(&self, node: &Node) -> Result<(), Error> {
+        if !self.cached_only {
+            return Ok(());
+        }
+        Err(error(
+            Code::NotCached,
+            format!("`{}` ({}) is not in the cache", node.id, node.op),
+            "run it: its data are read or computed once, and kept",
+        ))
+    }
+
     fn cache(&self) -> Option<&dyn Cache> {
         self.cache.as_deref().filter(|_| self.force_halo.is_none())
     }
@@ -217,6 +254,12 @@ impl Options {
     fn note(&self, id: &str, cached: bool) {
         if let Some(r) = &self.report {
             r.add(id, cached);
+        }
+    }
+
+    fn expect(&self, id: &str, total: usize) {
+        if let Some(r) = &self.report {
+            r.expect(id, total);
         }
     }
 }
@@ -320,6 +363,8 @@ struct Run<'a> {
     /// Size for a node that has none of its own and is asked for directly.
     fallback: Shape,
     force_halo: Option<usize>,
+    /// Only cached results: a plugin node to run is an error ([`Options::cached_only`]).
+    cached_only: bool,
     /// Side of the tiles a run is cut into.
     tile: usize,
     plugins: &'a Registry,
@@ -685,6 +730,7 @@ pub fn execute(
         shapes,
         fallback,
         force_halo: options.force_halo,
+        cached_only: options.cached_only,
         tile: options.tile.max(1),
         plugins: &options.plugins,
         specs: &specs,
@@ -1150,17 +1196,44 @@ pub fn execute_series(
         want.iter().map(|s| s.to_string()).collect()
     };
 
+    // Only what the wanted layers read: a source no one of them needs is not downloaded.
+    let mut keep: Vec<String> = Vec::new();
+    for id in &want {
+        if index.contains_key(id.as_str()) {
+            for n in needed_nodes(graph, id) {
+                if !keep.contains(&n) {
+                    keep.push(n);
+                }
+            }
+        }
+    }
+    let pruned;
+    let graph = if keep.len() < graph.nodes.len()
+        && want.iter().all(|id| index.contains_key(id.as_str()))
+    {
+        pruned = subgraph(graph, &keep);
+        &pruned
+    } else {
+        graph
+    };
+
     // Each timed source becomes an input holding its series, read one time at a time.
     let mut g = graph.clone();
     let mut series = inputs.clone();
+    // The sources are independent of each other and mostly wait on the network: they are read
+    // side by side, so a slow one holds up only itself.
     let plugins = options.plugins.clone();
-    for i in 0..g.nodes.len() {
-        if is_timed(&g.nodes[i], &plugins) {
-            let node = g.nodes[i].clone();
-            let read = timed_source(&node, &specs[&node.id], &options)?;
-            series.insert(node.id.clone(), read);
-            g.nodes[i] = as_input(&node, &specs[&node.id]);
-        }
+    let timed: Vec<usize> = (0..g.nodes.len())
+        .filter(|&i| is_timed(&g.nodes[i], &plugins))
+        .collect();
+    let read = parallel_on(timed.len(), timed.len(), |j| {
+        let node = &g.nodes[timed[j]];
+        timed_source(node, &specs[&node.id], &options)
+    })?;
+    for (i, read) in timed.into_iter().zip(read) {
+        let node = g.nodes[i].clone();
+        series.insert(node.id.clone(), read);
+        g.nodes[i] = as_input(&node, &specs[&node.id]);
     }
 
     // Each time aggregate in dependency order becomes an input holding its result.
@@ -1425,6 +1498,7 @@ fn temporal_plugin(
         options.note(&node.id, true);
         return Ok(found);
     }
+    options.may_compute(node)?;
     options.note(&node.id, false);
     let slices: Vec<&[f64]> = flat.iter().map(Vec::as_slice).collect();
     let window = Window {
@@ -1526,9 +1600,32 @@ fn timed_source(node: &Node, spec: &Spec, options: &Options) -> Result<Series, E
         };
         (grid.width, grid.height)
     };
-    let mut times = op.times(&node.params).map_err(failed)?;
+    // The times the last read found are kept, so a run of cached results only lists the same
+    // ones without asking the source again (a catalog search may answer a little differently).
+    let fingerprint = op.fingerprint();
+    let listed = options
+        .cache()
+        .and(fingerprint.as_ref())
+        .map(|fp| key::of_op(&node.op, &node.params, &format!("{fp}\ntimes"), &[]));
+    let mut times = if options.cached_only {
+        match listed.and_then(|k| options.cache()?.get(&k)) {
+            Some(kept) => kept.times,
+            None => return Err(options.may_compute(node).expect_err("cached only")),
+        }
+    } else {
+        op.times(&node.params).map_err(failed)?
+    };
     times.sort_unstable();
     times.dedup();
+    if let (Some(k), Some(cache), false) = (listed, options.cache(), options.cached_only) {
+        cache.put(
+            &k,
+            &Entry {
+                times: times.clone(),
+                rasters: vec![],
+            },
+        );
+    }
     if times.is_empty() {
         return Err(error(
             Code::BadInput,
@@ -1539,7 +1636,6 @@ fn timed_source(node: &Node, spec: &Spec, options: &Options) -> Result<Series, E
             ),
         ));
     }
-    let fingerprint = op.fingerprint();
     let now = options.now.unwrap_or_else(crate::time::now);
     let window = Window {
         x: 0,
@@ -1566,6 +1662,10 @@ fn timed_source(node: &Node, spec: &Spec, options: &Options) -> Result<Series, E
         })
         .collect();
     let missing: Vec<usize> = (0..times.len()).filter(|&i| steps[i].is_none()).collect();
+    if !missing.is_empty() {
+        options.may_compute(node)?;
+    }
+    options.expect(&node.id, times.len());
     for _ in 0..times.len() - missing.len() {
         options.note(&node.id, true);
     }
@@ -1573,12 +1673,16 @@ fn timed_source(node: &Node, spec: &Spec, options: &Options) -> Result<Series, E
     // network, on a disk), and each is independent of the others. A queue, so a slow scene
     // holds up only its own reader.
     // A failed read stops the reads not started yet.
+    // Each read is counted as it ends, so a run can be followed while it waits.
     let read = parallel_on(SOURCE_READS, missing.len(), |j| {
-        op.compute_at(&node.params, window, times[missing[j]])
+        let values = op.compute_at(&node.params, window, times[missing[j]]);
+        if values.is_ok() {
+            options.note(&node.id, false);
+        }
+        values
     })
     .map_err(failed)?;
     for (&i, values) in missing.iter().zip(read) {
-        options.note(&node.id, false);
         let t = times[i];
         if values.len() != width * height {
             return Err(error(
@@ -2645,6 +2749,7 @@ impl Run<'_> {
     /// input's own grid or points ([`crate::plugin::Operator::own_grids`]).
     fn across(&self, i: usize, region: Region, cache: &mut Memo) -> Result<Vec<f64>, Error> {
         let node = &self.graph.nodes[i];
+        self.may_compute(node)?;
         let op = self.plugins.get(&node.op).expect("a plugin node");
         let whole = |(w, h): Shape| Region {
             x0: 0,
@@ -2692,9 +2797,19 @@ impl Run<'_> {
     }
 
     /// Whether node `i` needs every value of its inputs at once (kind `global` in its spec).
+    /// Errs when the run takes cached results only, since plugin node `node` would have to run.
+    fn may_compute(&self, node: &Node) -> Result<(), Error> {
+        Options {
+            cached_only: self.cached_only,
+            ..Options::default()
+        }
+        .may_compute(node)
+    }
+
     /// The values of plugin node `i` over `region`.
     fn plugin_values(&self, i: usize, region: Region, cache: &mut Memo) -> Result<Vec<f64>, Error> {
         let node = &self.graph.nodes[i];
+        self.may_compute(node)?;
         let other = node.op.as_str();
         let op = self.plugins.get(other).expect("a plugin node");
         let (w, h) = (region.width(), region.height());

@@ -265,3 +265,62 @@ fn composites_of_two_periods_meet_in_one_raster() {
         assert!((v - 10.0).abs() < 1e-12, "{v}");
     }
 }
+
+#[test]
+fn a_source_the_wanted_layer_does_not_read_is_not_read() {
+    let s = setup(Some("1"), true);
+    let report = Arc::new(Report::default());
+    let options = Options {
+        plugins: s.plugins.clone(),
+        report: Some(report.clone()),
+        ..Options::default()
+    };
+    let graph = ir::load(&format!(
+        "{GRAPH}- {{id: other, op: acme/scenes@1}}\n- {{id: twice, op: core/expr@1, inputs: [other], params: {{expr: 2 * other}}}}\n"
+    ))
+    .unwrap();
+    execute_series(&graph, &HashMap::new(), &["kc"], options).unwrap();
+    assert_eq!(
+        s.reads.load(Ordering::SeqCst),
+        3,
+        "only `ndvi`'s three days"
+    );
+    assert!(!report.counts().contains_key("other"));
+    // The times a source gives are known before it reads them, to follow a long download.
+    assert_eq!(report.totals()["ndvi"], 3);
+    assert!(!report.totals().contains_key("other"));
+}
+
+#[test]
+fn a_cached_only_run_reads_nothing_and_says_what_is_missing() {
+    let s = setup(Some("1"), true);
+    let cache = Arc::new(DirCache::new(folder("cached-only")));
+    let only = |cache: &Arc<DirCache>| Options {
+        plugins: s.plugins.clone(),
+        cache: Some(cache.clone() as Arc<dyn Cache>),
+        cached_only: true,
+        ..Options::default()
+    };
+    let graph = ir::load(GRAPH).unwrap();
+
+    // Nothing kept yet: no scene is read, and the error says the source is not in the cache.
+    let err = execute_series(&graph, &HashMap::new(), &["kc"], only(&cache)).unwrap_err();
+    assert_eq!(err.code.as_str(), "NotCached");
+    assert!(err.detail.contains("`ndvi`"), "{}", err.detail);
+    assert_eq!(s.reads.load(Ordering::SeqCst), 0);
+
+    // Once a run has read the scenes, the same request answers from the cache alone.
+    let (_, values, _) = run(&s, Some(&cache));
+    let mut out = execute_series(&graph, &HashMap::new(), &["kc"], only(&cache)).unwrap();
+    let kc = out.remove("kc").unwrap();
+    let again: Vec<f64> = kc.steps.iter().flat_map(|r| r.data.clone()).collect();
+    assert_eq!(again, values);
+    assert_eq!(s.reads.load(Ordering::SeqCst), 3);
+
+    // A new scene is not looked for: the run shows the times the last read found.
+    s.days.lock().unwrap().push(5);
+    let mut out = execute_series(&graph, &HashMap::new(), &["kc"], only(&cache)).unwrap();
+    assert_eq!(out.remove("kc").unwrap().times, [DAY, 2 * DAY, 3 * DAY]);
+    assert_eq!(s.reads.load(Ordering::SeqCst), 3);
+    let _ = std::fs::remove_dir_all(cache.root());
+}

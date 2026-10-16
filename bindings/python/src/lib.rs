@@ -689,20 +689,102 @@ impl Plugins {
     }
 }
 
+/// What a run has done so far (`agrotwin.Progress()`), readable from another thread while the run
+/// goes: pass it as `progress=` to `run` or `view`, and call `snapshot()` meanwhile.
+#[pyclass(name = "Progress")]
+#[derive(Default)]
+struct PyProgress {
+    inner: Arc<exec::Report>,
+}
+
+#[pymethods]
+impl PyProgress {
+    #[new]
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// `{node: {"computed": n, "cached": n, "total": n?}}`: every node a result of has been
+    /// computed or read from the cache; `total` the times a timed source will give in all.
+    fn snapshot<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let mut out = serde_json::Map::new();
+        for (id, c) in self.inner.counts() {
+            out.insert(id, serde_json::to_value(c).unwrap_or(Value::Null));
+        }
+        for (id, total) in self.inner.totals() {
+            let entry = out
+                .entry(id)
+                .or_insert_with(|| serde_json::json!({"computed": 0, "cached": 0}));
+            entry["total"] = total.into();
+        }
+        from_json(py, &Value::Object(out))
+    }
+}
+
+fn report_of(progress: Option<&Bound<'_, PyProgress>>) -> Arc<exec::Report> {
+    progress.map_or_else(Default::default, |p| p.borrow().inner.clone())
+}
+
 /// Results kept in a folder by what they compute (`agrotwin.Cache(path)`): a run with it computes
 /// only what no earlier run, twin or scenario that used the same folder already did.
 #[pyclass(name = "Cache")]
 struct PyCache {
     inner: Arc<cache::DirCache>,
+    /// What runs read and write through: the folder, or the folder writing down a twin's entries.
+    used: Arc<dyn cache::Cache>,
+    name: Option<String>,
+}
+
+impl PyCache {
+    fn of(inner: Arc<cache::DirCache>, name: Option<String>) -> Self {
+        let used: Arc<dyn cache::Cache> = match &name {
+            Some(n) => Arc::new(cache::TwinCache::new(inner.clone(), n)),
+            None => inner.clone(),
+        };
+        Self { inner, used, name }
+    }
 }
 
 #[pymethods]
 impl PyCache {
+    /// `Cache(path)`; with `name`, every entry a run finds or stores is written down under that
+    /// twin, for `usage()` and `clear(name)`.
     #[new]
-    fn new(path: std::path::PathBuf) -> Self {
-        Self {
-            inner: Arc::new(cache::DirCache::new(path)),
-        }
+    #[pyo3(signature = (path, name=None))]
+    fn new(path: std::path::PathBuf, name: Option<String>) -> Self {
+        Self::of(Arc::new(cache::DirCache::new(path)), name)
+    }
+
+    /// The same folder, its entries written down under the twin `name`.
+    fn named(&self, name: String) -> Self {
+        Self::of(self.inner.clone(), Some(name))
+    }
+
+    #[getter]
+    fn name(&self) -> Option<String> {
+        self.name.clone()
+    }
+
+    /// How the folder is used: `{entries, bytes, twins: [{name, entries, bytes, own_bytes}],
+    /// untracked_entries, untracked_bytes, other: {folder: bytes}}`; `own_bytes` is what clearing
+    /// that twin frees (entries no other twin used).
+    fn usage<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let usage = py.detach(|| self.inner.usage());
+        from_json(py, &serde_json::to_value(usage).unwrap_or(Value::Null))
+    }
+
+    /// Removes the entries no twin is known to have used: `{entries, bytes}`.
+    fn clear_untracked<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let cleared = py.detach(|| self.inner.clear_untracked());
+        from_json(py, &serde_json::to_value(cleared).unwrap_or(Value::Null))
+    }
+
+    /// Removes the entries the twin `name` used (every entry when `None`): `{entries, bytes}`.
+    /// The other folders beside the entries (a source's files, the state of triggers) stay.
+    #[pyo3(signature = (name=None))]
+    fn clear<'py>(&self, py: Python<'py>, name: Option<String>) -> PyResult<Bound<'py, PyAny>> {
+        let cleared = py.detach(|| self.inner.clear(name.as_deref()));
+        from_json(py, &serde_json::to_value(cleared).unwrap_or(Value::Null))
     }
 
     #[getter]
@@ -719,7 +801,10 @@ impl PyCache {
     }
 
     fn __repr__(&self) -> String {
-        format!("Cache({:?})", self.inner.root())
+        match &self.name {
+            Some(n) => format!("Cache({:?}, name={n:?})", self.inner.root()),
+            None => format!("Cache({:?})", self.inner.root()),
+        }
     }
 }
 
@@ -800,9 +885,11 @@ fn series_in(py: Python<'_>, id: &str, input: RasterIn) -> PyResult<exec::Series
 /// nodata), or `(width, height, values, times)` for a series. The result maps each requested
 /// node (default: every one) to the same shape. With a `cache`, results it holds are not
 /// computed again, and new ones are added to it. With `report=True` the result is
-/// `(outputs, report)`, where `report` maps each node to `{"computed": n, "cached": n}`.
+/// `(outputs, report)`, where `report` maps each node to `{"computed": n, "cached": n}`. With
+/// `cached_only=True` nothing is read or run that the cache does not hold: an `AgrotwinError`
+/// with code `NotCached` instead.
 #[pyfunction]
-#[pyo3(signature = (graph, inputs, want=None, plugins=None, tile=256, cache=None, report=false))]
+#[pyo3(signature = (graph, inputs, want=None, plugins=None, tile=256, cache=None, report=false, progress=None, cached_only=false))]
 #[allow(clippy::too_many_arguments)]
 fn run<'py>(
     py: Python<'py>,
@@ -813,6 +900,8 @@ fn run<'py>(
     tile: usize,
     cache: Option<&Bound<'py, PyCache>>,
     report: bool,
+    progress: Option<&Bound<'py, PyProgress>>,
+    cached_only: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let graph = graph_of(py, graph)?;
     let mut series = HashMap::new();
@@ -823,8 +912,9 @@ fn run<'py>(
     let options = exec::Options {
         tile,
         plugins: registry_of(plugins),
-        cache: cache.map(|c| c.borrow().inner.clone() as Arc<dyn cache::Cache>),
-        report: report.then(|| Arc::new(exec::Report::default())),
+        cache: cache.map(|c| c.borrow().used.clone()),
+        report: (report || progress.is_some()).then(|| report_of(progress)),
+        cached_only,
         ..exec::Options::default()
     };
     let counts = options.report.clone();
@@ -850,7 +940,7 @@ fn run<'py>(
             result.set_item(id, (first.width, first.height, data, times))?;
         }
     }
-    match counts {
+    match counts.filter(|_| report) {
         Some(r) => {
             let counts = from_json(py, &serde_json::to_value(r.counts()).unwrap_or(Value::Null))?;
             Ok((result, counts).into_pyobject(py)?.into_any())
@@ -1116,7 +1206,7 @@ fn tick<'py>(
     let options = exec::Options {
         tile,
         plugins: registry,
-        cache: cache.map(|c| c.borrow().inner.clone() as Arc<dyn cache::Cache>),
+        cache: cache.map(|c| c.borrow().used.clone()),
         report: Some(report.clone()),
         reach: reach_of(allow_write, devices),
         ..exec::Options::default()
@@ -1268,7 +1358,7 @@ fn output<'py>(
     let options = exec::Options {
         tile,
         plugins: registry,
-        cache: cache.map(|c| c.borrow().inner.clone() as Arc<dyn cache::Cache>),
+        cache: cache.map(|c| c.borrow().used.clone()),
         report: Some(report.clone()),
         reach: reach_of(allow_write, devices),
         ..exec::Options::default()
@@ -1286,8 +1376,10 @@ fn output<'py>(
 /// A layer as a map draws it (`agrotwin_engine::view`): `({width, height, step, every, lattice,
 /// times?, values}, report)`, where `values` holds one `bytes` per time, `width * height`
 /// little-endian `float32` (NaN is nodata), and `lattice` the `[lon, lat]` corners of its blocks.
+/// With `cached_only=True`, only from what the cache holds (else code `NotCached`).
 #[pyfunction]
-#[pyo3(signature = (graph, layer, inputs=None, plugins=None, tile=256, cache=None))]
+#[pyo3(signature = (graph, layer, inputs=None, plugins=None, tile=256, cache=None, progress=None, cached_only=false))]
+#[allow(clippy::too_many_arguments)]
 fn view<'py>(
     py: Python<'py>,
     graph: &Bound<'py, PyAny>,
@@ -1296,6 +1388,8 @@ fn view<'py>(
     plugins: Option<&Bound<'py, Plugins>>,
     tile: usize,
     cache: Option<&Bound<'py, PyCache>>,
+    progress: Option<&Bound<'py, PyProgress>>,
+    cached_only: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let graph = graph_of(py, graph)?;
     let mut series = HashMap::new();
@@ -1307,8 +1401,9 @@ fn view<'py>(
     let options = exec::Options {
         tile,
         plugins: registry_of(plugins),
-        cache: cache.map(|c| c.borrow().inner.clone() as Arc<dyn cache::Cache>),
+        cache: cache.map(|c| c.borrow().used.clone()),
         report: Some(report.clone()),
+        cached_only,
         ..exec::Options::default()
     };
     let v = py
@@ -1366,11 +1461,11 @@ fn answer<'py>(
         let s = series_in(py, &id, input)?;
         series.insert(id, s);
     }
-    let report = Arc::new(exec::Report::default());
+    let report = report_of(progress);
     let options = exec::Options {
         tile,
         plugins: registry_of(plugins),
-        cache: cache.map(|c| c.borrow().inner.clone() as Arc<dyn cache::Cache>),
+        cache: cache.map(|c| c.borrow().used.clone()),
         report: Some(report.clone()),
         now: now.map(|t| instant(py, t)).transpose()?,
         ..exec::Options::default()
@@ -1489,7 +1584,7 @@ fn debug_report<'py>(
     let options = exec::Options {
         tile,
         plugins: registry_of(plugins),
-        cache: cache.map(|c| c.borrow().inner.clone() as Arc<dyn cache::Cache>),
+        cache: cache.map(|c| c.borrow().used.clone()),
         now: now.map(|t| instant(py, t)).transpose()?,
         ..exec::Options::default()
     };
@@ -1813,6 +1908,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(explain, m)?)?;
     m.add_class::<Plugins>()?;
     m.add_class::<PyCache>()?;
+    m.add_class::<PyProgress>()?;
     m.add("AgrotwinError", m.py().get_type::<AgrotwinError>())?;
     m.add("PluginFailure", m.py().get_type::<PluginFailure>())?;
     Ok(())
