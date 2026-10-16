@@ -27,7 +27,13 @@ def test_case_passes_in_the_reference(case):
 def test_suite_covers_valid_and_every_error_code():
     expects = [yaml.safe_load((c / "expect.yaml").read_text()) for c in CASES]
     codes = {e.get("error", {}).get("code") for e in expects if not e.get("add")}
-    assert {None, "SchemaViolation", "DuplicateNodeId", "UnknownInput", "Cycle"} <= codes
+    assert {
+        None,
+        "SchemaViolation",
+        "DuplicateNodeId",
+        "UnknownInput",
+        "Cycle",
+    } <= codes
     add_codes = {e.get("error", {}).get("code") for e in expects if e.get("add")}
     assert {None, "UnitMismatch", "UnknownVariable", "UnknownOp"} <= add_codes
 

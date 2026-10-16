@@ -58,6 +58,7 @@ pub mod rasterops;
 pub mod reach;
 pub mod reproject;
 pub mod resources;
+pub mod run;
 pub mod sandbox;
 pub mod sar;
 pub mod scenario;

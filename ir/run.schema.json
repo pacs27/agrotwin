@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agrotwin.dev/ir/run.schema.json",
+  "title": "agrotwin run",
+  "description": "A twin run with values of its own (`runs/<name>/run.yaml`): the twin it runs and the values it gives. The engine reads it (`engine/src/run.rs`): each key of `set` is a setting or a drawn shape of the twin (by its id), a param of its `flow:` block (by its name) or `<node>.<param>`, and each value is read by the op it goes to.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["twin"],
+  "properties": {
+    "run": {"const": "agrotwin/1"},
+    "twin": {"type": "string", "pattern": "\\.twin\\.yaml$", "description": "The twin file, relative to the folder the runs are kept in."},
+    "note": {"type": "string"},
+    "set": {"type": "object", "description": "The values the run gives, by key; never a wire (`{from: ...}`)."},
+    "triggers": {"description": "Whether the twin's triggers fire for this run (true by default); `on`/`off`, `yes`/`no` are read too.", "type": ["boolean", "string"]}
+  }
+}

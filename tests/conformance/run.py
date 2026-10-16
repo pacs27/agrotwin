@@ -115,7 +115,10 @@ def rust_outcome(graph_file: Path, binary: str = "twin-check") -> dict:
         check=False,
     )
     if done.returncode != 0:
-        return {"valid": False, "error": {"code": "RunnerFailure", "where": done.stderr.strip()}}
+        return {
+            "valid": False,
+            "error": {"code": "RunnerFailure", "where": done.stderr.strip()},
+        }
     return json.loads(done.stdout)
 
 
@@ -249,7 +252,10 @@ def rust_scenario(graph_file: Path, replace: dict) -> dict:
         check=False,
     )
     if done.returncode != 0:
-        return {"valid": False, "error": {"code": "RunnerFailure", "where": done.stderr.strip()}}
+        return {
+            "valid": False,
+            "error": {"code": "RunnerFailure", "where": done.stderr.strip()},
+        }
     return json.loads(done.stdout)
 
 
@@ -274,6 +280,51 @@ def scenario_mismatch(want: dict, got: dict) -> str | None:
     return fmt_mismatch(want["text"], got["text"])
 
 
+def rust_bind(graph_file: Path, values: dict) -> dict:
+    """The run's values in place, as the engine's `twin-bind` prints them."""
+    cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-cli", "--bin", "twin-bind"]
+    done = subprocess.run(
+        [*cmd, "--", str(graph_file), json.dumps(values)],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        check=False,
+    )
+    if done.returncode != 0:
+        return {
+            "valid": False,
+            "error": {"code": "RunnerFailure", "where": done.stderr.strip()},
+        }
+    return json.loads(done.stdout)
+
+
+def binding_bind(graph_file: Path, values: dict) -> dict:
+    """The binding's `bind`, in the shape `twin-bind` prints."""
+    import agrotwin
+
+    try:
+        bound = agrotwin.bind(yaml.safe_load(graph_file.read_text()), values)
+        return {
+            "valid": True,
+            "set": bound["set"],
+            "renamed": bound["renamed"],
+            "text": agrotwin.dump(bound["graph"]),
+        }
+    except agrotwin.AgrotwinError as e:
+        return {"valid": False, "error": binding_error(e)}
+
+
+def bind_mismatch(want: dict, got: dict) -> str | None:
+    if "error" in want:
+        return add_mismatch(want, got)
+    if not got.get("valid"):
+        return f"expected the run bound, got {got}"
+    for key in ("set", "renamed"):
+        if got[key] != want.get(key, {}):
+            return f"{key}: expected {want.get(key, {})}, got {got[key]}"
+    return fmt_mismatch(want["text"], got["text"])
+
+
 def rust_triggers(graph_file: Path, triggers: list) -> dict:
     """The triggers as the engine's `twin-triggers` prints them."""
     cmd = ["cargo", "run", "--quiet", "-p", "agrotwin-cli", "--bin", "twin-triggers"]
@@ -285,7 +336,10 @@ def rust_triggers(graph_file: Path, triggers: list) -> dict:
         check=False,
     )
     if done.returncode != 0:
-        return {"valid": False, "error": {"code": "RunnerFailure", "where": done.stderr.strip()}}
+        return {
+            "valid": False,
+            "error": {"code": "RunnerFailure", "where": done.stderr.strip()},
+        }
     return json.loads(done.stdout)
 
 
@@ -402,6 +456,7 @@ ADD_IMPLS = {"rust": rust_add_outcome, "python-binding": binding_add_outcome}
 FMT_IMPLS = {"rust": rust_fmt, "python-binding": binding_fmt}
 SCENARIO_IMPLS = {"rust": rust_scenario, "python-binding": binding_scenario}
 TRIGGERS_IMPLS = {"rust": rust_triggers, "python-binding": binding_triggers}
+BIND_IMPLS = {"rust": rust_bind, "python-binding": binding_bind}
 DESCRIBE_IMPLS = {"rust": rust_describe, "python-binding": binding_describe}
 SKIPPED = "skipped"
 
@@ -430,6 +485,10 @@ def run_case(case: Path, impl: str = "python") -> str | None:
         if impl not in SCENARIO_IMPLS:
             return SKIPPED
         return scenario_mismatch(expect, SCENARIO_IMPLS[impl](graph_file, expect["scenario"]))
+    if "bind" in expect:
+        if impl not in BIND_IMPLS:
+            return SKIPPED
+        return bind_mismatch(expect, BIND_IMPLS[impl](graph_file, expect["bind"]))
     if "triggers" in expect:
         if impl not in TRIGGERS_IMPLS:
             return SKIPPED

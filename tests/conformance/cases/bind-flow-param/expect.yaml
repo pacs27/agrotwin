@@ -1,0 +1,25 @@
+# A twin that is a flow is run with its own params by their names (`stat`), read by the op of the
+# node each sets.
+bind: {stat: " P50 "}
+set: {stat: p50}
+renamed: {}
+text: |
+  ir: agrotwin/1
+
+  flow:
+    op: acme/peak_rain@1
+    inputs: [rain]
+    params:
+      stat: { set: peak.stat, summary: "Which statistic of the season" }
+    output: peak
+
+  nodes:
+    - id: rain
+      op: core/input@1
+      params:
+        bbox: [499900.0, 4200100.0, 500100.0, 4200400.0]
+        crs: "EPSG:32630"
+        freq: P1D
+        resolution: "10m"
+        units: mm
+    - { id: peak, op: core/composite@1, inputs: [rain], params: { stat: p50 } }

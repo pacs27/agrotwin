@@ -1098,7 +1098,7 @@ fn mapping(item: &Value, keys: &[&str]) -> String {
 }
 
 /// A value on one line, in YAML flow style.
-fn flow(value: &Value) -> String {
+pub(crate) fn flow(value: &Value) -> String {
     match value {
         Value::String(s) => scalar(s),
         Value::Array(items) => {

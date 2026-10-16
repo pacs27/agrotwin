@@ -1019,6 +1019,81 @@ fn loads<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
     from_json(py, &serde_json::to_value(graph).unwrap_or(Value::Null))
 }
 
+/// The twin with the values of a run in place (`agrotwin_engine::run`): `values` maps a setting
+/// or a shape of the twin (by its id), a param of its `flow:` block (by its name) or any param
+/// (`<node>.<param>`) to its value. Returns `{graph, set, renamed, normalized}`: the twin as it
+/// runs, the values in their one spelling (in the twin's order), the keys and the values read in
+/// another spelling. An error points at `/set/<key>`.
+#[pyfunction]
+#[pyo3(signature = (graph, values, plugins=None))]
+fn bind<'py>(
+    py: Python<'py>,
+    graph: &Bound<'py, PyAny>,
+    values: &Bound<'py, PyAny>,
+    plugins: Option<&Bound<'py, Plugins>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let graph = ir::from_value(&to_json(py, graph)?).map_err(|e| ir_error(py, e))?;
+    let Value::Object(values) = to_json(py, values)? else {
+        return Err(PyException::new_err("the values of a run are a dict"));
+    };
+    let set: Vec<(String, Value)> = values.into_iter().collect();
+    let b = runs::bind(&graph, &set, registry_of(plugins)).map_err(|e| engine_error(py, &e))?;
+    let out = from_json(
+        py,
+        &serde_json::json!({
+            "graph": b.graph,
+            "renamed": b.renamed,
+            "normalized": b.normalized,
+        }),
+    )?;
+    // A dict in the order of the twin, which a JSON object would not keep.
+    let set = PyDict::new(py);
+    for (key, value) in &b.set {
+        set.set_item(key, from_json(py, value)?)?;
+    }
+    out.set_item("set", set)?;
+    Ok(out)
+}
+
+/// What a run of `graph` sets by a name of its own (`agrotwin_engine::run::settable`), in the
+/// order of the twin: `[{key, kind: setting|shape|flow, node, param, op, value?, summary?}]`.
+#[pyfunction]
+#[pyo3(signature = (graph, plugins=None))]
+fn settable<'py>(
+    py: Python<'py>,
+    graph: &Bound<'py, PyAny>,
+    plugins: Option<&Bound<'py, Plugins>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let graph = ir::from_value(&to_json(py, graph)?).map_err(|e| ir_error(py, e))?;
+    let list = runs::settable(&graph, registry_of(plugins)).map_err(|e| engine_error(py, &e))?;
+    from_json(py, &serde_json::to_value(list).unwrap_or(Value::Null))
+}
+
+/// A run file's text read without its twin: `{run, twin, note?, set, triggers}`, each field in
+/// its one spelling where that needs no twin. An error points at the field.
+#[pyfunction]
+fn run_loads<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
+    let r = runs::load(text).map_err(|e| engine_error(py, &e))?;
+    from_json(py, &runs::to_value(&r))
+}
+
+/// A run as its file is written, read against `graph`, the twin it names: every key and value in
+/// its one spelling, in the twin's order. An error points at `/set/<key>` (or the field).
+#[pyfunction]
+#[pyo3(signature = (run, graph, plugins=None))]
+fn run_dump(
+    py: Python<'_>,
+    run: &Bound<'_, PyAny>,
+    graph: &Bound<'_, PyAny>,
+    plugins: Option<&Bound<'_, Plugins>>,
+) -> PyResult<String> {
+    let r = runs::from_value(&to_json(py, run)?).map_err(|e| engine_error(py, &e))?;
+    let graph = ir::from_value(&to_json(py, graph)?).map_err(|e| ir_error(py, e))?;
+    let (r, _) =
+        runs::canonical(&r, &graph, registry_of(plugins)).map_err(|e| engine_error(py, &e))?;
+    Ok(runs::dump(&r))
+}
+
 /// The graph with layers replaced: `replace` maps a node id to a number (in that layer's units)
 /// or to `{"layer": <id>}`, another layer of the graph. Returns `(graph, renamed)`, where
 /// `renamed` maps each replaced layer a replacement still reads to its new id (an input that
@@ -1398,7 +1473,7 @@ fn view<'py>(
         let s = series_in(py, &id, input)?;
         series.insert(id, s);
     }
-    let report = Arc::new(exec::Report::default());
+    let report = report_of(progress);
     let options = exec::Options {
         tile,
         plugins: registry_of(plugins),
@@ -1462,7 +1537,7 @@ fn answer<'py>(
         let s = series_in(py, &id, input)?;
         series.insert(id, s);
     }
-    let report = report_of(progress);
+    let report = Arc::new(exec::Report::default());
     let options = exec::Options {
         tile,
         plugins: registry_of(plugins),
@@ -1778,6 +1853,12 @@ const BUNDLED: &[(&str, fn())] = &[
     #[cfg(feature = "gdal")]
     ("gee", agrotwin_gee::install),
     #[cfg(feature = "gdal")]
+    ("cdse", agrotwin_cdse::install),
+    #[cfg(feature = "gdal")]
+    ("sigpac", agrotwin_sigpac::install),
+    #[cfg(feature = "gdal")]
+    ("eucropmap", agrotwin_eucropmap::install),
+    #[cfg(feature = "gdal")]
     ("drone", agrotwin_drone::install),
     #[cfg(feature = "gdal")]
     ("whitebox", agrotwin_whitebox::install),
@@ -1883,6 +1964,10 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(canonical, m)?)?;
     m.add_function(wrap_pyfunction!(loads, m)?)?;
     m.add_function(wrap_pyfunction!(scenario, m)?)?;
+    m.add_function(wrap_pyfunction!(bind, m)?)?;
+    m.add_function(wrap_pyfunction!(settable, m)?)?;
+    m.add_function(wrap_pyfunction!(run_loads, m)?)?;
+    m.add_function(wrap_pyfunction!(run_dump, m)?)?;
     m.add_function(wrap_pyfunction!(split, m)?)?;
     m.add_function(wrap_pyfunction!(group, m)?)?;
     m.add_function(wrap_pyfunction!(enter, m)?)?;

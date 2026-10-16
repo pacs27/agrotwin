@@ -1,0 +1,3 @@
+# `1m` is a minute or a month: never guessed, refused at the run's key with what to write.
+bind: {rain.freq: 1m}
+error: {code: InvalidParam, where: /set/rain.freq}

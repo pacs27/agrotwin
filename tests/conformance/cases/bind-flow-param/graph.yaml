@@ -1,0 +1,12 @@
+ir: agrotwin/1
+flow:
+  op: acme/peak_rain@1
+  inputs: [rain]
+  params:
+    stat: {set: peak.stat, summary: Which statistic of the season}
+  output: peak
+nodes:
+  - id: rain
+    op: core/input@1
+    params: {units: mm, freq: daily, crs: "EPSG:32630", resolution: 10m, bbox: [499900, 4200100, 500100, 4200400]}
+  - {id: peak, op: core/composite@1, inputs: [rain], params: {stat: p90}}
