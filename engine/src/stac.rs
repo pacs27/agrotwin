@@ -210,9 +210,13 @@ struct Item {
     id: String,
     collection: String,
     assets: Value,
-    /// Earth Search's `earthsearch:boa_offset_applied`: the archive already took Sentinel-2's
-    /// offset (processing baseline 04.00 on) out of the values, though its `raster:bands` still
-    /// say `offset: -0.1`; applying that again would make every reflectance 0.1 too low.
+    /// An Earth Search item (it has `earthsearch:boa_offset_applied`): the archive took
+    /// Sentinel-2's offset (processing baseline 04.00 on) out of the values, though its
+    /// `raster:bands` still say `offset: -0.1`; applying that again would make every reflectance
+    /// 0.1 too low (dark fields below zero, NDVI 1). The flag itself is not to be trusted: some
+    /// items say `false` and hold the same values as `true` ones (tiles 30SUG and 30SUH of
+    /// 22 March 2023, every item up to 8 March 2025), and before baseline 04.00 there is no
+    /// offset to take out.
     offset_applied: bool,
 }
 
@@ -346,9 +350,7 @@ impl Optical {
                     collection: collection.clone(),
                     assets: f.get("assets").cloned().unwrap_or(Value::Null),
                     offset_applied: props
-                        .and_then(|p| p.get("earthsearch:boa_offset_applied"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
+                        .is_some_and(|p| p.get("earthsearch:boa_offset_applied").is_some()),
                 };
                 let day = time - time.rem_euclid(86_400);
                 let half = if halves { collection } else { String::new() };
@@ -571,7 +573,8 @@ impl Operator for Optical {
                 .unwrap_or_default(),
         };
         Some(format!(
-            "{} {} {what}/2",
+            // 3: Earth Search items are never offset again (see `Item::offset_applied`).
+            "{} {} {what}/3",
             self.endpoint, self.source.collection
         ))
     }

@@ -577,8 +577,9 @@ pub fn warp(
 /// folder of a remote file on open, and retry a failed request; read the first 32 KB on open (a
 /// COG's header and tile index, in one request instead of several), ask for consecutive tiles in
 /// one range, and keep what was read in memory for the next read of the same file (the bands of
-/// one scene share their header requests over a series). A value the user already set (as an
-/// environment variable or a config option) is kept.
+/// one scene share their header requests over a series). A connection that does not open in 20 s,
+/// or stalls for 30 s, fails (and the read is tried again) instead of waiting forever. A value the
+/// user already set (as an environment variable or a config option) is kept.
 fn init_http() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -586,6 +587,9 @@ fn init_http() {
             (c"GDAL_DISABLE_READDIR_ON_OPEN", c"EMPTY_DIR"),
             (c"GDAL_HTTP_MAX_RETRY", c"3"),
             (c"GDAL_HTTP_RETRY_DELAY", c"1"),
+            (c"GDAL_HTTP_CONNECTTIMEOUT", c"20"),
+            (c"GDAL_HTTP_LOW_SPEED_TIME", c"30"),
+            (c"GDAL_HTTP_LOW_SPEED_LIMIT", c"1"),
             (c"GDAL_INGESTED_BYTES_AT_OPEN", c"32768"),
             (c"GDAL_HTTP_MERGE_CONSECUTIVE_RANGES", c"YES"),
             (c"GDAL_HTTP_MULTIPLEX", c"YES"),
