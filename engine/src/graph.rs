@@ -771,6 +771,32 @@ impl Session {
                 }
             }
         }
+        if flow.several() {
+            // A group of several results: each is `<id>.<step>`, the node itself has no values.
+            let outputs: std::collections::BTreeMap<String, Spec> = flow
+                .outputs
+                .iter()
+                .map(|o| (o.clone(), self.specs[&format!("{}.{o}", node.id)].clone()))
+                .collect();
+            let spec = Spec {
+                variable: None,
+                units: "1".to_string(),
+                kind: Kind::Outputs,
+                freq: None,
+                crs: None,
+                resolution: None,
+                bbox: None,
+                points: None,
+                shape: None,
+            };
+            self.specs.insert(node.id.clone(), spec.clone());
+            return Ok(Added {
+                reference: node.id.clone(),
+                spec,
+                normalized,
+                outputs,
+            });
+        }
         Ok(Added {
             reference: node.id.clone(),
             spec: self.specs[&node.id].clone(),

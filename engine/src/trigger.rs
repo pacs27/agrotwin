@@ -390,7 +390,8 @@ fn trigger(
         }
     };
     let layer_of = |id: String, field: &str| -> Result<String, Error> {
-        if ids.contains(&id.as_str()) {
+        // A node, or one output of a node of several (`weather.rain`, keyed so in `specs`).
+        if ids.contains(&id.as_str()) || (id.contains('.') && specs.contains_key(&id)) {
             return Ok(id);
         }
         Err(error(

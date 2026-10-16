@@ -28,7 +28,24 @@ def test_a_group_computes_what_its_nodes_did_and_splits_back():
     assert sorted(n["id"] for n in back["nodes"]) == ["a", "after", "k", "out"]
 
 
-def test_a_group_of_two_results_is_refused_with_a_fix():
+def test_a_group_of_two_results_gives_each_by_its_name():
+    grouped = agrotwin.group(GRAPH, ["k", "out"], title="Parts")
+    assert grouped["nodes"][1]["steps"]["output"] == "out"
+    # `after` reads `out`, and now `k` too: two results, each read as `<group>.<step>`.
+    graph = {
+        **GRAPH,
+        "nodes": [
+            *GRAPH["nodes"][:3],
+            {**GRAPH["nodes"][3], "inputs": ["out", "k"], "params": {"expr": "out + k"}},
+        ],
+    }
+    two = agrotwin.group(graph, ["k", "out"], title="Parts")
+    node = next(n for n in two["nodes"] if n["op"] == "core/group@1")
+    assert node["id"] == "parts" and node["steps"]["outputs"] == ["k", "out"]
+    after = next(n for n in two["nodes"] if n["id"] == "after")
+    assert after["inputs"] == ["parts.out", "parts.k"]
+    before = agrotwin.run(graph, INPUTS, want=["after"])["after"][2]
+    assert agrotwin.run(two, INPUTS, want=["after"])["after"][2] == before
     with pytest.raises(agrotwin.AgrotwinError) as e:
-        agrotwin.group(GRAPH, ["a", "k"])
-    assert "one result" in str(e.value)
+        agrotwin.group(GRAPH, ["nope"])
+    assert "not a node" in str(e.value)

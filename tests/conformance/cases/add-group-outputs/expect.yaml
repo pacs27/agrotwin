@@ -1,0 +1,6 @@
+add: true
+specs:
+  parts: {kind: outputs}
+  parts.double: {kind: pointwise, units: mm, freq: P1D}
+  parts.half: {kind: pointwise, units: mm, freq: P1D}
+  sum: {kind: pointwise, units: mm, freq: P1D}

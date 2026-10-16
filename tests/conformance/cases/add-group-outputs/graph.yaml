@@ -1,0 +1,16 @@
+# A group of several results: each is read from outside as `<group>.<step>`; the group itself has
+# no values of its own.
+ir: agrotwin/1
+nodes:
+  - { id: a, op: core/input@1, params: { units: mm, freq: daily } }
+  - id: parts
+    op: core/group@1
+    inputs: [a]
+    steps:
+      inputs: [x]
+      outputs: [double, half]
+      nodes:
+        - { id: k, op: core/const@1, params: { value: 2 } }
+        - { id: double, op: core/mul@1, inputs: [x, k] }
+        - { id: half, op: core/expr@1, inputs: [x], params: { expr: x / 2 } }
+  - { id: sum, op: core/add@1, inputs: [parts.double, parts.half] }

@@ -750,8 +750,8 @@ fn check_node(i: usize, value: &Value) -> Result<(), GraphError> {
 }
 
 /// The fields of a group's `steps:`, in the order [`dump`] writes them.
-const STEPS_KEYS: [&str; 7] = [
-    "title", "summary", "help", "inputs", "params", "output", "nodes",
+const STEPS_KEYS: [&str; 8] = [
+    "title", "summary", "help", "inputs", "params", "output", "outputs", "nodes",
 ];
 
 /// The fields of a group's `steps:` and their types, its nodes checked as a graph's are; what
@@ -760,17 +760,30 @@ fn check_steps(at: &str, value: &Value) -> Result<(), GraphError> {
     let Some(steps) = value.as_object() else {
         return Err(schema_error(at, "must be an object"));
     };
-    for key in ["output", "nodes"] {
-        if !steps.contains_key(key) {
+    if !steps.contains_key("nodes") {
+        return Err(schema_error(at, "missing required property \"nodes\""));
+    }
+    match (steps.contains_key("output"), steps.contains_key("outputs")) {
+        (false, false) => {
             return Err(schema_error(
                 at,
-                format!("missing required property {key:?}"),
-            ));
+                "missing required property \"output\" (or \"outputs\" for several)",
+            ))
         }
+        (true, true) => {
+            return Err(schema_error(
+                at,
+                "has both \"output\" and \"outputs\": write one",
+            ))
+        }
+        _ => {}
     }
     for (key, v) in steps {
         let fits = match key.as_str() {
             "output" => v.as_str().is_some_and(is_node_id),
+            "outputs" => v.as_array().is_some_and(|a| {
+                a.len() >= 2 && a.iter().all(|i| i.as_str().is_some_and(is_node_id))
+            }),
             "title" | "summary" | "help" => v.is_string(),
             "inputs" => v
                 .as_array()

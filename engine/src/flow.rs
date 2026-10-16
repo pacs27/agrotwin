@@ -92,7 +92,11 @@ pub struct Flow {
     pub help: String,
     pub inputs: Vec<Port>,
     pub params: Vec<Param>,
+    /// The step whose result the flow gives; with several outputs, the first.
     pub output: String,
+    /// Every step whose result the flow gives: `output` alone, or a group's several outputs
+    /// (`steps.outputs`), each read from outside as `<node>.<step>`.
+    pub outputs: Vec<String>,
     /// The kind of the result; a group's is known once its node is added.
     pub kind: Option<Kind>,
     pub graph: Graph,
@@ -129,8 +133,22 @@ struct Steps {
     inputs: Vec<String>,
     #[serde(default)]
     params: BTreeMap<String, ParamBlock>,
-    output: String,
+    /// The step whose result the group gives, or `outputs`, several of them.
+    #[serde(default)]
+    output: Option<String>,
+    #[serde(default)]
+    outputs: Vec<String>,
     nodes: Vec<Node>,
+}
+
+impl Steps {
+    /// The steps whose results the group gives, `output` or `outputs`.
+    fn results(&self) -> Vec<String> {
+        match &self.output {
+            Some(one) => vec![one.clone()],
+            None => self.outputs.clone(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -163,7 +181,11 @@ fn bad_in(root: &str, at: &str, detail: impl Into<String>, fix: impl Into<String
 }
 
 /// The params `op` reads, with their schema and default, when the engine knows them.
-fn op_param(op: &str, name: &str, plugins: &Registry) -> Option<(Value, Option<Value>, String)> {
+pub(crate) fn op_param(
+    op: &str,
+    name: &str,
+    plugins: &Registry,
+) -> Option<(Value, Option<Value>, String)> {
     // A narrow op takes its general op's params ([`crate::narrow`]).
     let op = crate::narrow::of(op).map_or(op, |n| n.base);
     // An op of one output per `product` takes the params of the op each output is.
@@ -362,6 +384,7 @@ impl Flow {
             help: block.help,
             inputs,
             params,
+            outputs: vec![block.output.clone()],
             output: block.output,
             graph,
         })
@@ -459,12 +482,45 @@ impl Flow {
             ..Graph::default()
         };
         let step = |id: &str| graph.nodes.iter().find(|s| s.id == id);
-        if step(&block.output).is_none() {
+        if block.output.is_some() && !block.outputs.is_empty() {
+            return Err(fail(
+                "/outputs",
+                "the group names both `output` and `outputs`".into(),
+                "write `output: <step>` for one result, or `outputs: [<step>, ...]` for several",
+            ));
+        }
+        let results = block.results();
+        if results.is_empty() {
             return Err(fail(
                 "/output",
-                format!("`{}` is not a step of the group", block.output),
-                "name the step whose result the group gives",
+                "the group gives no result".into(),
+                "name the step whose result the group gives (`output: <step>`), or several (`outputs: [...]`)",
             ));
+        }
+        for (k, out) in results.iter().enumerate() {
+            let at = if block.output.is_some() {
+                "/output".to_string()
+            } else {
+                format!("/outputs/{k}")
+            };
+            if step(out).is_none() {
+                return Err(fail(
+                    &at,
+                    format!("`{out}` is not a step of the group"),
+                    if block.inputs.contains(out) {
+                        "an input is what is connected to the group, not a result: name a step"
+                    } else {
+                        "name a step whose result the group gives"
+                    },
+                ));
+            }
+            if results[..k].contains(out) {
+                return Err(fail(
+                    &at,
+                    format!("`{out}` is listed twice"),
+                    "list each result once",
+                ));
+            }
         }
         let params = read_params("/steps", &block.params, &block.inputs, step, plugins)?;
         let title = block.title.unwrap_or_else(|| {
@@ -484,7 +540,8 @@ impl Flow {
                 .map(|name| Port { name, shape: None })
                 .collect(),
             params,
-            output: block.output,
+            output: results[0].clone(),
+            outputs: results,
             kind: None,
             graph,
         })
@@ -494,9 +551,18 @@ impl Flow {
     pub fn inner_id(&self, node: &Node, inner: &str) -> String {
         match self.inputs.iter().position(|p| p.name == inner) {
             Some(j) => node.inputs[j].clone(),
-            None if inner == self.output => node.id.clone(),
+            None if self.several() && self.outputs.iter().any(|o| o == inner) => {
+                format!("{}.{inner}", node.id)
+            }
+            None if !self.several() && inner == self.output => node.id.clone(),
             None => format!("{}{SEP}{inner}", node.id),
         }
+    }
+
+    /// Whether the flow gives several results (a group with `outputs`), each read as
+    /// `<node>.<step>`; the node itself then has no values.
+    pub fn several(&self) -> bool {
+        self.outputs.len() > 1
     }
 
     /// The nodes that stand for `node` (a node of this flow's op, whose inputs and params
@@ -590,6 +656,18 @@ pub fn normalize_steps(steps: &Value) -> Result<Value, Error> {
     }
     let mut steps = steps.clone();
     steps["nodes"] = Value::Array(out);
+    // One result is written `output`, several `outputs`.
+    if let Some(obj) = steps.as_object_mut() {
+        let one = obj
+            .get("outputs")
+            .and_then(Value::as_array)
+            .filter(|l| l.len() == 1 && !obj.contains_key("output"))
+            .map(|l| l[0].clone());
+        if let Some(one) = one {
+            obj.remove("outputs");
+            obj.insert("output".into(), one);
+        }
+    }
     Ok(steps)
 }
 
@@ -604,6 +682,19 @@ pub fn group(
     ids: &[String],
     title: Option<&str>,
     output: Option<&str>,
+) -> Result<Graph, Error> {
+    group_as(graph, ids, title, output, None)
+}
+
+/// [`group`], with the results `several` named (steps among `ids`, each read from outside as
+/// `<group>.<step>`), the group taking the id `output`; what [`leave`] does for a group of
+/// several results. With one result the group takes its id, as [`group`] does.
+fn group_as(
+    graph: &Graph,
+    ids: &[String],
+    title: Option<&str>,
+    output: Option<&str>,
+    several: Option<&[String]>,
 ) -> Result<Graph, Error> {
     let fail = |detail: String, fix: &str| Error {
         code: Code::InvalidParam,
@@ -706,86 +797,174 @@ pub fn group(
         .map(|s| s.id.as_str())
         .filter(|id| read_outside(id))
         .collect();
-    if let Some(out) = output {
-        if !inside(out) {
-            return Err(fail(
-                format!("`{out}` is not one of the nodes to group"),
-                "name one of them as the group's result",
-            ));
-        }
-        if let Some(other) = outside.iter().find(|o| **o != out) {
-            return Err(fail(
-                format!("a group gives one result, `{out}`, and `{other}` is read from outside it"),
-                "leave it out of the group, or what reads it in",
-            ));
-        }
-    }
-    let output = match (output, outside.as_slice()) {
-        (Some(out), _) => out.to_string(),
-        (None, [one]) => one.to_string(),
-        (None, []) => {
-            let last: Vec<&str> = steps
+    // The steps no other step reads: where each branch of the group ends.
+    let ends: Vec<&str> = steps
+        .iter()
+        .map(|s| s.id.as_str())
+        .filter(|id| {
+            !steps
                 .iter()
-                .map(|s| s.id.as_str())
-                .filter(|id| {
-                    !steps
-                        .iter()
-                        .any(|s| s.inputs.iter().any(|i| node_of(i) == *id))
-                })
-                .collect();
-            match last.as_slice() {
-                [one] => one.to_string(),
-                _ => {
+                .any(|s| s.inputs.iter().any(|i| node_of(i) == *id))
+        })
+        .collect();
+    // One result (the group takes its id), or several (each read as `<group>.<step>`).
+    let results: Vec<String> = match (several, output) {
+        (Some(list), _) => {
+            for out in list {
+                if !inside(out) {
                     return Err(fail(
-                        format!(
-                            "a group gives one result, and {} each end a branch",
-                            last.join(", ")
-                        ),
-                        "group the nodes that lead to one result",
-                    ))
+                        format!("`{out}` is not one of the nodes to group"),
+                        "name the group's results among its nodes",
+                    ));
                 }
             }
+            list.to_vec()
         }
-        (None, many) => {
-            return Err(fail(
-                format!(
-                    "a group gives one result, and {} are each read from outside it",
-                    many.join(", ")
-                ),
-                "leave out of the group all but one of them, and what only they read",
-            ))
+        (None, Some(out)) => {
+            if !inside(out) {
+                return Err(fail(
+                    format!("`{out}` is not one of the nodes to group"),
+                    "name one of them as the group's result",
+                ));
+            }
+            if let Some(other) = outside.iter().find(|o| **o != out) {
+                return Err(fail(
+                    format!(
+                        "a group gives one result, `{out}`, and `{other}` is read from outside it"
+                    ),
+                    "leave it out of the group, or what reads it in",
+                ));
+            }
+            vec![out.to_string()]
         }
+        // What is read from outside; with nothing read yet, where each branch ends.
+        (None, None) if !outside.is_empty() => outside.iter().map(|s| s.to_string()).collect(),
+        (None, None) => ends.iter().map(|s| s.to_string()).collect(),
     };
+    if results.is_empty() {
+        return Err(fail(
+            "the nodes to group give no result".into(),
+            "group nodes that lead to a result",
+        ));
+    }
     let mut block = serde_json::Map::new();
     if let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) {
         block.insert("title".into(), json!(t));
     }
     block.insert("inputs".into(), json!(ports));
-    block.insert("output".into(), json!(output));
+    if results.len() == 1 {
+        block.insert("output".into(), json!(results[0]));
+    } else {
+        block.insert("outputs".into(), json!(results));
+    }
     block.insert(
         "nodes".into(),
         serde_json::to_value(&steps).expect("nodes serialize"),
     );
+    if results.len() == 1 {
+        let output = results[0].clone();
+        let node = Node {
+            id: output.clone(),
+            op: GROUP.into(),
+            inputs: ports,
+            params: serde_json::Map::new(),
+            steps: Some(Value::Object(block)),
+            note: None,
+        };
+        let mut nodes = Vec::with_capacity(graph.nodes.len());
+        for n in &graph.nodes {
+            if n.id == output {
+                nodes.push(node.clone());
+            } else if !inside(&n.id) {
+                nodes.push(n.clone());
+            }
+        }
+        return Ok(Graph {
+            nodes,
+            ..graph.clone()
+        });
+    }
+    // Several results: what read a step from outside reads `<group>.<step>`. A step read as one
+    // output of it (`weather.rain`), or by name elsewhere in the twin, cannot be a result.
+    for out in &results {
+        let by_output = graph.nodes.iter().any(|n| {
+            !inside(&n.id)
+                && n.inputs
+                    .iter()
+                    .any(|i| i.split_once('.').is_some_and(|(node, _)| node == out))
+        });
+        if by_output || named.iter().any(|x| node_of(x) == out.as_str()) {
+            return Err(fail(
+                format!("`{out}` is read in a way a group's result cannot be"),
+                "group fewer nodes, so that it is the group's only result",
+            ));
+        }
+    }
+    let taken: std::collections::HashSet<&str> =
+        graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    let id = match output {
+        Some(id) => id.to_string(),
+        None => {
+            let base = title
+                .map(|t| {
+                    t.trim()
+                        .to_lowercase()
+                        .chars()
+                        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                        .collect::<String>()
+                })
+                .filter(|s| s.chars().any(|c| c.is_ascii_alphanumeric()))
+                .unwrap_or_else(|| "group".to_string());
+            let mut id = base.clone();
+            let mut k = 2;
+            while taken.contains(id.as_str()) && !inside(&id) {
+                id = format!("{base}_{k}");
+                k += 1;
+            }
+            id
+        }
+    };
     let node = Node {
-        id: output.clone(),
+        id: id.clone(),
         op: GROUP.into(),
         inputs: ports,
         params: serde_json::Map::new(),
         steps: Some(Value::Object(block)),
         note: None,
     };
+    let names: HashMap<String, String> = results
+        .iter()
+        .map(|o| (o.clone(), format!("{id}.{o}")))
+        .collect();
     let mut nodes = Vec::with_capacity(graph.nodes.len());
+    let mut placed = false;
     for n in &graph.nodes {
-        if n.id == output {
-            nodes.push(node.clone());
-        } else if !inside(&n.id) {
-            nodes.push(n.clone());
+        if inside(&n.id) {
+            // The group stands where its last step was: after all it reads.
+            if !placed && n.id == steps.last().expect("steps").id {
+                nodes.push(node.clone());
+                placed = true;
+            }
+            continue;
         }
+        let mut n = n.clone();
+        n.inputs = n.inputs.iter().map(|i| renamed(&names, i)).collect();
+        if n.op == "core/expr@1" {
+            if let Some(Value::String(text)) = n.params.get("expr") {
+                if let Ok(text) = Expr::rename(text, &names) {
+                    n.params.insert("expr".into(), Value::String(text));
+                }
+            }
+        }
+        nodes.push(n);
     }
-    Ok(Graph {
+    if !placed {
+        nodes.push(node);
+    }
+    Ok(ir::in_dependency_order(&Graph {
         nodes,
         ..graph.clone()
-    })
+    }))
 }
 
 /// Each group of `graph` (its own nodes, not those inside them) as `describe` lists an op: its
@@ -916,6 +1095,19 @@ fn split_named(
         })
         .collect();
     let mut nodes = graph.nodes.clone();
+    if flow.several() {
+        // What read a result (`<node>.<step>`) reads the step itself.
+        for n in nodes.iter_mut() {
+            n.inputs = n.inputs.iter().map(rename).collect();
+            if n.op == "core/expr@1" {
+                if let Some(Value::String(text)) = n.params.get("expr") {
+                    if let Ok(text) = Expr::rename(text, &names) {
+                        n.params.insert("expr".into(), Value::String(text));
+                    }
+                }
+            }
+        }
+    }
     nodes.splice(at..=at, split);
     Ok((
         Graph {
@@ -986,7 +1178,36 @@ pub fn enter(graph: &Graph, id: &str, plugins: Arc<Registry>) -> Result<(Graph, 
 /// sets from outside whose steps are still in it, each at the value its step holds now.
 pub fn leave(graph: &Graph, inside: &Inside, ids: &[String]) -> Result<Graph, Error> {
     let id = &inside.node.id;
-    let mut out = group(graph, ids, None, Some(id))?;
+    // Its results: those it gave (or that were marked while it was open), by their ids in the
+    // twin, and the steps read from outside it now.
+    let given: Vec<String> = inside
+        .node
+        .steps
+        .clone()
+        .and_then(|s| serde_json::from_value::<Steps>(s).ok())
+        .map(|s| s.results())
+        .unwrap_or_default();
+    let in_ids = |x: &str| ids.iter().any(|i| i == x);
+    let mut results: Vec<String> = given
+        .iter()
+        .filter_map(|inner| inside.names.get(inner).cloned())
+        .filter(|outer| in_ids(outer))
+        .collect();
+    for s in ids {
+        let read = graph
+            .nodes
+            .iter()
+            .any(|n| !in_ids(&n.id) && n.inputs.iter().any(|i| node_of(i) == s.as_str()));
+        if read && !results.contains(s) {
+            results.push(s.clone());
+        }
+    }
+    let several = results.len() > 1;
+    let mut out = if several {
+        group_as(graph, ids, None, Some(id), Some(&results))?
+    } else {
+        group(graph, ids, None, Some(results.first().unwrap_or(id)))?
+    };
     let at = out
         .nodes
         .iter()
@@ -1044,7 +1265,8 @@ pub fn leave(graph: &Graph, inside: &Inside, ids: &[String]) -> Result<Graph, Er
     }
     let rename = |x: &String| renamed(&names, x);
     steps.inputs = steps.inputs.iter().map(rename).collect();
-    steps.output = rename(&steps.output);
+    steps.output = steps.output.as_ref().map(rename);
+    steps.outputs = steps.outputs.iter().map(rename).collect();
     for n in steps.nodes.iter_mut() {
         n.id = rename(&n.id);
         n.inputs = n.inputs.iter().map(rename).collect();
@@ -1098,13 +1320,36 @@ pub fn leave(graph: &Graph, inside: &Inside, ids: &[String]) -> Result<Graph, Er
     if !params.is_empty() {
         block.insert("params".into(), Value::Object(params));
     }
-    block.insert("output".into(), json!(steps.output));
+    match &steps.output {
+        Some(one) => block.insert("output".into(), json!(one)),
+        None => block.insert("outputs".into(), json!(steps.outputs)),
+    };
     block.insert(
         "nodes".into(),
         serde_json::to_value(&steps.nodes).expect("nodes serialize"),
     );
     node.params = values;
     node.steps = Some(Value::Object(block));
+    if several {
+        // What reads a result reads it by its name inside the group: `<group>.<step>`.
+        let by_inner: HashMap<String, String> = names
+            .iter()
+            .map(|(outer, inner)| (format!("{id}.{outer}"), format!("{id}.{inner}")))
+            .collect();
+        for n in out.nodes.iter_mut() {
+            if &n.id == id {
+                continue;
+            }
+            n.inputs = n.inputs.iter().map(|i| renamed(&by_inner, i)).collect();
+            if n.op == "core/expr@1" {
+                if let Some(Value::String(text)) = n.params.get("expr") {
+                    if let Ok(text) = Expr::rename(text, &by_inner) {
+                        n.params.insert("expr".into(), Value::String(text));
+                    }
+                }
+            }
+        }
+    }
     Ok(out)
 }
 
@@ -1169,11 +1414,55 @@ pub fn describe(flow: &Flow) -> describe::Op {
                     },
                     |narrow| narrow.title.to_string(),
                 ),
-                result: n.id == flow.output,
+                result: flow.outputs.contains(&n.id),
             })
             .collect(),
-        outputs: Vec::new(),
+        outputs: if flow.several() {
+            flow.outputs
+                .iter()
+                .map(|o| {
+                    let note = flow
+                        .graph
+                        .nodes
+                        .iter()
+                        .find(|n| &n.id == o)
+                        .and_then(|n| n.note.clone())
+                        .unwrap_or_default();
+                    crate::outputs::Output {
+                        name: intern(o),
+                        title: intern(&humanized(o)),
+                        help: intern(&note),
+                        units: "",
+                        variable: "",
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
     }
+}
+
+/// `slope_ha` as words: `Slope ha`.
+fn humanized(id: &str) -> String {
+    let words = id.replace('_', " ");
+    let mut c = words.chars();
+    c.next()
+        .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+}
+
+/// A text kept for as long as the program runs, once however often it is asked for: the names
+/// of a group's outputs, which `describe` lists as an op's outputs do.
+fn intern(text: &str) -> &'static str {
+    static KEPT: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = kept.get(text) {
+        return k;
+    }
+    let k: &'static str = Box::leak(text.to_string().into_boxed_str());
+    kept.insert(k);
+    k
 }
 
 #[cfg(test)]
@@ -1694,15 +1983,98 @@ nodes:
         let after = execute(&out, &inputs, &["after"], options()).unwrap();
         assert_eq!(before["after"].data, after["after"].data);
         // And splits back into them.
-        let back = split(&out, "out", plugins).unwrap();
+        let back = split(&out, "out", plugins.clone()).unwrap();
         let mut ids_back: Vec<&str> = back.nodes.iter().map(|n| n.id.as_str()).collect();
         ids_back.sort();
         assert_eq!(ids_back, ["a", "after", "k", "out", "smooth"]);
-        // One result only.
-        let e = group(&g, &ids(&["smooth", "k"]), None, None).unwrap_err();
-        assert!(e.detail.contains("k, smooth"), "{e:?}");
+        // Two nodes read from outside: a group of two results, read as `<group>.<step>`.
+        let two = group(&g, &ids(&["smooth", "k"]), Some("Parts"), None).unwrap();
+        let node = two.nodes.iter().find(|n| n.op == GROUP).unwrap();
+        assert_eq!(node.id, "parts");
+        assert_eq!(
+            node.steps.as_ref().unwrap()["outputs"],
+            json!(["k", "smooth"])
+        );
+        let out_node = two.nodes.iter().find(|n| n.id == "out").unwrap();
+        assert_eq!(out_node.inputs, ["parts.smooth", "parts.k"]);
+        assert_eq!(out_node.params["expr"], "parts.smooth * parts.k");
+        let after = execute(&two, &inputs, &["after"], options()).unwrap();
+        assert_eq!(before["after"].data, after["after"].data);
         let e = group(&g, &ids(&["nope"]), None, None).unwrap_err();
         assert_eq!(e.code, Code::InvalidParam);
+    }
+
+    #[test]
+    fn a_group_gives_several_results_each_read_by_its_name() {
+        let plugins = Arc::new(Registry::empty());
+        let nodes = json!([input(),
+            {"id": "g", "op": "core/group@1", "inputs": ["a"], "steps": {
+                "inputs": ["x"], "outputs": ["double", "plus"],
+                "nodes": [
+                    {"id": "double", "op": "core/expr@1", "inputs": ["x"], "params": {"expr": "x * 2"}},
+                    {"id": "plus", "op": "core/expr@1", "inputs": ["double"], "params": {"expr": "double + 1"}}]}},
+            {"id": "sum", "op": "core/expr@1", "inputs": ["g.double", "g.plus"], "params": {"expr": "g.double + g.plus"}}]);
+        let specs = add(&plugins, nodes.clone()).unwrap();
+        assert_eq!(specs["g"].kind, Kind::Outputs);
+        assert!(specs.contains_key("g.double") && specs.contains_key("g.plus"));
+        let a = Raster::new(3, 1, vec![1.0, 2.0, 3.0]).unwrap();
+        let options = Options {
+            plugins: plugins.clone(),
+            ..Options::default()
+        };
+        let inputs = HashMap::from([("a".to_string(), a)]);
+        let out = execute(&graph(nodes.clone()), &inputs, &["sum", "g.plus"], options).unwrap();
+        assert_eq!(out["sum"].data, [5.0, 9.0, 13.0]);
+        assert_eq!(out["g.plus"].data, [3.0, 5.0, 7.0]);
+        // Described with one output port each, for the editor to draw.
+        let ops = groups(&graph(nodes.clone()), &plugins);
+        let names: Vec<&str> = ops["g"].outputs.iter().map(|o| o.name).collect();
+        assert_eq!(names, ["double", "plus"]);
+        assert!(ops["g"].steps.iter().all(|s| s.result));
+        // Wrong results say where.
+        let mut bad = nodes.clone();
+        bad[1]["steps"]["outputs"] = json!(["double", "x"]);
+        let e = add(&plugins, bad).unwrap_err();
+        assert!(e.r#where.ends_with("/steps/outputs/1"), "{e:?}");
+        assert!(e.fix[0].contains("an input is what is connected"), "{e:?}");
+        let mut both = nodes.clone();
+        both[1]["steps"]["output"] = json!("plus");
+        assert!(ir::load(&json!({"ir": "agrotwin/1", "nodes": both}).to_string()).is_err());
+        // Split into steps: what read a result reads the step.
+        let back = split(&graph(nodes.clone()), "g", plugins.clone()).unwrap();
+        let sum = back.nodes.iter().find(|n| n.id == "sum").unwrap();
+        assert_eq!(sum.inputs, ["double", "plus"]);
+        assert_eq!(sum.params["expr"], "double + plus");
+        // Entered and left, it keeps both results, and one marked while open is a third.
+        let (open, mut inside) = enter(&graph(nodes), "g", plugins.clone()).unwrap();
+        let ids: Vec<String> = open
+            .nodes
+            .iter()
+            .filter(|n| ["double", "plus"].contains(&n.id.as_str()))
+            .map(|n| n.id.clone())
+            .collect();
+        let closed = leave(&open, &inside, &ids).unwrap();
+        let node = closed.nodes.iter().find(|n| n.id == "g").unwrap();
+        assert_eq!(
+            node.steps.as_ref().unwrap()["outputs"],
+            json!(["double", "plus"])
+        );
+        let sum = closed.nodes.iter().find(|n| n.id == "sum").unwrap();
+        assert_eq!(sum.inputs, ["g.double", "g.plus"]);
+        // Only `plus` marked: one result again, and `sum` still reads `double`, so it stays one.
+        inside.node.steps.as_mut().unwrap()["outputs"] = json!(["plus", "double"]);
+        let closed = leave(&open, &inside, &ids).unwrap();
+        assert_eq!(
+            closed
+                .nodes
+                .iter()
+                .find(|n| n.id == "g")
+                .unwrap()
+                .steps
+                .as_ref()
+                .unwrap()["outputs"],
+            json!(["plus", "double"])
+        );
     }
 
     #[test]

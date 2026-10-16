@@ -321,3 +321,30 @@ fn an_output_is_written_now_to_a_file_or_one_file_per_time() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_output_of_a_node_of_several_is_written_by_its_name() {
+    let graph = ir::load(
+        "ir: agrotwin/1\nnodes:\n\
+         - {id: field, op: core/shape@1, params: {geometry: {type: Polygon, coordinates: [[[-4.1, 37.8], [-4.09, 37.8], [-4.09, 37.81], [-4.1, 37.81], [-4.1, 37.8]]]}}}\n\
+         - {id: s2, op: sentinel2/l2a@2, inputs: [field], params: {start: '2026-06-01', end: '2026-06-10'}}\n",
+    )
+    .unwrap();
+    let t = output(
+        &graph,
+        &json!({"layer": "s2.nir", "format": "cog", "uri": "/tmp/nir.tif"}),
+        Arc::new(Registry::new()),
+    )
+    .unwrap();
+    assert_eq!(t.layer, "s2.nir");
+    // The node itself has no values, and a name that is not one of its outputs is no layer.
+    for layer in ["s2.nope", "nope.nir"] {
+        let e = output(
+            &graph,
+            &json!({"layer": layer, "format": "cog", "uri": "/tmp/x.tif"}),
+            Arc::new(Registry::new()),
+        )
+        .unwrap_err();
+        assert_eq!(e.r#where, "/output/layer", "{layer}: {e:?}");
+    }
+}

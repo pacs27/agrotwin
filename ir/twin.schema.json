@@ -144,9 +144,10 @@
       }
     },
     "Steps": {
-      "description": "The steps of a group (op core/group@1), a node made of nodes: its inputs (names its steps read, replaced by what is connected to the node, in order), the params it sets from outside, the step whose result it gives and its own nodes. A group is copied whole with its node. What it means is checked by the engine.",
+      "description": "The steps of a group (op core/group@1), a node made of nodes: its inputs (names its steps read, replaced by what is connected to the node, in order), the params it sets from outside, the step whose result it gives (`output`), or several (`outputs`, each read from outside as `<group>.<step>`), and its own nodes. A group is copied whole with its node. What it means is checked by the engine.",
       "type": "object",
-      "required": ["output", "nodes"],
+      "required": ["nodes"],
+      "oneOf": [{ "required": ["output"] }, { "required": ["outputs"] }],
       "additionalProperties": false,
       "properties": {
         "title": { "type": "string" },
@@ -155,6 +156,7 @@
         "inputs": { "type": "array", "items": { "$ref": "#/$defs/NodeId" } },
         "params": { "$ref": "#/$defs/FlowParams" },
         "output": { "$ref": "#/$defs/NodeId" },
+        "outputs": { "type": "array", "minItems": 2, "uniqueItems": true, "items": { "$ref": "#/$defs/NodeId" } },
         "nodes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Node" } }
       }
     },
