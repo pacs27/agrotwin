@@ -1,0 +1,8 @@
+# A request sets only settings: `tops` is a layer, and the fix names the settings there are.
+ir: agrotwin/1
+nodes:
+  - {id: dose, op: core/number@1, params: {value: 20}}
+  - {id: tops, op: core/input@1, params: {units: '1', crs: 'EPSG:32630', resolution: 10m, bbox: [499900, 4200100, 500100, 4200400]}}
+  - {id: water, op: core/expr@1, inputs: [tops, dose], params: {expr: tops * dose}}
+endpoints:
+  - {path: water, layer: water, format: json, params: [dose, tops]}

@@ -449,3 +449,63 @@ fn a_csv_is_a_table_of_the_step_or_of_every_step() {
     let a = ask("irrigation", &[("as", "csv")], "2026-09-05").unwrap();
     assert!(text(&a).starts_with("lon,lat,water\r\n"), "{}", text(&a));
 }
+
+const DOSED: &str = "ir: agrotwin/1\nnodes:\n\
+    - {id: ndvi, op: core/input@1, params: {units: '1', freq: P1D, crs: 'EPSG:4326', resolution: 0.5deg, bbox: [0, 0, 1, 0.5]}}\n\
+    - {id: dose, op: core/number@1, params: {value: 10}}\n\
+    - {id: method, op: core/choice@1, params: {value: drip}}\n\
+    - {id: water, op: core/expr@1, inputs: [ndvi, dose], params: {expr: (1 - ndvi) * dose}}\n\
+    endpoints:\n\
+    - {path: irrigation, layer: water, format: json, params: dose}\n";
+
+fn dosed(query: &[(&str, &str)]) -> Result<Answer, agrotwin_engine::exec::Error> {
+    let graph = ir::load(DOSED).unwrap();
+    let query = query
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let options = Options {
+        now: Some(parse_time("2026-09-03").unwrap()),
+        ..Options::default()
+    };
+    answer(&graph, "irrigation", &query, None, &bound(), options)
+}
+
+#[test]
+fn a_request_may_set_the_settings_an_endpoint_names() {
+    let graph = ir::load(DOSED).unwrap();
+    let list = endpoints(
+        &graph,
+        &Value::Array(graph.endpoints.clone()),
+        Arc::new(Registry::new()),
+    )
+    .unwrap();
+    assert_eq!(list[0].to_value()["params"], json!(["dose"]));
+    let mean = |a: Answer| body(&a)["stats"]["mean"].as_f64().unwrap();
+    assert!((mean(dosed(&[]).unwrap()) - 5.0).abs() < 1e-9);
+    assert!((mean(dosed(&[("dose", "30")]).unwrap()) - 15.0).abs() < 1e-9);
+    let e = dosed(&[("dose", "lots")]).unwrap_err();
+    assert_eq!(e.code, ExecCode::BadInput);
+    assert!(e.detail.contains("`dose` is `lots`"), "{}", e.detail);
+    let e = dosed(&[("method", "drip")]).unwrap_err();
+    assert!(e.fix.contains("`params`"), "{}", e.fix);
+}
+
+#[test]
+fn an_endpoint_names_only_settings_a_request_can_set() {
+    let graph = ir::load(DOSED).unwrap();
+    let check = |params: Value| {
+        let list = json!([{"path": "x", "layer": "water", "format": "json", "params": params}]);
+        endpoints(&graph, &list, Arc::new(Registry::new())).unwrap_err()
+    };
+    let e = check(json!(["ndvi"]));
+    assert_eq!(
+        (e.code, e.r#where.as_str()),
+        (Code::InvalidParam, "/endpoints/0/params/0")
+    );
+    let e = check(json!(["nothing"]));
+    assert_eq!(e.code, Code::UnknownInput);
+    let e = check(json!(["dose", "method", "dose"]));
+    assert_eq!(e.r#where, "/endpoints/0/params/2");
+    assert!(e.detail.contains("twice"), "{}", e.detail);
+}

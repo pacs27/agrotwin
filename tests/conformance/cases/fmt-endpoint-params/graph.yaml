@@ -1,0 +1,9 @@
+# An endpoint may let a request set settings (`?dose=30`): `params` names them, and one id is
+# written as a list of it.
+ir: agrotwin/1
+nodes:
+  - {id: dose, op: core/number@1, params: {value: 20}}
+  - {id: tops, op: core/input@1, params: {units: '1', crs: 'EPSG:32630', resolution: 10m, bbox: [499900, 4200100, 500100, 4200400]}}
+  - {id: water, op: core/expr@1, inputs: [tops, dose], params: {expr: tops * dose}}
+endpoints:
+  - {params: dose, path: water, layer: water, format: json}

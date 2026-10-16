@@ -70,6 +70,7 @@ message Endpoint {
   string format = 3;             // png | cog | geojson | json
   google.protobuf.Struct options = 4;
   string shape = 5;              // a core/shape@1 node a request may give (?bbox= or a GeoJSON body)
+  repeated string params = 6;    // settings a request may set, each as ?<id>=<value>
 }
 
 // A layer a running twin shows as it computes it. The engine checks it.

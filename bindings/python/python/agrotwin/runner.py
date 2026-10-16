@@ -238,6 +238,7 @@ class Runner(ThreadingHTTPServer):
         endpoints = [
             {"url": f"/{e['path']}", "layer": e["layer"], "format": e["format"]}
             | ({"shape": e["shape"]} if "shape" in e else {})
+            | ({"params": e["params"]} if "params" in e else {})
             for e in graph.get("endpoints", [])
         ]
         triggers = [
@@ -611,7 +612,7 @@ class _Handler(BaseHTTPRequestHandler):
                     shape = json.loads(payload)
                 except ValueError:
                     return self._json(
-                        HTTPStatus.UNPROCESSABLE_ENTITY,
+                        HTTPStatus.BAD_REQUEST,
                         _error(
                             "BadInput",
                             None,
@@ -622,11 +623,11 @@ class _Handler(BaseHTTPRequestHandler):
             kind, body, time, _, corners = self.server.answer(path, query, shape)
         except _native.AgrotwinError as e:
             fix = e.fix if isinstance(e.fix, list) else [e.fix]
-            status = (
-                HTTPStatus.NOT_FOUND
-                if e.code == "UnknownOutput"
-                else HTTPStatus.UNPROCESSABLE_ENTITY
-            )
+            # A request that says something wrong (a param that is not a number...) is a 400.
+            status = {
+                "UnknownOutput": HTTPStatus.NOT_FOUND,
+                "BadInput": HTTPStatus.BAD_REQUEST,
+            }.get(e.code, HTTPStatus.UNPROCESSABLE_ENTITY)
             return self._json(status, _error(e.code, e.where, e.detail, fix))
         except Exception as e:  # noqa: BLE001 - a twin file that does not load, a bad input
             return self._json(

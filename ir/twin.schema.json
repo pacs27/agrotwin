@@ -198,6 +198,13 @@
         "shape": {
           "description": "A core/shape@1 node the layer is computed from, which a request may give instead (`?bbox=` or a GeoJSON body).",
           "$ref": "#/$defs/NodeId"
+        },
+        "params": {
+          "description": "Settings (core/date@1, core/number@1, core/choice@1) a request may set, each as `?<id>=<value>`; one id is read as a list of it.",
+          "oneOf": [
+            { "$ref": "#/$defs/NodeId" },
+            { "type": "array", "items": { "$ref": "#/$defs/NodeId" } }
+          ]
         }
       }
     },

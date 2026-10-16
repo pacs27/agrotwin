@@ -16,11 +16,14 @@ TWIN = """ir: agrotwin/1
 nodes:
   - {{ id: ndvi, op: core/input@1, params: {{ units: "1", crs: "EPSG:4326", resolution: 0.5deg, bbox: [0, 0, 1.5, 1] }} }}
   - {{ id: water, op: core/expr@1, inputs: [ndvi], params: {{ expr: (1 - ndvi) * 10 }} }}
+  - {{ id: dose, op: core/number@1, params: {{ value: 10 }} }}
+  - {{ id: dosed, op: core/expr@1, inputs: [ndvi, dose], params: {{ expr: (1 - ndvi) * dose }} }}
 triggers:
   - {{ every: "06:00", layer: water, format: geojson, uri: "file://{out}/" }}
 endpoints:
   - {{ path: /NDVI/Latest, layer: ndvi, format: png, options: {{ palette: vegetation, min: 0, max: 1 }} }}
   - {{ path: irrigation, layer: water, format: JSON }}
+  - {{ path: dosed, layer: dosed, format: json, params: dose }}
 """
 
 
@@ -62,6 +65,7 @@ def test_the_index_says_what_the_twin_answers_and_when_it_ticks(runner):
     assert index["endpoints"] == [
         {"url": "/ndvi/latest", "layer": "ndvi", "format": "png"},
         {"url": "/irrigation", "layer": "water", "format": "json"},
+        {"url": "/dosed", "layer": "dosed", "format": "json", "params": ["dose"]},
     ]
     assert index["triggers"][0]["next"] == "2026-10-05T06:00:00Z"
 
@@ -86,8 +90,19 @@ def test_what_the_twin_does_not_answer_is_refused_with_a_fix(runner):
     assert answer["error"]["code"] == "UnknownOutput"
     assert "/ndvi/latest" in answer["error"]["fix"][0]
     status, _, answer = get(runner, "/irrigation?at=1m%20ago")
-    assert status == 422
+    assert status == 400
     assert "ambiguous" in answer["error"]["fix"][0]
+
+
+def test_a_request_sets_the_settings_its_endpoint_names(runner):
+    status, _, answer = get(runner, "/dosed?point=0.75,0.75")
+    assert status == 200 and answer["value"] == pytest.approx(6.0)
+    status, _, answer = get(runner, "/dosed?point=0.75,0.75&dose=20")
+    assert status == 200 and answer["value"] == pytest.approx(12.0)
+    status, _, answer = get(runner, "/dosed?dose=lots")
+    assert status == 400 and "`dose` is `lots`" in answer["error"]["detail"]
+    status, _, answer = get(runner, "/irrigation?dose=20")
+    assert status == 400 and "`params`" in answer["error"]["fix"][0]
 
 
 def test_an_edit_to_the_twin_file_is_served_at_once(runner, twin):
@@ -171,7 +186,7 @@ def test_a_request_gives_the_shape_as_a_bbox_or_posted_geojson(tmp_path):
         req = urllib.request.Request(r.url + "/trees", data=b"{not json", method="POST")
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(req)
-        assert e.value.code == 422
+        assert e.value.code == 400
     finally:
         r.shutdown()
         r.server_close()

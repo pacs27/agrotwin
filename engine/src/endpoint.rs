@@ -51,6 +51,22 @@
 //!   endpoint's options that format takes: what a `map` page asks. A PNG's corners come with it
 //!   ([`Answer::corners`]).
 //!
+//! An endpoint may also let the request set settings (`core/date@1`, `core/number@1`,
+//! `core/choice@1`): `params: [<id>, ...]` names them, and `?<id>=<value>` is that setting's value
+//! for this answer, read as the setting reads it (a date, a number, a word). A setting is wired
+//! into any param of any node (`{from: <id>}`), so a request can change any of them; without it
+//! in the query, the setting keeps the value written in the twin.
+//!
+//! ```yaml
+//! nodes:
+//!   - {id: dose, op: core/number@1, params: {value: 20}}
+//!   - {id: water, op: core/expr@1, inputs: [ndvi], params: {expr: "(1 - ndvi) * dose"}}
+//! endpoints:
+//!   - {path: irrigation, layer: water, format: json, params: [dose]}
+//! ```
+//!
+//! `GET /irrigation?dose=30` answers with `dose` set to 30.
+//!
 //! Every answer says the time of the step it holds (`time` in JSON, [`Answer::time`]).
 
 use std::collections::{BTreeMap, HashMap};
@@ -65,6 +81,7 @@ use crate::graph::{self, Code, Error, Kind, Session, Spec};
 use crate::grid::Grid;
 use crate::ir::Graph;
 use crate::plugin::Registry;
+use crate::setting;
 use crate::sink;
 use crate::time::{format_time, When, WHEN_HELP};
 
@@ -154,6 +171,8 @@ pub struct Endpoint {
     pub options: Map<String, Value>,
     /// The `core/shape@1` node a request may give, if any.
     pub shape: Option<String>,
+    /// The settings a request may set, each by its id in the query.
+    pub params: Vec<String>,
 }
 
 impl Endpoint {
@@ -168,6 +187,9 @@ impl Endpoint {
         }
         if let Some(shape) = &self.shape {
             out.insert("shape".into(), json!(shape));
+        }
+        if !self.params.is_empty() {
+            out.insert("params".into(), json!(self.params));
         }
         Value::Object(out)
     }
@@ -224,13 +246,14 @@ pub fn endpoints(
     if items.is_empty() {
         return Ok(vec![]);
     }
+    let written = graph;
     let graph = graph::normalize_graph(graph)?;
     let specs = Session::builtin().with_plugins(plugins).add_graph(&graph)?;
     let ids: Vec<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
     let mut out: Vec<Endpoint> = Vec::new();
     for (i, item) in items.iter().enumerate() {
         let at = format!("/endpoints/{i}");
-        let e = endpoint(&graph, &specs, &ids, item, &at)?;
+        let e = endpoint(&graph, written, &specs, &ids, item, &at)?;
         if out.iter().any(|o| o.path == e.path) {
             return Err(error(
                 Code::InvalidParam,
@@ -244,8 +267,10 @@ pub fn endpoints(
     Ok(out)
 }
 
+/// `graph` is normalized, `twin` as written (with its settings).
 fn endpoint(
     graph: &Graph,
+    twin: &Graph,
     specs: &HashMap<String, Spec>,
     ids: &[&str],
     item: &Value,
@@ -259,7 +284,7 @@ fn endpoint(
             "write `{path: <path>, layer: <id>, format: png}`",
         ));
     };
-    let known = ["path", "layer", "format", "options", "shape"];
+    let known = ["path", "layer", "format", "options", "shape", "params"];
     if let Some(k) = map.keys().find(|k| !known.contains(&k.as_str())) {
         return Err(error(
             Code::InvalidParam,
@@ -335,13 +360,120 @@ fn endpoint(
         None => None,
         Some(_) => Some(given_shape(graph, &text("shape")?, &layer, at)?),
     };
+    let params = match map.get("params") {
+        None => vec![],
+        Some(v) => params(twin, v, &layer, &format!("{at}/params"))?,
+    };
     Ok(Endpoint {
         path,
         layer,
         format,
         options,
         shape,
+        params,
     })
+}
+
+/// The `params` of an endpoint: a list of settings (one id is read as a list of it), none named
+/// like a word a request already says.
+fn params(graph: &Graph, value: &Value, layer: &str, at: &str) -> Result<Vec<String>, Error> {
+    let written: Vec<&Value> = match value {
+        Value::Array(items) => items.iter().collect(),
+        one => vec![one],
+    };
+    let settings: Vec<&str> = graph
+        .nodes
+        .iter()
+        .filter(|n| setting::is_setting(&n.op))
+        .map(|n| n.id.as_str())
+        .collect();
+    let fix = if settings.is_empty() {
+        format!(
+            "add a setting (`{}`) and wire it into a param of a node `{layer}` is computed from",
+            setting::NUMBER
+        )
+    } else {
+        format!("use {}", settings.join(", "))
+    };
+    let mut out: Vec<String> = Vec::new();
+    for (j, item) in written.into_iter().enumerate() {
+        let at = format!("{at}/{j}");
+        let Some(id) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(error(
+                Code::InvalidParam,
+                &at,
+                format!("`{item}` is not the id of a setting"),
+                fix,
+            ));
+        };
+        let Some(node) = graph.nodes.iter().find(|n| n.id == id) else {
+            return Err(error(
+                Code::UnknownInput,
+                &at,
+                format!("`{id}` is not a node of the graph"),
+                fix,
+            ));
+        };
+        if !setting::is_setting(&node.op) {
+            return Err(error(
+                Code::InvalidParam,
+                &at,
+                format!("`{id}` is `{}`, not a setting a request can set", node.op),
+                fix,
+            ));
+        }
+        if QUERY.iter().any(|(name, _)| *name == id) || id == "token" {
+            return Err(error(
+                Code::InvalidParam,
+                &at,
+                format!("`{id}` is a word a request already says"),
+                "give the setting another id",
+            ));
+        }
+        if out.iter().any(|o| o == id) {
+            return Err(error(
+                Code::InvalidParam,
+                &at,
+                format!("`{id}` is named twice"),
+                "name each setting once",
+            ));
+        }
+        out.push(id.to_string());
+    }
+    Ok(out)
+}
+
+/// `graph` with each setting of `e` given in `given` set to the value asked for, read as the
+/// setting reads it; the query left is what the request says of the answer.
+fn with_params(
+    graph: &Graph,
+    e: &Endpoint,
+    given: &BTreeMap<String, String>,
+) -> Result<(Option<Graph>, BTreeMap<String, String>), exec::Error> {
+    let (set, rest): (BTreeMap<_, _>, BTreeMap<_, _>) = given
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .partition(|(k, _)| e.params.contains(k));
+    if set.is_empty() {
+        return Ok((None, rest));
+    }
+    let mut out = graph.clone();
+    for (id, value) in &set {
+        let node = out
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == *id)
+            .expect("an endpoint's params are settings of its graph");
+        node.params
+            .insert("value".into(), Value::String(value.clone()));
+        setting::normalize(node).map_err(|e| {
+            bad(
+                format!("`{id}` is `{value}`: {}", e.detail),
+                e.fix.first().cloned().unwrap_or_default(),
+            )
+        })?;
+    }
+    Ok((Some(out), rest))
 }
 
 /// A format in its one spelling: lower case, `tif`, `tiff` and `geotiff` read as `cog`.
@@ -634,7 +766,10 @@ fn query(given: &BTreeMap<String, String>) -> Result<Query, exec::Error> {
                 let names: Vec<&str> = QUERY.iter().map(|(n, _)| *n).collect();
                 return Err(bad(
                     format!("an endpoint reads no `{k}`"),
-                    format!("ask with {}", names.join(", ")),
+                    format!(
+                        "ask with {}, or a setting the endpoint names in its `params`",
+                        names.join(", ")
+                    ),
                 ));
             }
         }
@@ -672,6 +807,9 @@ pub fn answer(
             },
         });
     };
+    let (set, query) = with_params(graph, e, query)?;
+    let graph = set.as_ref().unwrap_or(graph);
+    let query = &query;
     let mut q = self::query(query)?;
     let clock = options.now.unwrap_or_else(crate::time::now);
     let at = q.at.map_or(clock, |w| w.at(clock));
@@ -1418,7 +1556,7 @@ pub(crate) fn describe() -> Value {
         .map(|(name, what)| json!({"name": name, "what": what}))
         .collect();
     json!({
-        "summary": "URLs a running twin (`agrotwin run`) answers: `{path, layer, format, options}`; a path is written in lower case without slashes at its ends",
+        "summary": "URLs a running twin (`agrotwin run`) answers: `{path, layer, format, options, shape, params}`; a path is written in lower case without slashes at its ends; `params` names settings a request sets as `?<id>=<value>`",
         "formats": formats,
         "spellings": [{"from": "tif", "to": "cog"}, {"from": "tiff", "to": "cog"}, {"from": "geotiff", "to": "cog"}],
         "palettes": palettes,

@@ -13,11 +13,15 @@
 #
 #   curl -X POST http://127.0.0.1:8766/trees -d @my_plot.geojson
 #
+# and count on another year's photograph: `date` is a param of the endpoint, so `?date=` sets it:
+#
+#   http://127.0.0.1:8766/trees?bbox=-4.3471,37.6549,-4.3427,37.6572&date=2021-07-01
+#
 # The orthophoto has 25 cm pixels: keep plots to a few hectares, a large one takes minutes.
 ir: agrotwin/1
 
 nodes:
-  # The date of the photograph.
+  # The date of the photograph; a request may set it (`params: [date]` below).
   - { id: date, op: core/date@1, params: { value: "2024-07-01" } }
   # The plot a request may replace (`shape: plot` below).
   - id: plot
@@ -74,4 +78,4 @@ nodes:
     params: { stat: sum }
 
 endpoints:
-  - { path: trees, layer: trees, format: json, shape: plot }
+  - { path: trees, layer: trees, format: json, shape: plot, params: [date] }
