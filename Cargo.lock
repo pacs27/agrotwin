@@ -11,14 +11,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "agrotwin-cdse"
+version = "0.0.0"
+dependencies = [
+ "agrotwin-engine",
+ "agrotwin-gdal",
+ "serde_json",
+]
+
+[[package]]
 name = "agrotwin-cli"
 version = "0.0.0"
 dependencies = [
  "agrotwin-aquacrop",
+ "agrotwin-cdse",
  "agrotwin-drone",
  "agrotwin-engine",
  "agrotwin-epanet",
+ "agrotwin-eucropmap",
  "agrotwin-gee",
+ "agrotwin-sigpac",
  "agrotwin-whitebox",
  "serde",
  "serde_json",
@@ -61,6 +73,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "agrotwin-eucropmap"
+version = "0.0.0"
+dependencies = [
+ "agrotwin-engine",
+ "agrotwin-gdal",
+ "serde_json",
+]
+
+[[package]]
 name = "agrotwin-gdal"
 version = "0.0.0"
 dependencies = [
@@ -88,13 +109,25 @@ name = "agrotwin-python"
 version = "0.0.0"
 dependencies = [
  "agrotwin-aquacrop",
+ "agrotwin-cdse",
  "agrotwin-drone",
  "agrotwin-engine",
  "agrotwin-epanet",
+ "agrotwin-eucropmap",
  "agrotwin-gee",
+ "agrotwin-sigpac",
  "agrotwin-whitebox",
  "pyo3",
  "serde_json",
+]
+
+[[package]]
+name = "agrotwin-sigpac"
+version = "0.0.0"
+dependencies = [
+ "agrotwin-engine",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

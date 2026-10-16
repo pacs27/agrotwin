@@ -114,6 +114,12 @@ variables:
     values: [0, 3] # CloudSEN12's classes: 0 clear, 1 thick cloud, 2 thin cloud, 3 cloud shadow
     cell_methods: { area: mode, time: point }
     upsample: { space: nearest, time: constant }
+  crop_class:
+    id: agrotwin:crop_class # the crop a map says a pixel grew, in the LUCAS / EUCROPMAP legend; not in CF v95
+    units: "1"
+    values: [100, 800] # 211 common wheat, 212 durum wheat, 213 barley, 216 maize, 231 sunflower, 240 dry pulses, 290 bare arable land, 300 woodland and permanent crops, 500 grassland, 800 wetland...
+    cell_methods: { area: mode, time: point }
+    upsample: { space: nearest, time: constant }
   field_class:
     id: agrotwin:field_class # what a field boundary model says a pixel is; not in CF v95
     units: "1"

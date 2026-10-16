@@ -11,6 +11,12 @@ fn main() {
     #[cfg(feature = "gdal")]
     agrotwin_gee::install();
     #[cfg(feature = "gdal")]
+    agrotwin_cdse::install();
+    #[cfg(feature = "gdal")]
+    agrotwin_sigpac::install();
+    #[cfg(feature = "gdal")]
+    agrotwin_eucropmap::install();
+    #[cfg(feature = "gdal")]
     agrotwin_drone::install();
     #[cfg(feature = "gdal")]
     agrotwin_whitebox::install();

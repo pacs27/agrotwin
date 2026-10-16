@@ -1,8 +1,42 @@
 # plugins
 
-Native plugins (invariant 8): `aquacrop`, `drone`, `epanet`, `gee`, `whitebox` are crates linked into
+Native plugins (invariant 8): `aquacrop`, `cdse`, `drone`, `epanet`, `eucropmap`, `gee`, `sigpac`, `whitebox` are crates linked into
 the CLI and the Python binding; `python` is the in-process runtime; `sdk` is the crate plugins in
 WebAssembly are written with (below).
+
+`cdse` reads Sentinel-2 L2A from the Copernicus Data Space Ecosystem as `cdse/sentinel2@1`: the
+same `product`, `cloud_max` and `mask` as `sentinel2/l2a@1` and the same values, but the service's
+Sentinel Hub API cuts each day's scene to the field, so a small field is one short request per day
+(a two-month NDVI series of a 10 ha field: 4 s against 200 s). It needs the user's own Copernicus
+account (free): make an OAuth client in the [Sentinel Hub dashboard](https://shapps.dataspace.copernicus.eu/dashboard/)
+(User settings → OAuth clients) and set `CDSE_CLIENT_ID` and `CDSE_CLIENT_SECRET` where the engine
+runs. Each request counts against the account's monthly processing units.
+
+`sigpac` reads Spain's register of farm parcels (SIGPAC, FEGA) from its public services, with no
+account. `sigpac/recinto@1` is an enclosure by its reference (`14:900:0:0:5:12:1`, as the SIGPAC
+viewer shows it; the first six numbers for every enclosure of the parcel), `sigpac/recintos@1`
+every enclosure that overlaps an area, and `sigpac/declared_crops@1` what was declared for the CAP
+this campaign over an area: each line of a declaration is the part of the enclosure it covers (an
+enclosure of wheat and sunflower is two parts), of one product (`crop: olivo`, by SIGPAC's name or
+code, `data/cod_producto.json`), of the product declared on most of the field on its `like` input
+(the same crop as a farm, around it), or any, irrigated or rainfed (`system`). These are shapes,
+and a shape travels in its spec, so they are read from SIGPAC when the node is added; the parts
+are given whole, and `core/intersection@1` cuts them to the area. `sigpac/declared_products@1` is
+a map, read when the twin runs: SIGPAC's code of the product declared at each pixel of an area;
+`sigpac/declared_irrigation@1` is 1 where the declaration says irrigated and 0 where rainfed, so
+`crops * 10 + irrigation` groups each field with others of its own crop and water (the zones of
+`core/percent_rank@1`).
+Answers are kept a week in `~/.cache/agrotwin/sigpac` (and used, however old, when SIGPAC does not
+answer); its OGC API sends 250 features a page, read six at once: 10 km around a farm in about
+ten seconds. SIGPAC holds the current campaign only: in October 2026 that is 2026 (its `exp_ano` says 2025; the fields declared as wheat are green in April 2026 and those of sunflower in June). `cargo test -p
+agrotwin-sigpac -- --ignored` asks SIGPAC itself.
+
+`eucropmap` reads the EU crop maps of the European Commission's Joint Research Centre as
+`eucropmap/crops@1`: the crop each 10 m pixel grew in 2018 or 2022 (`year`), in the LUCAS legend
+(211 common wheat, 212 durum wheat, 231 sunflower, 240 dry pulses, 290 bare arable land…), into
+the catalog's `crop_class`. The maps are one Cloud Optimized GeoTIFF a year on the JRC's open
+file server (CC BY 4.0, (c) European Union), read with no account, only the part over the field.
+With `core/percent_rank@1`'s `zones` it ranks each field among others of its own crop.
 
 `whitebox` carries a curated set of WhiteboxTools as `whitebox/<tool>@1` ops (terrain, flow paths,
 surface models, filters, radar speckle, classes), each a raster in and a raster out. The tools are

@@ -20,6 +20,7 @@
     "swir16_reflectance": "cf:surface_bidirectional_reflectance",
     "swir22_reflectance": "cf:surface_bidirectional_reflectance",
     "cloud_class": "agrotwin:cloud_class",
+    "crop_class": "agrotwin:crop_class",
     "field_class": "agrotwin:field_class",
     "region": "agrotwin:region",
     "lai": "cf:leaf_area_index",

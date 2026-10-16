@@ -116,6 +116,27 @@ pub const KNOWN: &[PluginInfo] = &[
         namespaces: &["gee"],
         renamed: &[],
     },
+    PluginInfo {
+        name: "cdse",
+        version: "0.0.0",
+        description: "Sentinel-2 from the Copernicus Data Space Ecosystem, cut to the field by its Sentinel Hub API and read with the user's own Copernicus account: the same bands and indices as the built-in Sentinel-2 source, in one short request per day.",
+        namespaces: &["cdse"],
+        renamed: &[],
+    },
+    PluginInfo {
+        name: "sigpac",
+        version: "0.0.0",
+        description: "Spain's register of farm parcels (SIGPAC) as shapes: an enclosure by its reference, the enclosures over an area and the crops declared for the CAP.",
+        namespaces: &["sigpac"],
+        renamed: &[],
+    },
+    PluginInfo {
+        name: "eucropmap",
+        version: "0.0.0",
+        description: "The EU crop maps of the JRC (EUCROPMAP 2018 and 2022, 10 m): the crop each pixel grew that year, read from the JRC's open files.",
+        namespaces: &["eucropmap"],
+        renamed: &[],
+    },
 ];
 
 /// What a plugin makes of an op id.

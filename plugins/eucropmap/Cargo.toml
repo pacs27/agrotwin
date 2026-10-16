@@ -1,0 +1,18 @@
+[package]
+name = "agrotwin-eucropmap"
+description = "agrotwin plugin: the EU crop maps of the European Commission's Joint Research Centre (EUCROPMAP 2018 and 2022, 10 m), the crop each pixel grew, read from the JRC's open files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+agrotwin-engine = { path = "../../engine", version = "0.0.0", features = ["gdal"] }
+# The maps are Cloud Optimized GeoTIFFs, warped onto the field's grid by GDAL.
+agrotwin-gdal = { path = "../../engine/gdal-io", version = "0.0.0" }
+serde_json = "1"
+
+[lints]
+workspace = true

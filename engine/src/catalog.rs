@@ -136,7 +136,7 @@ mod tests {
     #[test]
     fn builtin_loads_all_case_11_1_variables() {
         let c = Catalog::builtin();
-        assert_eq!(c.len(), 70);
+        assert_eq!(c.len(), 71);
         assert_eq!(c.cf_version, 95);
         assert!(!c.is_empty());
     }
@@ -159,7 +159,7 @@ mod tests {
     fn agrotwin_ids_have_no_match() {
         let c = Catalog::builtin();
         let ours: Vec<_> = c.iter().filter(|v| v.is_agrotwin()).collect();
-        assert_eq!(ours.len(), 33);
+        assert_eq!(ours.len(), 34);
         assert!(ours.iter().all(|v| v.match_.is_none()));
         assert!(c
             .iter()
