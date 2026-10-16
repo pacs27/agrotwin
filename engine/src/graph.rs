@@ -340,8 +340,23 @@ impl Session {
                 outputs: Default::default(),
             });
         }
-        if let Some(j) = node.inputs.iter().position(|i| self.values.contains_key(i)) {
+        if let Some(j) = node
+            .inputs
+            .iter()
+            .position(|i| self.values.get(i).is_some_and(|v| !v.is_number()))
+        {
             return Err(crate::setting::input_error(j, &node.inputs[j]));
+        }
+        // A number setting connected as an input is the constant layer of its value.
+        for id in &node.inputs {
+            if let Some(c) = self
+                .values
+                .get(id)
+                .and_then(|v| crate::setting::as_layer(id, v))
+            {
+                let spec = self.infer_source(&c)?;
+                self.specs.insert(id.clone(), spec);
+            }
         }
         if let Some(flow) = crate::flow::of(node, &self.plugins)? {
             return self.add_flow(node, &flow);

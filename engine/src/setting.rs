@@ -10,6 +10,10 @@
 //! there (a date wired into `threshold` is that op's `InvalidParam`, whose fix says where the
 //! value comes from). [`unwire`] does the same for a whole graph and drops the settings, which
 //! have nothing to compute: plans, caches and runs only ever see values.
+//!
+//! A number setting may also be connected as an input (`inputs: [ndvi, dose]`, read as `dose` in a
+//! formula): there it is the constant layer of its value ([`as_layer`], a `core/const@1`). A date,
+//! a word or a table has no values to compute with, and connected as an input is an error.
 
 use serde_json::{Map, Value};
 
@@ -69,6 +73,17 @@ pub fn wires(node: &Node) -> Result<Vec<(String, String)>, Error> {
         }
     }
     Ok(out)
+}
+
+/// The constant layer a number setting `id` holding `value` stands for when connected as an
+/// input; `None` for a value that is not a number.
+pub fn as_layer(id: &str, value: &Value) -> Option<Node> {
+    value.is_number().then(|| Node {
+        id: id.to_string(),
+        op: "core/const@1".to_string(),
+        params: Map::from_iter([("value".to_string(), value.clone())]),
+        ..Node::default()
+    })
 }
 
 /// The ids a node's params are wired from (none for a param that is not a wire, or not one as
@@ -357,13 +372,22 @@ pub fn unwire(graph: &Graph) -> Result<Graph, Error> {
         None if graph.nodes.iter().any(|n| n.id == id) => Some(Lookup::Layer),
         None => None,
     };
+    let read: std::collections::HashSet<&str> = graph
+        .nodes
+        .iter()
+        .flat_map(|n| n.inputs.iter().map(String::as_str))
+        .collect();
     let mut out = graph.clone();
     out.nodes.clear();
     for (i, node) in graph.nodes.iter().enumerate() {
         if is_setting(&node.op) {
+            if read.contains(node.id.as_str()) {
+                out.nodes.extend(as_layer(&node.id, &values[&node.id]));
+            }
             continue;
         }
-        if let Some(j) = node.inputs.iter().position(|id| values.contains_key(id)) {
+        let not_layer = |id: &String| values.get(id).is_some_and(|v| !v.is_number());
+        if let Some(j) = node.inputs.iter().position(not_layer) {
             return Err(at(i)(input_error(j, &node.inputs[j])));
         }
         let (mut n, _) = put_values(node, &look).map_err(at(i))?;
@@ -405,12 +429,12 @@ fn any_wire(graph: &Graph) -> bool {
     })
 }
 
-/// The error of a setting connected as a data input.
+/// The error of a setting that is not a number connected as a data input.
 pub fn input_error(j: usize, id: &str) -> Error {
     error(
         Code::WrongInputKind,
         &format!("/inputs/{j}"),
-        format!("`{id}` is a setting: it is wired into a param, and has no values to compute with"),
+        format!("`{id}` is a setting that is not a number: it is wired into a param, and has no values to compute with"),
         format!("wire it into a param (`<param>: {{from: {id}}}`), or connect a layer here"),
     )
 }
@@ -523,7 +547,7 @@ nodes:
         let e = wrong(
             "ir: agrotwin/1
 nodes:
-  - { id: n, op: core/number@1, params: { value: 2 } }
+  - { id: n, op: core/choice@1, params: { value: drip } }
   - { id: b, op: core/expr@1, inputs: [n], params: { expr: n } }
 ",
         );
@@ -531,6 +555,25 @@ nodes:
             (e.code, e.r#where.as_str()),
             (Code::WrongInputKind, "/nodes/1/inputs/0")
         );
+    }
+
+    #[test]
+    fn a_number_setting_connected_as_an_input_is_a_constant_layer() {
+        let text = "ir: agrotwin/1
+nodes:
+  - { id: n, op: core/number@1, params: { value: 2 } }
+  - { id: x, op: core/const@1, params: { value: 4 } }
+  - { id: b, op: core/expr@1, inputs: [x, n], params: { expr: x / n } }
+";
+        let graph = crate::ir::load(text).unwrap();
+        let out = unwire(&graph).unwrap();
+        let n = out.nodes.iter().find(|n| n.id == "n").unwrap();
+        assert_eq!(
+            (n.op.as_str(), &n.params["value"]),
+            ("core/const@1", &json!(2))
+        );
+        let specs = crate::graph::Session::builtin().add_graph(&graph).unwrap();
+        assert!(specs.contains_key("b"));
     }
 
     #[test]
