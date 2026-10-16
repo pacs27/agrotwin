@@ -50,6 +50,8 @@ export interface Endpoint {
   format: string;
   options?: Record<string, unknown>;
   shape?: string;
+  /** Settings a request may set, each as `?<id>=<value>`. */
+  params?: string[];
 }
 
 /** What a scenario puts in place of a layer: a number in its units, or another layer. */
@@ -173,9 +175,11 @@ export function removeNode(graph: Graph, id: string): Graph {
     out.endpoints = graph.endpoints
       .filter((e) => e.layer !== id)
       .map((e) => {
-        if (e.shape !== id) return e;
-        const { shape: _, ...rest } = e;
-        return rest;
+        if (e.shape === id) {
+          const { shape: _, ...rest } = e;
+          e = rest;
+        }
+        return e.params?.includes(id) ? withoutParam(e, id) : e;
       });
   }
   // What stood in 3D on it goes with it; what was coloured by it keeps its own colour.
@@ -299,7 +303,11 @@ export function rename(graph: Graph, from: string, to: string): Graph | string {
     });
   }
   if (graph.endpoints) {
-    out.endpoints = graph.endpoints.map((e) => (e.shape ? { ...e, layer: id(e.layer)!, shape: id(e.shape)! } : { ...e, layer: id(e.layer)! }));
+    out.endpoints = graph.endpoints.map((e) => {
+      const renamed: Endpoint = e.shape ? { ...e, layer: id(e.layer)!, shape: id(e.shape)! } : { ...e, layer: id(e.layer)! };
+      if (e.params) renamed.params = e.params.map((p) => id(p)!);
+      return renamed;
+    });
   }
   if (graph.scene) {
     out.scene = graph.scene.map((e) => (e.colour ? { ...e, node: id(e.node)!, colour: id(e.colour)! } : { ...e, node: id(e.node)! }));
@@ -323,6 +331,49 @@ export function setTrigger(graph: Graph, i: number, trigger: Trigger | undefined
   if (trigger === undefined) triggers.splice(i, 1);
   else triggers[Math.min(i, triggers.length)] = trigger;
   return { ...graph, triggers };
+}
+
+/** Endpoint `e` without request param `id`. */
+function withoutParam(e: Endpoint, id: string): Endpoint {
+  const params = (e.params ?? []).filter((p) => p !== id);
+  const { params: _, ...rest } = e;
+  return params.length ? { ...rest, params } : rest;
+}
+
+/** The settings a request may set, each with the HTTP in (paired or loose) whose port it is. */
+export function requestParams(graph: Graph, loose: Loose[] = []): Map<string, CardId> {
+  const out = new Map<string, CardId>();
+  (graph.endpoints ?? []).forEach((e, i) => e.params?.forEach((p) => out.has(p) || out.set(p, `http:in:${i}`)));
+  for (const l of loose) if (l.kind === "in") l.params?.forEach((p) => out.has(p) || out.set(p, l.id));
+  return out;
+}
+
+/** The words a request already says, which a request param cannot be called (`endpoint.rs`). */
+export const QUERY_WORDS = ["at", "point", "zone", "bbox", "as", "token"];
+
+/**
+ * Endpoint `i` with a new request param: a setting of `op` (`core/number@1`...) holding `value` as
+ * its default, whose id is the word the request sets it with. Returns the new setting's id.
+ */
+export function addRequestParam(graph: Graph, i: number, op: string, value: unknown, name?: string): [Graph, string] {
+  const [out, id] = addParamSetting(graph, op, value, name);
+  const e = graph.endpoints![i];
+  return [setEndpoint(out, i, { ...e, params: [...(e.params ?? []), id] }), id];
+}
+
+/** A new setting of `op` holding `value`, for a request to set: its id is the word it is set with. */
+export function addParamSetting(graph: Graph, op: string, value: unknown, name?: string): [Graph, string] {
+  const taken = new Set([...graph.nodes.map((n) => n.id), ...QUERY_WORDS]);
+  const base = name && validId(name) && !QUERY_WORDS.includes(name) ? name : op.split("/").pop()!.split("@")[0];
+  let id = base;
+  for (let k = 2; taken.has(id); k++) id = `${base}_${k}`;
+  return [replace(graph, [...graph.nodes, { id, op, params: { value } }]), id];
+}
+
+/** Endpoint `i` without request param `id`; the setting goes too, the params wired from it keep its value. */
+export function removeRequestParam(graph: Graph, i: number, id: string): Graph {
+  const out = setEndpoint(graph, i, withoutParam(graph.endpoints![i], id));
+  return removeNode(out, id);
 }
 
 /** Endpoint `i` replaced, appended when `i` is past the end, or removed when `undefined`. */
@@ -619,12 +670,13 @@ export function signature(graph: Graph, id: string, scenario?: string): string {
 
 // --- HTTP in and HTTP out as cards on the canvas ----------------------------------------------
 //
-// An HTTP in says the route (`GET·POST /ndvi`) and what a request may bring, an
-// HTTP out how the answer goes back, and the flow between them pairs them. A pair is one entry of
-// `endpoints:`: its `path` is the HTTP in's, its `layer` the step wired into the HTTP out, its
-// `format` and `options` the HTTP out's, and its `shape` the drawn shape the HTTP in is wired to
-// (a request may bring that plot instead). Cards not paired yet are the editor's alone (`loose`)
-// and are not saved.
+// An HTTP in says the route (`GET·POST /ndvi`) and what a request may bring: the settings it may
+// set (`?dose=30`, a port each) and the plot. An HTTP out says how the answer goes back, and a wire
+// from an HTTP in into its `request` port pairs them. A pair is one entry of `endpoints:`: its
+// `path` and `params` are the HTTP in's, its `layer` the step wired into the HTTP out, its `format`
+// and `options` the HTTP out's, and its `shape` the drawn shape the HTTP in is wired to (a request
+// may bring that plot instead). Cards not paired yet are the editor's alone (`loose`) and are not
+// saved; the settings of a loose HTTP in are nodes of the twin from the start.
 
 /** A card's id: `http:in:<i>` / `http:out:<i>` for endpoint `i`, `http:loose:<n>`; never a node id. */
 export type CardId = string;
@@ -634,8 +686,10 @@ export interface Card {
   kind: "in" | "out";
   /** What an HTTP out answers in (`map` makes it an HTML out). */
   format?: string;
-  /** The node an HTTP in goes into, or the step wired into an HTTP out. */
+  /** The shape an HTTP in goes into, or the step wired into an HTTP out. */
   wired?: string;
+  /** The HTTP in an HTTP out answers the request of. */
+  request?: CardId;
   /** The endpoint of a paired card. */
   endpoint?: number;
 }
@@ -646,6 +700,10 @@ export interface Loose {
   kind: "in" | "out";
   wired?: string;
   path?: string;
+  /** The settings a request may set (an HTTP in). */
+  params?: string[];
+  /** The HTTP in it answers (an HTTP out). */
+  request?: CardId;
   format?: string;
   options?: Record<string, unknown>;
 }
@@ -703,38 +761,69 @@ export function upstreamOf(graph: Graph, id: string): Set<string> {
   return seen;
 }
 
-/** Where a paired HTTP in is drawn going into: its shape, else a source of its layer that is not one. */
-function entryOf(graph: Graph, e: Endpoint): string | undefined {
-  if (e.shape) return e.shape;
-  const up = upstreamOf(graph, e.layer);
-  return graph.nodes.find((n) => up.has(n.id) && !n.inputs?.length && n.op !== "core/shape@1")?.id;
+/**
+ * `ends` in lanes that can run side by side: two ends share a lane when they read a common step
+ * (other than the cheap ones, `cheap(id)`: shapes, settings), so what they share is computed once,
+ * by the first, and read from the cache by the rest. Lanes and the ends in them keep their order.
+ */
+export function lanes(graph: Graph, ends: string[], cheap: (id: string) => boolean = () => false): string[][] {
+  const out: { ids: string[]; steps: Set<string> }[] = [];
+  for (const id of ends) {
+    const steps = new Set([...upstreamOf(graph, id)].filter((s) => !cheap(s)));
+    const joined = out.filter((l) => [...steps].some((s) => l.steps.has(s)));
+    const lane = { ids: [...joined.flatMap((l) => l.ids), id], steps: new Set([...joined.flatMap((l) => [...l.steps]), ...steps]) };
+    const at = joined.length ? out.indexOf(joined[0]) : out.length;
+    for (const l of joined) out.splice(out.indexOf(l), 1);
+    out.splice(at, 0, lane);
+  }
+  return out.map((l) => l.ids);
 }
 
 /** The HTTP cards the canvas shows: an HTTP in and an HTTP out per endpoint, then the loose ones. */
 export function httpCards(graph: Graph, loose: Loose[] = []): Card[] {
   const pairs = (graph.endpoints ?? []).flatMap((e, i): Card[] => [
-    { id: `http:in:${i}`, kind: "in", wired: entryOf(graph, e), endpoint: i },
-    { id: `http:out:${i}`, kind: "out", wired: e.layer || undefined, endpoint: i, format: e.format },
+    { id: `http:in:${i}`, kind: "in", wired: e.shape, endpoint: i },
+    { id: `http:out:${i}`, kind: "out", wired: e.layer || undefined, request: `http:in:${i}`, endpoint: i, format: e.format },
   ]);
-  return [...pairs, ...loose.map((l) => ({ id: l.id, kind: l.kind, wired: l.wired, format: l.format }))];
+  return [...pairs, ...loose.map((l) => ({ id: l.id, kind: l.kind, wired: l.wired, request: l.request, format: l.format }))];
 }
 
-/** An HTTP in going into `entry` and an HTTP out of `layer`, as an endpoint; or why they do not pair. */
-export function pair(graph: Graph, entry: string, layer: string, out: { path?: string; format: string; options?: Record<string, unknown> }): Endpoint | string {
-  if (!upstreamOf(graph, layer).has(entry)) return `${layer} is not computed from ${entry}: the HTTP out answers the request of an HTTP in before it in the flow.`;
-  const e: Endpoint = { path: out.path?.trim() || freePath(graph, layer), layer, format: out.format };
+/** The route of an HTTP in: its path, the plot a request may bring and the settings it may set. */
+export interface Route {
+  path?: string;
+  shape?: string;
+  params?: string[];
+}
+
+/** The route of a card that is an HTTP in, paired or loose. */
+export function routeOf(graph: Graph, loose: Loose[], id: CardId): Route | undefined {
+  const i = cardEndpoint(id);
+  if (i !== undefined) {
+    const e = graph.endpoints?.[i];
+    return e && id.startsWith("http:in:") ? { path: e.path, shape: e.shape, params: e.params } : undefined;
+  }
+  const l = loose.find((c) => c.id === id && c.kind === "in");
+  return l && { path: l.path, shape: l.wired, params: l.params };
+}
+
+/** An HTTP in of `route` wired into an HTTP out of `layer`, as an endpoint; or why they do not pair. */
+export function pair(graph: Graph, route: Route, layer: string, out: { format: string; options?: Record<string, unknown> }): Endpoint | string {
+  if (route.shape && !upstreamOf(graph, layer).has(route.shape)) {
+    return `${layer} is not computed from ${route.shape}: a plot a request brings has to be one the answer is computed over.`;
+  }
+  const e: Endpoint = { path: route.path?.trim() || freePath(graph, layer), layer, format: out.format };
   if (out.options && Object.keys(out.options).length) e.options = out.options;
-  if (node(graph, entry)?.op === "core/shape@1") e.shape = entry;
+  if (route.shape) e.shape = route.shape;
+  if (route.params?.length) e.params = route.params;
   return e;
 }
 
-/** The two loose cards endpoint `i` leaves when it is unpaired, wired as they were. */
+/** The two loose cards endpoint `i` leaves when it is unpaired, wired as they were (the out to the in). */
 export function unpair(graph: Graph, i: number, ids: [CardId, CardId]): [Graph, Loose[]] {
   const e = graph.endpoints![i];
-  const loose: Loose[] = [
-    { id: ids[0], kind: "in", wired: entryOf(graph, e), path: e.path },
-    { id: ids[1], kind: "out", wired: e.layer, format: e.format, options: e.options },
-  ];
+  const inCard: Loose = { id: ids[0], kind: "in", wired: e.shape, path: e.path };
+  if (e.params) inCard.params = e.params;
+  const loose: Loose[] = [inCard, { id: ids[1], kind: "out", wired: e.layer, request: ids[0], format: e.format, options: e.options }];
   return [setEndpoint(graph, i, undefined), loose];
 }
 

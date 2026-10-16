@@ -1,11 +1,13 @@
 // The comparison page (`?view=compare`): two layers of the twin open in the editor, or pinned from
-// the map of any twin or flow (`compare.ts`), on two maps that move together. A curtain dragged across shows one on each side,
+// its map (`compare.ts`), on two maps that move together. A curtain dragged across shows one on each side,
 // side by side shows both whole, and blend lays the second over the first. The value under the
 // pointer is read from both, with their difference when they are in the same units; when they
-// measure the same thing in the same units one colour is one value on both.
+// measure the same thing in the same units one colour is one value on both. In 3D the ground of
+// both maps stands on the values of a third layer (or one of the two), so a layer can be coloured
+// over the heights of another.
 
 import { ActionIcon, Box, Group, Paper, SegmentedControl, Select, Slider, Switch, Text, Tooltip } from "@mantine/core";
-import { IconArrowsLeftRight, IconTrash } from "@tabler/icons-react";
+import { IconArrowsLeftRight, IconMountain, IconTrash } from "@tabler/icons-react";
 import type { Map as MapLibre } from "maplibre-gl";
 import { useEffect, useRef, useState } from "react";
 import { ApiError, type Spec } from "../api";
@@ -23,6 +25,10 @@ interface Choice {
   a?: string;
   b?: string;
   mode: Mode;
+  /** In 3D: the layer whose values the ground stands on, and how many times as tall. */
+  relief?: boolean;
+  heights?: string;
+  tall?: number;
 }
 
 function remembered(): Choice {
@@ -83,11 +89,22 @@ export function ComparePage() {
     [],
   );
 
-  // The pins first (newest first), then the twin's layers: the first two, unless others were chosen.
-  const list = [...pinned, ...ours];
+  // For now only layers of one twin are compared: those of the twin Compare was opened from, and
+  // the pins taken from it (newest first); the first two, unless others were chosen.
+  const twin = ours[0]?.twin;
+  const own = ours.length ? pinned.filter((p) => p.twin === twin) : pinned;
+  // Each layer once: a list kept by an older editor may hold one twice, which the picker refuses.
+  const list = [...new Map([...own, ...ours].map((p) => [p.key, p])).values()];
   const pinOf = (key?: string) => list.find((p) => p.key === key);
   const a = pinOf(choice.a) ?? list[1] ?? list[0];
   const b = pinOf(choice.b) ?? (list[0] !== a ? list[0] : list[1]);
+  // The heights: those chosen, else an elevation in metres, else any layer in metres, else A.
+  const heights =
+    pinOf(choice.heights) ??
+    list.find((p) => p.units === "m" && /dem|elev|height|relief/i.test(p.layer)) ??
+    list.find((p) => p.units === "m") ??
+    a;
+  const tall = choice.tall ?? 3;
 
   // The pins on show, for the pointer's reading (a handler made once reads them here).
   const current = useRef<{ a: Pin; b: Pin }>();
@@ -95,11 +112,14 @@ export function ComparePage() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(CHOICE_KEY, JSON.stringify({ a: a?.key, b: b?.key, mode: choice.mode }));
+      localStorage.setItem(
+        CHOICE_KEY,
+        JSON.stringify({ a: a?.key, b: b?.key, mode: choice.mode, relief: choice.relief, heights: heights?.key, tall }),
+      );
     } catch {
       // Storage blocked: the choice lasts while the page is open.
     }
-  }, [a?.key, b?.key, choice.mode]);
+  }, [a?.key, b?.key, choice.mode, choice.relief, heights?.key, tall]);
 
   useEffect(() => {
     document.title = "compare · agrotwin";
@@ -159,7 +179,14 @@ export function ComparePage() {
         const [wb, sb, eb, nb] = boundsOfRaster(rb);
         m.a.map.stop();
         m.b.map.stop();
-        m.a.map.fitBounds([Math.min(wa, wb), Math.min(sa, sb), Math.max(ea, eb), Math.max(na, nb)], { padding: 60, maxZoom: 18, duration: 0 });
+        m.a.map.fitBounds([Math.min(wa, wb), Math.min(sa, sb), Math.max(ea, eb), Math.max(na, nb)], {
+          padding: 60,
+          maxZoom: 18,
+          duration: 0,
+          // In 3D the camera stays tilted over the ground.
+          pitch: choice.relief ? Math.max(m.a.map.getPitch(), 60) : m.a.map.getPitch(),
+          bearing: m.a.map.getBearing(),
+        });
       })
       .catch((e) => !stale && setError(e instanceof ApiError ? `${e.error.detail}: ${e.error.fix[0] ?? ""}` : String(e)))
       .finally(() => !stale && setLoading(false));
@@ -167,6 +194,35 @@ export function ComparePage() {
       stale = true;
     };
   }, [a?.key, a?.at, b?.key, b?.at, same]);
+
+  // In 3D both maps stand on the same heights, each with its own layer lying on them.
+  useEffect(() => {
+    const m = maps.current;
+    if (!m) return;
+    const pin = choice.relief ? heights : undefined;
+    if (!pin) {
+      void m.a.setHeights(undefined);
+      void m.b.setHeights(undefined);
+      return;
+    }
+    let stale = false;
+    rasterOf(pin)
+      .then((raster) => {
+        if (stale) return;
+        const h = { raster, units: pin.units };
+        void m.a.setHeights(h, tall);
+        void m.b.setHeights(h, tall);
+      })
+      .catch((e) => !stale && setError(e instanceof ApiError ? `${e.error.detail}: ${e.error.fix[0] ?? ""}` : String(e)));
+    return () => {
+      stale = true;
+    };
+  }, [choice.relief, heights?.key, heights?.at]);
+
+  useEffect(() => {
+    maps.current?.a.setExaggeration(tall);
+    maps.current?.b.setExaggeration(tall);
+  }, [tall]);
 
   // How the two maps are laid out; the maps redraw at their new size.
   useEffect(() => {
@@ -199,8 +255,8 @@ export function ComparePage() {
   };
 
   const options = [
-    ...(ours.length ? [{ group: ours[0].twin ? `Twin ${ours[0].twin}` : "This twin", items: ours.map((p) => ({ value: p.key, label: p.layer })) }] : []),
-    ...(pinned.length ? [{ group: "Pinned", items: pinned.map((p) => ({ value: p.key, label: p.label })) }] : []),
+    ...(ours.length ? [{ group: ours[0].twin ? `Twin ${ours[0].twin}` : "This twin", items: list.filter((p) => ours.includes(p)).map((p) => ({ value: p.key, label: p.layer })) }] : []),
+    ...(own.length ? [{ group: "Pinned", items: own.map((p) => ({ value: p.key, label: p.label })) }] : []),
   ];
   const mode = choice.mode;
 
@@ -265,7 +321,7 @@ export function ComparePage() {
         data={options}
         onChange={(v) => v && setChoice({ ...choice, [side]: v })}
       />
-      {pinned.some((p) => p.key === (side === "a" ? a : b)?.key) && (
+      {own.some((p) => p.key === (side === "a" ? a : b)?.key) && (
         <Tooltip label="Unpin this layer">
           <ActionIcon size="md" aria-label="Unpin" onClick={() => removePin((side === "a" ? a : b)!.key)}>
             <IconTrash size={15} />
@@ -312,6 +368,42 @@ export function ComparePage() {
           <Tooltip label="Moving the time of one moves the other to its nearest time">
             <Switch size="xs" label="Same day" checked={linkTimes} onChange={(e) => setLinkTimes(e.currentTarget.checked)} />
           </Tooltip>
+          <Tooltip label="Stand the ground on the values of a layer, with A and B coloured over it">
+            <Switch size="xs" label="3D" checked={!!choice.relief} onChange={(e) => setChoice({ ...choice, relief: e.currentTarget.checked })} />
+          </Tooltip>
+          {choice.relief && (
+            <>
+              <Select
+                size="xs"
+                w={220}
+                aria-label="Heights from"
+                leftSection={<IconMountain size={14} />}
+                allowDeselect={false}
+                searchable
+                value={heights?.key ?? null}
+                data={options}
+                onChange={(v) => v && setChoice({ ...choice, heights: v })}
+              />
+              <Tooltip label="How many times as tall the heights stand">
+                <Group gap={6} wrap="nowrap" w={140}>
+                  <Text size="xs" c="dimmed">
+                    ×{tall}
+                  </Text>
+                  <Slider
+                    size="xs"
+                    style={{ flex: 1 }}
+                    min={1}
+                    max={10}
+                    step={0.5}
+                    value={tall}
+                    onChange={(v) => setChoice({ ...choice, tall: v })}
+                    label={(v) => `×${v}`}
+                    color="gray"
+                  />
+                </Group>
+              </Tooltip>
+            </>
+          )}
           {mode === "blend" && (
             <Group gap={6} wrap="nowrap" w={160}>
               <Text size="xs" c="dimmed">
@@ -353,8 +445,8 @@ export function ComparePage() {
               Two layers are needed to compare them
             </Text>
             <Text size="sm" c="dimmed">
-              Open Compare from the editor's map to pick any two layers of the twin open. To compare with another twin or a
-              flow, show a layer on the map and click the pin next to its legend: pins are kept in this browser.
+              Open Compare from the editor's map to pick any two layers of the twin open. To keep a layer as it is now and
+              compare it after a change, show it on the map and click the pin next to its legend.
             </Text>
           </Paper>
         )}

@@ -10,6 +10,8 @@ import worker from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import type { Geometry, Spec } from "./api";
 import { SHAPE_COLOR } from "./colors";
 import { editParam, handles, insertCorner, moveCorner, outline, removeCorner, type Handle } from "./edit";
+import { heightTiles, type Heights } from "./heights";
+import { Ruler, type Measured } from "./measure";
 import { esc } from "./html";
 import {
   blocks,
@@ -105,6 +107,8 @@ interface Shown {
 
 export class ResultMap {
   readonly map: MapLibre;
+  /** Measuring a distance or an area by clicking on the map. */
+  readonly ruler: Ruler;
   private shown: Shown | undefined;
   /** The time chosen last (ISO 8601): a layer put on show opens at its time nearest to it. */
   at: string | undefined;
@@ -127,6 +131,9 @@ export class ResultMap {
   private fitted = "";
   /** Whether the layer on show stands as columns as tall as its values (in 3D). */
   private columns = false;
+  /** Whether the ground takes the global relief (3D), and how many times as tall it stands. */
+  private relief = false;
+  private tall = 1;
   /** The twin's `scene:` standing on the ground (made the first time there is one). */
   private scene3d: Scene3D | undefined;
 
@@ -139,6 +146,7 @@ export class ResultMap {
     pick: (id: string) => void = () => {},
     private onShow: (shown: OnShow | undefined) => void = () => {},
     private reshape: (id: string, param: string, value: unknown) => void = () => {},
+    onMeasure: (m: Measured | undefined) => void = () => {},
   ) {
     const el = document.createElement("div");
     el.className = "map";
@@ -159,9 +167,12 @@ export class ResultMap {
       },
       center: [-4.8, 37.9],
       zoom: 5,
+      // Tilt down to near the horizon, so slopes read from the side in 3D (the default stops at 60).
+      maxPitch: 85,
       attributionControl: { compact: true },
     });
     this.map.addControl(new NavigationControl({ showCompass: false }), "bottom-right");
+    this.ruler = new Ruler(this.map, onMeasure);
     let styled = () => {};
     this.styled = new Promise((r) => (styled = r));
     // The style is inline, so its sources can be added before the first tiles arrive.
@@ -272,6 +283,7 @@ export class ResultMap {
         filter: ["==", ["get", "kind"], "vertex"],
         paint: { "circle-radius": 6, "circle-color": "#fff", "circle-stroke-color": SHAPE_COLOR, "circle-stroke-width": 2.5 },
       });
+      this.ruler.mount();
       for (const layer of ["handles", "handles-mid"]) {
         this.map.on("mousedown", layer, (e) => this.grab(e.features?.[0]?.properties, e.originalEvent));
       }
@@ -287,6 +299,7 @@ export class ResultMap {
       styled();
     });
     this.map.on("click", (e) => {
+      if (this.ruler.active) return this.ruler.click([e.lngLat.lng, e.lngLat.lat]);
       if (this.drawing) {
         this.drawing.points.push([e.lngLat.lng, e.lngLat.lat]);
         // Once it is one (a polygon from the third corner, a line from the second, a point from
@@ -301,6 +314,10 @@ export class ResultMap {
       if (typeof id === "string" && id) pick(id);
     });
     this.map.on("mousemove", (e) => {
+      if (this.ruler.active) {
+        this.hover(undefined);
+        return this.ruler.move([e.lngLat.lng, e.lngLat.lat]);
+      }
       if (this.drawing) return;
       if (this.dragging) return this.drag([e.lngLat.lng, e.lngLat.lat]);
       const handle = this.onHandle(e.point);
@@ -315,6 +332,10 @@ export class ResultMap {
     this.map.on("mouseup", () => this.release());
     this.map.getCanvas().addEventListener("mouseleave", () => this.hover(undefined));
     this.map.on("dblclick", (e) => {
+      if (this.ruler.active) {
+        e.preventDefault();
+        return this.ruler.end();
+      }
       if (!this.drawing) return;
       e.preventDefault();
       this.finish();
@@ -329,6 +350,7 @@ export class ResultMap {
   }
 
   private keys = (e: KeyboardEvent) => {
+    this.ruler.keys(e);
     if (!this.drawing) return;
     if (e.key === "Enter") this.finish();
     if (e.key === "Escape") this.finish(true);
@@ -369,13 +391,42 @@ export class ResultMap {
    */
   async setRelief(on: boolean, frame = false): Promise<void> {
     await this.ready();
-    this.map.setTerrain(on ? { source: "relief", exaggeration: 1 } : null);
+    this.relief = on;
+    this.terrain();
     // With things to stand on the ground, the camera tilts over all the shapes at once.
     const bounds = new LngLatBounds();
     if (on && frame) for (const g of this.shapes.values()) bounds.extend(boundsOf(g) as [number, number, number, number]);
     if (!bounds.isEmpty()) this.map.fitBounds(bounds, { padding: 60, maxZoom: 17, pitch: TILT, linear: true, duration: 900 });
     else this.map.easeTo({ pitch: on ? TILT : 0, duration: 600 });
     if (!on) this.setColumns(false);
+  }
+
+  /**
+   * 3D on a layer's values (`heights.ts`): the camera tilts and the ground stands on them,
+   * `exaggeration` times as tall, with the layer on show lying on it; none flattens the map.
+   */
+  async setHeights(h: Heights | undefined, exaggeration = this.tall): Promise<void> {
+    await this.ready();
+    this.tall = exaggeration;
+    this.map.setTerrain(null);
+    if (this.map.getSource("heights")) this.map.removeSource("heights");
+    if (h) this.map.addSource("heights", { type: "raster-dem", encoding: "terrarium", tileSize: 256, ...heightTiles(h) });
+    this.terrain();
+    // Back on the global relief (`setRelief`) the camera stays tilted; with no relief it looks down.
+    if (h && this.map.getPitch() < 10) this.map.easeTo({ pitch: TILT, duration: 600 });
+    if (!h && !this.relief) this.map.easeTo({ pitch: 0, duration: 600 });
+  }
+
+  /** How many times as tall the ground stands, on a layer's heights or on the global relief. */
+  setExaggeration(exaggeration: number): void {
+    this.tall = exaggeration;
+    this.terrain();
+  }
+
+  /** The ground: a layer's heights when there are some, else the global relief in 3D, else flat. */
+  private terrain(): void {
+    const source = this.map.getSource("heights") ? "heights" : this.relief ? "relief" : undefined;
+    this.map.setTerrain(source ? { source, exaggeration: this.tall } : null);
   }
 
   /** The things of the twin's `scene:` standing on the ground (trees, pipes, pivots...); none clears them. */
@@ -573,6 +624,17 @@ export class ResultMap {
     const key = [w, s, e, n].map((v) => v.toFixed(5)).join(",");
     if (key !== this.fitted) this.map.fitBounds([w, s, e, n], { padding: 60, maxZoom: 18, duration: 600 });
     this.fitted = key;
+  }
+
+  /** The map as it is drawn now (base, layer, 3D), as a JPEG. */
+  snapshot(): Promise<Blob> {
+    return new Promise((resolve, reject) => {
+      // The drawing buffer is cleared after each frame: read it as soon as one is drawn.
+      this.map.once("render", () =>
+        this.map.getCanvas().toBlob((b) => (b ? resolve(b) : reject(new Error("The map could not be drawn as an image"))), "image/jpeg", 0.92),
+      );
+      this.map.triggerRepaint();
+    });
   }
 
   /** The layer on show, if any. */

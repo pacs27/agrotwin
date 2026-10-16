@@ -29,7 +29,7 @@ export function App() {
     <AppShell
       header={{ height: 56 }}
       footer={{ height: 32 }}
-      navbar={{ width: 264, breakpoint: "md", collapsed: { mobile: !palette } }}
+      navbar={{ width: 284, breakpoint: "md", collapsed: { mobile: !palette } }}
       aside={{ width: 380, breakpoint: "md", collapsed: { mobile: !inspector } }}
       padding={0}
     >

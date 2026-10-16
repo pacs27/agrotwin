@@ -3,25 +3,9 @@
 // of next steps. What it reads, the op id and the inferred spec are under "Technical details".
 // With nothing selected, the twin itself (`TwinPanel`).
 
+import { Accordion, ActionIcon, Badge, Box, Button, Code, FileButton, Group, Image, Menu, Paper, Select, Stack, Switch, Table, Text, Tooltip } from "@mantine/core";
 import {
-  Accordion,
-  ActionIcon,
-  Badge,
-  Box,
-  Button,
-  Code,
-  FileButton,
-  Group,
-  Image,
-  Menu,
-  Paper,
-  Select,
-  Stack,
-  Table,
-  Text,
-  Tooltip,
-} from "@mantine/core";
-import {
+  IconDownload,
   IconFileUpload,
   IconFolderOpen,
   IconInfoCircle,
@@ -44,9 +28,11 @@ import { newest, sectorColor, specWords } from "../explain";
 import { givesShapeOut, nextOps } from "../next";
 import { GROUP, isCard, node, opKey, setSceneEntry, OUT_CARDS, outFits, paramAt, readReplacement, rename, scenarioAt, setNote, setParam, setReplacement, showReplacement, type IrNode } from "../graph";
 import { multiline, placeholder, read, show, widgetOf } from "../params";
-import { addClasses, addNext, addSideAfter, answerAt, change, enterGroup, unwireSetting, drawField, fresh, loadField, paletteOf, remove, retitleGroup, run, select, setPalette, showDocs, showStep, SIDES, splitFlow, status, type State } from "../store";
+import { addClasses, addNext, downloadLayer, addSideAfter, answerAt, change, enterGroup, groupOutput, setGroupOutput, unwireSetting, drawField, fresh, loadField, paletteOf, remove, retitleGroup, run, select, setPalette, showDocs, showStep, SIDES, splitFlow, status, resetRunValue, viewed, type State } from "../store";
+import { keyOf } from "../runs";
 import { CommitArea, CommitInput, CommitProse } from "./fields";
 import { ParamControl } from "./ParamControl";
+import { DownloadButton } from "./DownloadButton";
 import { useSuggested } from "./suggested";
 import { CodeEditor, PythonView } from "./CodeEditor";
 import { CardPanel, HttpIn, isLive, MAPPED } from "./Http";
@@ -111,9 +97,12 @@ function ResultCard({ id, state }: { id: string; state: State }) {
         <Text size="xs" c="dimmed">
           Result, on the map below
         </Text>
-        <Text size="xs" fw={600}>
-          {r.range}
-        </Text>
+        <Group gap={4} wrap="nowrap">
+          <Text size="xs" fw={600}>
+            {r.range}
+          </Text>
+          <DownloadButton id={id} state={state} />
+        </Group>
       </Group>
     </Paper>
   );
@@ -286,6 +275,20 @@ function ParamField({ n, p: given, op, bad, state }: { n: IrNode; p: Param; op: 
   const label = (
     <Group gap={6} wrap="nowrap" component="span">
       <span>{humanize(p.name)}</span>
+      {state.run && keyOf(state.graph, state.runSet, n.id, p.name) && (
+        <Tooltip label={`${keyOf(state.graph, state.runSet, n.id, p.name)! in state.runSet ? `The run ${state.run} has its own ${humanize(p.name).toLowerCase()} (click: back to the twin's)` : `The run ${state.run} still takes the twin's ${humanize(p.name).toLowerCase()}`}: a change here is the run's, the twin keeps its own`}>
+          <Badge
+            size="xs"
+            variant="light"
+            color="grape"
+            style={{ cursor: keyOf(state.graph, state.runSet, n.id, p.name)! in state.runSet ? "pointer" : undefined }}
+            onClick={() => resetRunValue(keyOf(state.graph, state.runSet, n.id, p.name)!)}
+            rightSection={keyOf(state.graph, state.runSet, n.id, p.name)! in state.runSet ? "×" : undefined}
+          >
+            {keyOf(state.graph, state.runSet, n.id, p.name)! in state.runSet ? `run ${state.run}` : `run ${state.run} · twin's`}
+          </Badge>
+        </Tooltip>
+      )}
       {p.required && value === undefined && (
         <Badge size="xs" variant="light" color="orange">
           needed
@@ -604,6 +607,34 @@ function SpecTable({ spec }: { spec: Spec | undefined }) {
   );
 }
 
+/**
+ * Inside an open group: whether this step is one of the group's results. A group of one result is
+ * read by its name; of several, each as `<group>.<step>`, a port each on its box.
+ */
+function GroupOutputSwitch({ id, state }: { id: string; state: State }) {
+  const out = groupOutput(id);
+  if (!out.inGroup) return null;
+  const group = state.inside.at(-1)?.id ?? "";
+  const sw = (
+    <Switch
+      mt={10}
+      size="sm"
+      checked={out.on}
+      disabled={!!out.fixed}
+      onChange={(e) => setGroupOutput(id, e.currentTarget.checked)}
+      label="Group output"
+      description={out.on ? `Outside, read it as ${group}.${id} (or ${group} when it is the only one).` : "Give this step's result outside the group too."}
+    />
+  );
+  return out.fixed ? (
+    <Tooltip label={out.fixed} multiline maw={260}>
+      <div>{sw}</div>
+    </Tooltip>
+  ) : (
+    sw
+  );
+}
+
 function NodePanel({ n, state }: { n: IrNode; state: State }) {
   const op = state.ops.get(opKey(n));
   const spec = state.specs[n.id];
@@ -695,6 +726,7 @@ function NodePanel({ n, state }: { n: IrNode; state: State }) {
             </Text>
           )}
         </Group>
+        <GroupOutputSwitch id={n.id} state={state} />
         {!op && (
           <Text size="sm" c="dimmed" mt={8}>
             Not an op this engine knows (see the error).
@@ -703,7 +735,7 @@ function NodePanel({ n, state }: { n: IrNode; state: State }) {
       </Box>
 
       <CommitProse
-        className="node-note"
+        className="inspector-note"
         aria-label="Note"
         placeholder="Add a note: what this node is for, where its data come from…"
         variant="filled"
@@ -782,6 +814,11 @@ function NodePanel({ n, state }: { n: IrNode; state: State }) {
       </Button>
 
       <ResultCard id={n.id} state={state} />
+      {isShape && state.specs[n.id]?.shape && (
+        <Button fullWidth variant="default" leftSection={<IconDownload size={16} />} onClick={() => void downloadLayer(n.id)}>
+          Download as GeoJSON
+        </Button>
+      )}
       <SceneField id={n.id} state={state} />
       </>
       )}
@@ -928,6 +965,7 @@ function FlowSteps({ n, steps, state }: { n: IrNode; steps: NonNullable<OpDoc["s
 export function Inspector({ state }: { state: State }) {
   if (isSide(state.selected)) return <SidePanel key={state.selected} id={state.selected!} state={state} />;
   if (isCard(state.selected)) return <CardPanel key={state.selected} id={state.selected} state={state} />;
-  const n = state.selected ? node(state.graph, state.selected) : undefined;
+  // With a run on show, its values are what the node holds.
+  const n = state.selected ? node(viewed(), state.selected) : undefined;
   return n ? <NodePanel key={n.id} n={n} state={state} /> : <TwinPanel state={state} />;
 }

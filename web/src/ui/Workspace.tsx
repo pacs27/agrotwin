@@ -23,8 +23,10 @@ import { add, arrange, debugLines, editor, groupPicked, history, leaveGroup, ope
 import { OP_DRAG } from "./drag";
 import { Chart } from "./Chart";
 import { Console } from "./Console";
+import { Flow } from "./Flow";
 import { MapPane } from "./MapPane";
 import { OpDocs } from "./OpDocs";
+import { RunTabs } from "./RunTabs";
 import { EngineAlert } from "./Prose";
 
 const SPLIT = "agrotwin.split";
@@ -40,8 +42,6 @@ function storedSplit(): number {
 }
 
 function Canvas({ state }: { state: State }) {
-  const root = useRef<HTMLDivElement>(null);
-  useEffect(() => editor.mount(root.current!), []);
   useEffect(() => {
     const replaced = state.scenario ? state.graph.scenarios?.[state.scenario] : undefined;
     editor.render({ ...state, ...shown(), replaced, steps: steps(), debugLines: debugLines() });
@@ -76,11 +76,11 @@ function Canvas({ state }: { state: State }) {
   return (
     <Box
       className={over ? "canvas-pane dropping" : "canvas-pane"}
-      ref={root}
       onDragOver={onDragOver}
       onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && setOver(false)}
       onDrop={onDrop}
     >
+      <Flow editor={editor} />
       <Paper className="canvas-tools" shadow="sm" withBorder p={3}>
         <Group gap={2} wrap="nowrap">
           {tool("Undo (⌘Z)", <IconArrowBackUp size={17} />, () => history(true))}
@@ -319,10 +319,13 @@ export function Workspace({ state }: { state: State }) {
     el.addEventListener("pointerup", up);
   };
   return (
-    <Box ref={box} className="workspace" style={{ gridTemplateRows: `${split}fr 7px ${1 - split}fr` }}>
-      <Canvas state={state} />
-      <div className="splitter" onPointerDown={drag} role="separator" aria-orientation="horizontal" title="Drag to resize" />
-      <Below state={state} />
+    <Box className="workspace-column">
+      <RunTabs state={state} />
+      <Box ref={box} className="workspace" style={{ gridTemplateRows: `${split}fr 7px ${1 - split}fr` }}>
+        <Canvas state={state} />
+        <div className="splitter" onPointerDown={drag} role="separator" aria-orientation="horizontal" title="Drag to resize" />
+        <Below state={state} />
+      </Box>
     </Box>
   );
 }

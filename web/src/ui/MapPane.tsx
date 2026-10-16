@@ -1,16 +1,21 @@
 // The map pane: the map itself (`map.ts`) with floating controls for its base, the layer on show
 // (legend, opacity, time), the drawing under way, and how to edit the selected polygon. 3D tilts
-// the map over the ground's relief, and then the layer on show can stand as columns. The map opens
+// the map over the ground's relief (the global one, or the values of a layer of the twin, such as
+// its DEM, with the layer on show lying on them), and then the layer on show can stand as columns. The map opens
 // in a tab of its own too (`?view=map`), showing what this one shows; the layer on show can be
-// pinned to compare it with others (`?view=compare`).
+// pinned to compare it with others (`?view=compare`). The ruler measures a distance or an area by
+// clicking on the map.
 
 import { ActionIcon, Box, Button, Group, Paper, SegmentedControl, Select, Slider, Switch, Text, ThemeIcon, Tooltip } from "@mantine/core";
-import { IconArrowsMove, IconCircleMinus, IconCirclePlus, IconExternalLink, IconLayoutColumns, IconPencil, IconPin } from "@tabler/icons-react";
-import { useEffect, useRef, useState } from "react";
+import { IconArrowsMove, IconCircleMinus, IconCirclePlus, IconExternalLink, IconLayoutColumns, IconMountain, IconPencil, IconPin, IconRuler2 } from "@tabler/icons-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { rasterOf } from "../compare";
 import { ResultMap, type Base, type OnShow } from "../map";
+import { areaWords, lengthWords, type Measured, type MeasureKind } from "../measure";
 import { legendHtml } from "../raster";
 import { editParam } from "../edit";
-import { attachMap, mapOnly, mapTabUrl, openCompare, pinShown, reshape, select, endDrawing, outputOnShow, outputsOf, setRelief as standScene, setTime, showOutput, stopDrawing, type State } from "../store";
+import { DownloadButton } from "./DownloadButton";
+import { attachMap, mapOnly, mapTabUrl, openCompare, pinShown, reshape, select, endDrawing, outputOnShow, outputsOf, setRelief as standScene, setTime, showOutput, stopDrawing, twinLayers, type State } from "../store";
 
 /** What can be done to the selected polygon, one icon each. */
 /** What to click while drawing each kind of shape. */
@@ -38,9 +43,39 @@ export function MapPane({ state }: { state: State }) {
   const [opacity, setOpacity] = useState(85);
   const [relief, setRelief] = useState(false);
   const [columns, setColumns] = useState(false);
+  /** In 3D, the layer the ground stands on: "" the global relief, `undefined` the one picked for you. */
+  const [heightsKey, setHeightsKey] = useState<string>();
+  const [tall, setTall] = useState(3);
+  const [measuring, setMeasuring] = useState<MeasureKind>();
+  const [measured, setMeasured] = useState<Measured>();
+
+  // The layers the ground can stand on; by default an elevation in metres already computed.
+  const layers = useMemo(() => (relief && !mapOnly ? twinLayers() : []), [relief, state.graph, state.specs]);
+  const elevation = layers.find((p) => p.units === "m" && /dem|elev|height|relief/i.test(p.layer) && state.results[p.layer.split(".")[0]]?.raster);
+  const heights = heightsKey === undefined ? elevation : layers.find((p) => p.key === heightsKey);
 
   useEffect(() => {
-    const m = new ResultMap(root.current!, (id) => select(id), setShown, mapOnly ? undefined : reshape);
+    const m = map.current;
+    if (!m) return;
+    if (!relief || !heights) return void m.setHeights(undefined, tall);
+    let stale = false;
+    rasterOf(heights)
+      .then((raster) => {
+        if (!stale) void m.setHeights({ raster, units: heights.units }, tall);
+      })
+      .catch(() => {
+        // Not computed and not computable now: the ground stays on the global relief.
+        if (!stale) void m.setHeights(undefined, tall);
+      });
+    return () => {
+      stale = true;
+    };
+  }, [relief, heights?.key]);
+
+  useEffect(() => map.current?.setExaggeration(tall), [tall]);
+
+  useEffect(() => {
+    const m = new ResultMap(root.current!, (id) => select(id), setShown, mapOnly ? undefined : reshape, setMeasured);
     map.current = m;
     attachMap(m);
     return () => {
@@ -49,8 +84,17 @@ export function MapPane({ state }: { state: State }) {
     };
   }, []);
 
+  const measure = (kind: MeasureKind | undefined) => {
+    setMeasuring(kind);
+    map.current?.ruler.set(kind !== undefined, kind);
+  };
+  // A drawing takes the clicks: the ruler is put away.
+  useEffect(() => {
+    if (state.drawing && measuring) measure(undefined);
+  }, [state.drawing]);
+
   const steps = shown?.times.length ?? 0;
-  const editing = !mapOnly && !state.drawing && editParam(state.graph.nodes.find((n) => n.id === state.selected));
+  const editing = !mapOnly && !state.drawing && !measuring && editParam(state.graph.nodes.find((n) => n.id === state.selected));
   // A node of several outputs (a satellite's bands, a weather service's variables) shows one.
   const outputs = state.selected && !mapOnly ? outputsOf(state.selected) : [];
   return (
@@ -83,6 +127,47 @@ export function MapPane({ state }: { state: State }) {
             { value: "3d", label: "3D" },
           ]}
         />
+        {relief && !mapOnly && (
+          <>
+            <Tooltip label="What the ground stands on: the global relief, or the values of a layer of this twin">
+              <Select
+                size="xs"
+                ml={4}
+                w={190}
+                aria-label="Relief"
+                leftSection={<IconMountain size={14} />}
+                allowDeselect={false}
+                searchable
+                value={heights?.key ?? ""}
+                data={[
+                  { group: "Relief", items: [{ value: "", label: "Global relief" }] },
+                  ...(layers.length ? [{ group: "Layers of this twin", items: layers.map((p) => ({ value: p.key, label: p.layer })) }] : []),
+                ]}
+                onChange={(v) => setHeightsKey(v ?? "")}
+              />
+            </Tooltip>
+            <Tooltip label="How many times as tall the ground stands">
+              <Group gap={6} wrap="nowrap" w={120} ml={8}>
+                <Text size="xs" c="dimmed">
+                  ×{tall}
+                </Text>
+                <Slider size="xs" style={{ flex: 1 }} min={1} max={10} step={0.5} value={tall} onChange={setTall} label={(v) => `×${v}`} color="gray" />
+              </Group>
+            </Tooltip>
+          </>
+        )}
+        <Tooltip label="Measure a distance or an area on the map">
+          <ActionIcon
+            ml={4}
+            size="md"
+            aria-label="Measure"
+            variant={measuring ? "filled" : undefined}
+            disabled={!!state.drawing}
+            onClick={() => measure(measuring ? undefined : "distance")}
+          >
+            <IconRuler2 size={16} />
+          </ActionIcon>
+        </Tooltip>
         {!mapOnly && (
           <Tooltip label="Open the map in a new tab: it shows what this map shows">
             <ActionIcon ml={4} size="md" aria-label="Open the map in a new tab" onClick={() => window.open(mapTabUrl(), "_blank")}>
@@ -91,7 +176,7 @@ export function MapPane({ state }: { state: State }) {
           </Tooltip>
         )}
         {!mapOnly && (
-          <Tooltip label="Compare two layers of this twin, or pinned from any twin or flow, side by side or with a curtain">
+          <Tooltip label="Compare two layers of this twin side by side or with a curtain">
             <ActionIcon size="md" aria-label="Compare layers" onClick={openCompare}>
               <IconLayoutColumns size={16} />
             </ActionIcon>
@@ -111,6 +196,43 @@ export function MapPane({ state }: { state: State }) {
             </Button>
             <Button size="compact-xs" variant="default" onClick={stopDrawing}>
               Cancel
+            </Button>
+          </Group>
+        </Paper>
+      )}
+
+      {measuring && (
+        <Paper className="map-drawing" shadow="md" withBorder px="md" py={8}>
+          <Group gap="sm" wrap="nowrap">
+            <SegmentedControl
+              size="xs"
+              value={measuring}
+              onChange={(k) => measure(k as MeasureKind)}
+              data={[
+                { value: "distance", label: "Distance" },
+                { value: "area", label: "Area" },
+              ]}
+            />
+            {measured ? (
+              <Text size="sm" style={{ whiteSpace: "nowrap" }}>
+                {measured.area !== undefined ? (
+                  <>
+                    <b>{areaWords(measured.area)}</b> · {lengthWords(measured.length)} around
+                  </>
+                ) : (
+                  <b>{lengthWords(measured.length)}</b>
+                )}
+              </Text>
+            ) : (
+              <Text size="sm" c="dimmed" style={{ whiteSpace: "nowrap" }}>
+                Click the points to measure; a double click ends it.
+              </Text>
+            )}
+            <Button size="compact-xs" variant="default" onClick={() => map.current?.ruler.clear()}>
+              Clear
+            </Button>
+            <Button size="compact-xs" onClick={() => measure(undefined)}>
+              Done
             </Button>
           </Group>
         </Paper>
@@ -151,8 +273,9 @@ export function MapPane({ state }: { state: State }) {
             <>
               <Group gap={4} wrap="nowrap" align="flex-start">
                 <div className="legend" style={{ flex: 1 }} dangerouslySetInnerHTML={{ __html: legendHtml(shown.layer, shown.scale, shown.units) }} />
+                {!mapOnly && <DownloadButton id={shown.layer} state={state} />}
                 {!mapOnly && (
-                  <Tooltip label="Pin this layer to compare it with another, of this twin or any other">
+                  <Tooltip label="Pin this layer as it is now to compare it with another of this twin">
                     <ActionIcon size="sm" aria-label="Pin to compare" onClick={pinShown}>
                       <IconPin size={15} />
                     </ActionIcon>

@@ -34,16 +34,19 @@ import {
   IconCpu,
   IconPlayerPlayFilled,
   IconPlayerStopFilled,
+  IconSettings,
   IconSun,
 } from "@tabler/icons-react";
 import { signIn, useCloud } from "../cloud";
 import { go as goTo, type HubPage } from "../route";
 import { onTwinPasted, openEmpty, openText, runAll, save, showScenario, status, stop, type State } from "../store";
+import { CacheButton } from "./CacheButton";
 import { CloudAccount, CloudSync } from "./CloudBar";
 import { FlowsHub } from "./FlowsHub";
 import { PluginsDialog } from "./PluginsDialog";
 import { ResourcesDialog } from "./ResourcesDialog";
 import { ShareMenu } from "./ShareMenu";
+import { RunningButton } from "./RunningButton";
 import { TwinPicker } from "./TwinPicker";
 
 const mod = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl";
@@ -122,7 +125,8 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
             </Button>
           </Tooltip>
         )}
-        <TwinPicker state={state} careful={careful} />
+        {/* With a folder of twins, the twins open are the tabs over the canvas (RunTabs). */}
+        {!state.twins && <TwinPicker state={state} careful={careful} />}
         {!phone && <CloudSync state={state} />}
         <Tooltip
           label={
@@ -171,6 +175,8 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
       </Group>
 
       <Group gap={phone ? 6 : "sm"} ml="auto" wrap="nowrap" style={{ flexShrink: 0 }}>
+        {!phone && <RunningButton state={state} />}
+        {!phone && <CacheButton busy={state.busy} compact={narrow} />}
         <Tooltip label="Compute every step; then click any box to see its result on the map">
           {phone ? (
             <ActionIcon
@@ -218,23 +224,31 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
         )}
         {!phone && scenario}
         {!narrow && (
-          <>
-            <Tooltip label="Plugins: turn the steps of EPANET, AquaCrop... on or off">
-              <ActionIcon size="lg" onClick={() => setPlugins(true)} aria-label="Plugins">
-                <IconPlug size={18} />
+          <Menu position="bottom-end" width={260}>
+            <Menu.Target>
+              <ActionIcon size="lg" aria-label="Settings">
+                <IconSettings size={18} />
               </ActionIcon>
-            </Tooltip>
-            <Tooltip label="Resources: how many cores and how much memory a run may use">
-              <ActionIcon size="lg" onClick={() => setResources(true)} aria-label="Resources">
-                <IconCpu size={18} />
-              </ActionIcon>
-            </Tooltip>
-            <Tooltip label={dark ? "Light mode" : "Dark mode"}>
-              <ActionIcon size="lg" onClick={flipScheme} aria-label="Colour scheme">
-                {dark ? <IconSun size={18} /> : <IconMoon size={18} />}
-              </ActionIcon>
-            </Tooltip>
-          </>
+            </Menu.Target>
+            <Menu.Dropdown>
+              <Menu.Item leftSection={<IconPlug size={16} />} onClick={() => setPlugins(true)}>
+                Plugins
+                <Text size="xs" c="dimmed">
+                  Turn the steps of EPANET, AquaCrop... on or off
+                </Text>
+              </Menu.Item>
+              <Menu.Item leftSection={<IconCpu size={16} />} onClick={() => setResources(true)}>
+                Resources
+                <Text size="xs" c="dimmed">
+                  Cores and memory a run may use
+                </Text>
+              </Menu.Item>
+              <Menu.Divider />
+              <Menu.Item leftSection={dark ? <IconSun size={16} /> : <IconMoon size={16} />} onClick={flipScheme}>
+                {dark ? "Light mode" : "Dark mode"}
+              </Menu.Item>
+            </Menu.Dropdown>
+          </Menu>
         )}
         {narrow && (
           <ActionIcon size="lg" onClick={toggleInspector} aria-label="Inspector">

@@ -15,6 +15,7 @@
   --muted: var(--mantine-color-dimmed);
   --panel: var(--mantine-color-body);
   --line: var(--mantine-color-default-border);
+  --minimap-mask: rgb(240 242 245 / 0.6);
   /* The lines of a chart, zone after zone. */
   --spark-0: var(--mantine-color-teal-6);
   --spark-1: var(--mantine-color-orange-6);
@@ -35,6 +36,7 @@
   --bad-bg: rgb(250 82 82 / 0.12);
   --swap: var(--mantine-color-violet-4);
   --panel: var(--mantine-color-dark-7);
+  --minimap-mask: rgb(20 21 23 / 0.6);
   --spark-0: var(--mantine-color-teal-4);
   --spark-1: var(--mantine-color-orange-4);
   --spark-2: var(--mantine-color-blue-4);
@@ -60,10 +62,86 @@ code {
   height: calc(100dvh - var(--app-shell-header-offset, 0px) - var(--app-shell-footer-offset, 0px));
 }
 
+.workspace-column {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.workspace-column > .workspace {
+  flex: 1;
+  height: auto;
+}
+
 .workspace {
   display: grid;
   height: 100%;
   min-height: 0;
+}
+
+/* The twins and runs running, as the tabs of files open. */
+.run-tabs {
+  display: flex;
+  overflow-x: auto;
+  flex-shrink: 0;
+  background: var(--mantine-color-default-hover);
+  border-bottom: 1px solid var(--mantine-color-default-border);
+}
+
+.run-tab {
+  padding: 6px 10px;
+  border-right: 1px solid var(--mantine-color-default-border);
+  border-top: 2px solid transparent;
+  white-space: nowrap;
+}
+
+.run-tab.active {
+  background: var(--mantine-color-body);
+  border-top-color: var(--mantine-color-teal-6);
+}
+
+.run-tab.preview.active {
+  border-top-color: var(--mantine-color-gray-5);
+}
+
+.add-tab-twin {
+  padding: 4px 6px;
+  border-radius: 4px;
+}
+
+.add-tab-twin:hover {
+  background: var(--mantine-color-default-hover);
+}
+
+.run-tab .run-tab-close {
+  visibility: hidden;
+}
+
+/* A twin with changes not saved: a blue dot where the cross is, the cross on hover. */
+.run-tab-dirty {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--mantine-color-blue-6);
+  margin: 0 4px;
+}
+
+.run-tab .run-tab-close.dirty {
+  display: none;
+}
+
+.run-tab:hover .run-tab-dirty {
+  display: none;
+}
+
+.run-tab:hover .run-tab-close.dirty {
+  display: inline-flex;
+}
+
+.run-tab:hover .run-tab-close,
+.run-tab.active .run-tab-close {
+  visibility: visible;
 }
 
 .splitter {
@@ -113,6 +191,34 @@ code {
   height: 10px;
   border-radius: 3px;
   flex: none;
+}
+.sector-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+}
+.sector-count {
+  font-variant-numeric: tabular-nums;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--mantine-color-default-hover);
+  line-height: 18px;
+}
+/* The tags under the search: one line that scrolls sideways, fading at the edge. */
+.palette-tags {
+  overflow-x: auto;
+  scrollbar-width: none;
+  mask-image: linear-gradient(to right, black 82%, transparent);
+}
+.palette-tags::-webkit-scrollbar {
+  display: none;
+}
+.palette-tags .mantine-Badge-root {
+  flex: none;
+  font-weight: 500;
 }
 
 .op {
@@ -181,13 +287,6 @@ code {
 .op-row.starred .op-star,
 .op-row .op-star:focus-visible {
   opacity: 1;
-}
-
-.node .draw-slot {
-  fill: none;
-  stroke: var(--mantine-color-pink-6);
-  stroke-width: 1.5;
-  stroke-dasharray: 5 4;
 }
 
 .canvas-pane.dropping::after {
@@ -269,8 +368,6 @@ code {
   min-height: 0;
   overflow: hidden;
   background-color: var(--canvas-bg);
-  background-image: radial-gradient(var(--canvas-dots) 1.2px, transparent 1.2px);
-  background-size: 20px 20px;
 }
 .canvas-tools {
   position: absolute;
@@ -287,88 +384,6 @@ code {
   max-width: 640px;
   margin: 0 auto;
 }
-
-.canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  display: block;
-  user-select: none;
-  touch-action: none;
-}
-.node {
-  cursor: grab;
-}
-.node .box {
-  fill: var(--node-bg);
-  stroke: var(--node-line);
-  stroke-width: 1;
-  filter: drop-shadow(0 1px 2px var(--node-shadow)) drop-shadow(0 4px 10px var(--node-shadow));
-  transition: stroke 100ms;
-}
-/* The cards behind a layer with many times. */
-.node .stack {
-  fill: var(--node-bg);
-  stroke: var(--node-line);
-  stroke-width: 1;
-  filter: drop-shadow(0 1px 2px var(--node-shadow));
-}
-.node .stack.back {
-  opacity: 0.6;
-}
-.node.selected .stack {
-  stroke: var(--accent);
-  stroke-opacity: 0.5;
-}
-.node:hover .box {
-  stroke: var(--mantine-color-dimmed);
-}
-.node.selected .box {
-  stroke: var(--accent);
-  stroke-width: 2;
-}
-/* A group, a node made of nodes: a frame inside its box, like a sheet in a schematic. */
-.node .frame {
-  fill: none;
-  stroke: var(--node-line);
-  stroke-width: 1;
-  pointer-events: none;
-}
-/* Picked with Shift+click, to put in a group. */
-.node.picked .box {
-  stroke: var(--accent);
-  stroke-width: 2;
-  stroke-dasharray: 5 3;
-}
-/* Inside a group, the nodes outside it that it reads. */
-.node.port-node > :not(.io-tag) {
-  opacity: 0.45;
-}
-/* Inside a group, what comes in and what goes out. */
-.io-tag rect {
-  fill: var(--mantine-color-teal-light);
-  stroke: var(--mantine-color-teal-filled);
-}
-.io-tag.out rect {
-  fill: var(--mantine-color-orange-light);
-  stroke: var(--mantine-color-orange-filled);
-}
-.io-tag text {
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  fill: var(--mantine-color-text);
-}
-.node.port-node .box {
-  stroke-dasharray: 4 3;
-}
-/* A group's inputs, named where they come in. */
-.node .pin-name {
-  font-size: 10px;
-  fill: var(--mantine-color-dimmed);
-  pointer-events: none;
-}
 .canvas-inside,
 .canvas-picked {
   position: absolute;
@@ -380,90 +395,587 @@ code {
 .canvas-inside + .canvas-picked {
   top: 54px;
 }
-.node.failed .box {
-  stroke: var(--bad);
-  stroke-width: 2;
+
+/* The canvas is React Flow (`ui/Flow.tsx`); its base stylesheet only places things, these draw them. */
+.flow {
+  position: absolute;
+  inset: 0;
 }
-.node.unknown .box {
-  fill: var(--bad-bg);
+.flow .react-flow__pane {
+  cursor: default;
 }
-.node.replaced .box {
-  stroke: var(--swap);
-  stroke-width: 2;
-  stroke-dasharray: 6 3;
+.flow .react-flow__pane.dragging {
+  cursor: grabbing;
 }
-.node text {
-  fill: var(--text);
+.flow .react-flow__node {
+  cursor: grab;
+}
+.flow .react-flow__node.dragging {
+  cursor: grabbing;
+}
+.flow .react-flow__node.dragging .node {
+  box-shadow: 0 8px 24px var(--node-shadow), 0 2px 6px var(--node-shadow);
+}
+
+/* A node: a card with its op's icon, its name, and under them what it gave. */
+.node {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  background: var(--node-bg);
+  border: 1px solid var(--node-line);
+  border-radius: 12px;
+  box-shadow: 0 1px 2px var(--node-shadow), 0 4px 12px var(--node-shadow);
+  color: var(--text);
   font-family: var(--mantine-font-family);
+  transition:
+    border-color 120ms,
+    box-shadow 120ms;
 }
-.node .id {
+.node:hover {
+  border-color: color-mix(in srgb, var(--mantine-color-dimmed) 70%, transparent);
+}
+.node.selected {
+  border-color: var(--accent);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent),
+    0 4px 14px var(--node-shadow);
+}
+.node.compact {
+  justify-content: center;
+}
+.node-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px 8px 9px;
+  min-width: 0;
+  flex: none;
+}
+.node-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--muted);
+  background: var(--mantine-color-default-hover);
+  border: 0;
+  padding: 0;
+}
+.node-names {
+  min-width: 0;
+  flex: 1;
+  line-height: 1.25;
+}
+.node-id {
   font-weight: 600;
   font-size: 13.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-/* A node's note, under its card. */
-.node text.note {
-  fill: var(--muted);
+.node-op {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.node-op.route {
+  color: var(--mantine-color-orange-7);
+  font: 600 11px var(--mantine-font-family-monospace);
+}
+.node-op.setting {
+  color: var(--swap);
+  font-weight: 500;
+}
+.node-run {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--node-line);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 0 0 2px;
+  transition:
+    background 120ms,
+    color 120ms;
+}
+.node-run:hover,
+.node.selected .node-run {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--mantine-color-white);
+}
+
+/* What a step gave, under its header. */
+.node-body {
+  flex: 1;
+  min-height: 0;
+  margin: 0 8px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.node-body.center {
+  align-items: center;
+  justify-content: center;
+}
+.thumb-pic {
+  flex: 1;
+  min-height: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--canvas-bg);
+  display: grid;
+  place-items: center;
+}
+.thumb-pic img {
+  max-width: 100%;
+  max-height: 100%;
+  image-rendering: pixelated;
+}
+.thumb.stale .thumb-pic img {
+  opacity: 0.35;
+}
+.node .range {
+  text-align: center;
   font-size: 11px;
-  font-style: italic;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.node text.swap {
-  fill: var(--swap);
-  font: 600 11.5px var(--mantine-font-family-monospace);
+.thumb.stale .range {
+  color: var(--mantine-color-orange-6);
 }
-.node text.ran {
-  fill: var(--muted);
-  font-size: 11px;
+.node .spark {
+  display: block;
+  width: 100%;
 }
-.node text.ran.computed {
-  fill: var(--accent);
+.node .spark.strip {
+  height: 14px;
+  flex: none;
+}
+.node .spark.big {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+.node .value {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+.node .value.small {
+  font-size: 13px;
+  text-align: center;
+}
+.node .body-text {
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
+  padding: 0 6px;
+}
+.node .body-text.bad {
+  color: var(--bad);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.node .draw-slot {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  font-size: 12px;
   font-weight: 600;
+  border: 1.5px dashed var(--mantine-color-pink-6);
+  border-radius: 8px;
+  color: var(--mantine-color-pink-6);
 }
-.port {
-  cursor: crosshair;
-}
-.port circle,
-.port rect {
-  stroke: var(--node-bg);
-  stroke-width: 2.5;
-  paint-order: stroke;
-}
-.port.in circle[fill="transparent"],
-.port.in rect[fill="transparent"] {
-  fill: var(--node-bg);
-  stroke: var(--mantine-color-dimmed);
+.node .shape-thumb path {
+  fill-opacity: 0.45;
+  stroke: var(--mantine-color-yellow-6);
   stroke-width: 1.5;
 }
-.port:hover circle,
-.port:hover rect {
-  stroke: var(--accent);
-  stroke-width: 3;
+.node .bar {
+  width: 70%;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--node-line);
+  overflow: hidden;
 }
-.edge path {
+.node .bar span {
+  display: block;
+  width: 35%;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+  animation: node-bar 1.3s ease-in-out infinite;
+}
+@keyframes node-bar {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(290%);
+  }
+}
+.node.computing {
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+/* A layer with many times looks like a pile of cards: one per time, the newest on top. */
+.node.stacked {
+  box-shadow:
+    4px -4px 0 -1px var(--node-bg),
+    4px -4px 0 0 var(--node-line),
+    8px -8px 0 -1px var(--node-bg),
+    8px -8px 0 0 color-mix(in srgb, var(--node-line) 60%, transparent),
+    0 4px 12px var(--node-shadow);
+}
+.node.stacked.selected {
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent),
+    4px -4px 0 -1px var(--node-bg),
+    4px -4px 0 0 var(--accent),
+    8px -8px 0 -1px var(--node-bg),
+    8px -8px 0 0 color-mix(in srgb, var(--accent) 50%, transparent);
+}
+/* A group, a node made of nodes: a tinted folder with its sheets behind it and a tab on top,
+   so it never reads as one step. */
+.node.group {
+  --group: var(--mantine-color-indigo-6);
+  background: color-mix(in srgb, var(--group) 7%, var(--node-bg));
+  border: 2px solid var(--group);
+  border-top-left-radius: 0;
+  box-shadow:
+    5px 5px 0 -2px var(--node-bg),
+    5px 5px 0 0 color-mix(in srgb, var(--group) 55%, transparent),
+    10px 10px 0 -2px var(--node-bg),
+    10px 10px 0 0 color-mix(in srgb, var(--group) 30%, transparent),
+    0 4px 12px var(--node-shadow);
+}
+[data-mantine-color-scheme="dark"] .node.group {
+  --group: var(--mantine-color-indigo-4);
+}
+.node.group:hover {
+  border-color: var(--group);
+}
+.node.group.selected {
+  border-color: var(--accent);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent),
+    5px 5px 0 -2px var(--node-bg),
+    5px 5px 0 0 color-mix(in srgb, var(--accent) 55%, transparent),
+    10px 10px 0 -2px var(--node-bg),
+    10px 10px 0 0 color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.node.group .node-icon {
+  color: var(--mantine-color-white) !important;
+  background: var(--group) !important;
+}
+.node.group .node-id {
+  font-weight: 700;
+}
+.group-tab {
+  position: absolute;
+  bottom: 100%;
+  left: -2px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 10px 1px 8px;
+  border-radius: 8px 8px 0 0;
+  background: var(--group);
+  color: var(--mantine-color-white);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  border: 0;
+  cursor: pointer;
+}
+.group-tab:hover {
+  filter: brightness(1.12);
+}
+.node.group.selected .group-tab {
+  background: var(--accent);
+}
+/* A group that is also a pin of the group around it: its IN/OUT tag goes on the right. */
+.node.group .io-tag.in {
+  left: auto;
+  right: 0;
+}
+/* Picked with Shift+click, to put in a group. */
+.node.picked {
+  border: 2px dashed var(--accent);
+}
+.node.failed {
+  border-color: var(--bad);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--bad) 20%, transparent),
+    0 4px 12px var(--node-shadow);
+}
+.node.unknown {
+  background: var(--bad-bg);
+}
+.node.replaced {
+  border: 2px dashed var(--swap);
+}
+/* Inside a group, the nodes outside it that it reads. */
+.node.port-node {
+  border-style: dashed;
+}
+.node.port-node > :not(.io-tag) {
+  opacity: 0.5;
+}
+.node-note {
+  position: absolute;
+  top: 100%;
+  left: 4px;
+  right: 4px;
+  margin-top: 5px;
+  font-size: 11px;
+  font-style: italic;
+  color: var(--muted);
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  pointer-events: none;
+}
+.swap-label {
+  position: absolute;
+  bottom: 100%;
+  right: 4px;
+  margin-bottom: 4px;
+  color: var(--swap);
+  font: 600 11.5px var(--mantine-font-family-monospace);
+  white-space: nowrap;
+}
+/* Inside a group, what comes in and what goes out. */
+.io-tag {
+  position: absolute;
+  bottom: 100%;
+  margin-bottom: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  border: 1px solid var(--mantine-color-teal-filled);
+  background: var(--mantine-color-teal-light);
+}
+.io-tag.in {
+  left: 0;
+}
+.io-tag.out {
+  right: 0;
+  border-color: var(--mantine-color-orange-filled);
+  background: var(--mantine-color-orange-light);
+}
+
+/* Ports: round for a layer with values, square for a shape, a diamond for a setting. */
+.flow .react-flow__handle.port {
+  width: 12px;
+  height: 12px;
+  border: 2.5px solid var(--node-bg);
+  border-radius: 50%;
+  min-width: 0;
+  min-height: 0;
+  cursor: crosshair;
+  transition: box-shadow 100ms;
+}
+.flow .react-flow__handle.port::after {
+  /* Easier to catch than the dot it looks like. */
+  content: "";
+  position: absolute;
+  inset: -7px;
+  border-radius: 50%;
+}
+.flow .react-flow__handle.port.small {
+  width: 11px;
+  height: 11px;
+}
+.flow .react-flow__handle.port.square {
+  border-radius: 3px;
+}
+.flow .react-flow__handle.port.diamond {
+  border-radius: 2px;
+  width: 10px;
+  height: 10px;
+}
+.flow .react-flow__handle-left.port.diamond,
+.flow .react-flow__handle-right.port.diamond {
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+.flow .react-flow__handle-right.port.diamond {
+  transform: translate(50%, -50%) rotate(45deg);
+}
+.flow .react-flow__handle-top.port.diamond {
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+.flow .react-flow__handle.port.empty {
+  background: var(--node-bg) !important;
+  border: 1.5px solid var(--mantine-color-dimmed);
+}
+.flow .react-flow__handle.port:hover,
+.flow .react-flow__handle.port.connectingto,
+.flow .react-flow__handle.port.valid {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.flow .react-flow__handle.mid {
+  opacity: 0;
+  pointer-events: none;
+  width: 1px;
+  height: 1px;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+}
+.pin-name {
+  position: absolute;
+  top: 50%;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--muted);
+  white-space: nowrap;
+  pointer-events: none;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pin-name.left {
+  right: calc(100% + 6px);
+  transform: translateY(-50%);
+}
+.pin-name.right {
+  left: calc(100% + 6px);
+  transform: translateY(-50%);
+}
+.param-name {
+  position: absolute;
+  bottom: calc(100% + 7px);
+  transform: translateX(-50%);
+  font-size: 10px;
+  color: var(--swap);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* HTTP cards: HTTP in (orange) starts a flow from a request, HTTP out (teal) answers. */
+.node.http-card.in {
+  border-color: color-mix(in srgb, var(--mantine-color-orange-5) 70%, transparent);
+}
+.node.http-card.in .node-icon {
+  color: var(--mantine-color-orange-6);
+  background: var(--mantine-color-orange-light);
+}
+.node.http-card.out {
+  border-color: color-mix(in srgb, var(--mantine-color-teal-5) 70%, transparent);
+}
+.node.http-card.out .node-icon {
+  color: var(--mantine-color-teal-6);
+  background: var(--mantine-color-teal-light);
+}
+.node.http-card.out .node-op.route {
+  color: var(--mantine-color-teal-light-color);
+}
+.node.http-card.loose,
+.node.side.loose {
+  border-style: dashed;
+}
+.node.http-card.selected,
+.node.side.selected {
+  border-color: var(--accent);
+}
+
+/* Side nodes: what the twin does with a layer (debug, inject, an output, a schedule). */
+.node.side {
+  --side: #4c8fd6;
+  border-color: color-mix(in srgb, var(--side) 55%, transparent);
+}
+.node.side .node-icon {
+  width: 28px;
+  height: 28px;
+  color: var(--side);
+  background: color-mix(in srgb, var(--side) 16%, transparent);
+}
+.node.side.debug {
+  --side: #5a9e4b;
+}
+.node.side.output {
+  --side: #c08a3e;
+}
+.node.side .inject-btn {
+  cursor: pointer;
+  transition: background 120ms;
+}
+.node.side .inject-btn:hover {
+  color: var(--mantine-color-white);
+  background: var(--side);
+}
+
+/* Wires. */
+.flow .react-flow__edge-path {
   fill: none;
   stroke-width: 2.2;
   stroke-linecap: round;
+  transition: stroke-width 100ms;
 }
-.edge .hit {
-  stroke: transparent;
-  stroke-width: 14;
-  cursor: pointer;
+.flow .react-flow__edge:hover .react-flow__edge-path {
+  stroke-width: 3.4;
 }
-.edge:hover path:not(.hit) {
-  stroke-width: 3.2;
-}
-.edge.selected path:not(.hit) {
+.flow .react-flow__edge.selected .react-flow__edge-path {
   stroke-width: 4;
   stroke-dasharray: 6 4;
 }
-.link {
-  fill: none;
-  stroke: var(--accent);
-  stroke-width: 2;
+.flow .react-flow__edge.param-wire .react-flow__edge-path {
   stroke-dasharray: 5 4;
+  stroke-width: 1.8;
 }
-.hint {
-  fill: var(--muted);
-  font: 14px var(--mantine-font-family);
+.flow .react-flow__edge.animated .react-flow__edge-path {
+  stroke-dasharray: 6 5;
+  animation: dashdraw 0.6s linear infinite;
+}
+@keyframes dashdraw {
+  from {
+    stroke-dashoffset: 11;
+  }
+}
+.flow .react-flow__edgeupdater {
+  cursor: move;
+}
+.flow .react-flow__connection-path {
+  fill: none;
+}
+
+/* The small map of the whole canvas. */
+.flow .minimap {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--mantine-radius-md);
+  box-shadow: var(--mantine-shadow-sm);
+  overflow: hidden;
+}
+.flow .minimap .react-flow__minimap-mask {
+  fill: var(--minimap-mask);
 }
 
 /* --- floating cards ---------------------------------------------------------------------- */
@@ -784,79 +1296,8 @@ code {
   border-radius: var(--mantine-radius-md) !important;
   box-shadow: var(--mantine-shadow-sm) !important;
 }
-
-/* --- node bodies: what each step gave ---------------------------------------------------- */
-
-.node .sep {
-  stroke: var(--node-line);
-  stroke-width: 1;
-}
-.node .op-title {
-  fill: var(--muted);
-  font-size: 11px;
-}
-.node .op-title.route {
-  fill: var(--mantine-color-orange-7);
-  font: 600 11px var(--mantine-font-family-monospace);
-}
-/* HTTP cards: HTTP in (orange) starts a flow from a request, HTTP out (teal) answers. */
-.node.http-card .box {
-  stroke-width: 1.5;
-}
-.node.http-card.in .box {
-  fill: var(--mantine-color-orange-light);
-  stroke: var(--mantine-color-orange-5);
-}
-.node.http-card.out .box {
-  fill: var(--mantine-color-teal-light);
-  stroke: var(--mantine-color-teal-5);
-}
-.node.http-card.loose .box {
-  stroke-dasharray: 5 4;
-}
-.node.http-card.selected .box {
-  stroke: var(--accent);
-  stroke-width: 2;
-}
-.node.http-card.in .stripe {
-  fill: var(--mantine-color-orange-6);
-}
-.node.http-card.out .stripe {
-  fill: var(--mantine-color-teal-6);
-}
-.node.http-card .id {
-  font-weight: 700;
-}
-.node.http-card.out .op-title.route {
-  fill: var(--mantine-color-teal-light-color);
-}
 .msg-field code {
   font-size: 11px;
-}
-.node .thumb-bg {
-  fill: var(--canvas-bg);
-}
-.node image {
-  image-rendering: pixelated;
-}
-.node .thumb.stale image {
-  opacity: 0.35;
-}
-.node .range {
-  fill: var(--muted);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-.node .thumb.stale .range {
-  fill: var(--mantine-color-orange-6);
-}
-.node .value {
-  font-size: 22px;
-  font-weight: 700;
-}
-.node .value.small {
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
 }
 .spark-line {
   fill: none !important;
@@ -944,47 +1385,6 @@ code {
   border-radius: 2px;
   display: inline-block;
 }
-.node .body-text {
-  fill: var(--muted);
-  font-size: 12px;
-}
-.node .body-text.bad {
-  fill: var(--bad);
-}
-.node .body-text.strong {
-  fill: var(--accent);
-  font-weight: 600;
-}
-.node .run-link {
-  cursor: pointer;
-}
-.node .run-hit {
-  fill: transparent;
-  stroke: var(--node-line);
-}
-.node .run-icon {
-  fill: var(--muted);
-}
-.node .run-link.strong .run-icon,
-.node .run-link:hover .run-icon {
-  fill: var(--accent);
-}
-.node .run-link:hover .run-hit {
-  fill: color-mix(in srgb, var(--accent) 14%, transparent);
-  stroke: var(--accent);
-}
-.node .shape-thumb {
-  fill-opacity: 0.3;
-  stroke: #d4a20b;
-  stroke-width: 1.5;
-  fill-rule: evenodd;
-}
-.node .bar-bg {
-  fill: var(--canvas-bg);
-}
-.node .bar {
-  fill: var(--accent);
-}
 
 .pixelated,
 .pixelated img {
@@ -1048,67 +1448,6 @@ code {
   max-height: 320px;
   overflow: auto;
   font-size: 11px;
-}
-
-/* Side nodes: inputs (inject, schedule) blue, debug green, outputs (file,
-   notify, Modbus) tan; a node not saved yet is dashed. */
-.node.side .box {
-  stroke-width: 1.5;
-}
-.node.side.inject .box,
-.node.side.schedule .box {
-  fill: color-mix(in srgb, #4c8fd6 14%, var(--node-bg));
-  stroke: #4c8fd6;
-}
-.node.side.debug .box {
-  fill: color-mix(in srgb, #5a9e4b 14%, var(--node-bg));
-  stroke: #5a9e4b;
-}
-.node.side.output .box {
-  fill: color-mix(in srgb, #b5813a 14%, var(--node-bg));
-  stroke: #b5813a;
-}
-.node.side.loose .box {
-  stroke-dasharray: 5 4;
-}
-.node.side.selected .box {
-  stroke: var(--accent);
-  stroke-width: 2;
-}
-.node.side .id {
-  font-weight: 700;
-}
-.node.side .op-title {
-  font: 11px var(--mantine-font-family-monospace);
-}
-.node .inject-btn {
-  cursor: pointer;
-}
-.node .inject-btn rect {
-  fill: #4c8fd6;
-}
-.node .inject-btn text {
-  fill: #fff;
-  font-size: 11px;
-}
-.node .inject-btn:hover rect {
-  fill: #3a76b8;
-}
-.edge.side path:not(.hit) {
-  stroke-dasharray: none;
-}
-/* A param wired from a setting: dashed, to a diamond on the top of the node. */
-.edge.wire path:not(.hit) {
-  stroke-dasharray: 5 4;
-  stroke-width: 1.8;
-}
-.edge.wire.selected path:not(.hit) {
-  stroke-width: 3;
-}
-.node .param-name {
-  font-size: 9.5px;
-  fill: var(--mantine-color-dimmed);
-  pointer-events: none;
 }
 .debug-line {
   background: var(--node-bg);
@@ -1356,10 +1695,6 @@ code {
 .field-wired {
   border-color: #b07cd8;
   border-style: dashed;
-}
-.node text.op-title.setting {
-  fill: #b07cd8;
-  font-weight: 600;
 }
 
 /* An open group's name in the crumbs: double-click renames it. */
@@ -1807,34 +2142,9 @@ body {
 .mantine-AppShell-footer {
   font-size: 12px;
 }
-
-/* Nodes: rounder, lifted, with a quiet hover. */
-.node .box {
-  rx: 14px;
-  filter: drop-shadow(0 1px 2px var(--node-shadow)) drop-shadow(0 8px 18px var(--node-shadow));
-  transition: stroke 120ms, filter 160ms;
-}
-.node:hover .box {
-  stroke: var(--accent);
-  stroke-opacity: 0.55;
-  filter: drop-shadow(0 2px 4px var(--node-shadow)) drop-shadow(0 12px 24px var(--node-shadow));
-}
-.node.selected .box {
-  stroke-width: 1.75;
-  filter: drop-shadow(0 0 0 transparent) drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 40%, transparent))
-    drop-shadow(0 10px 22px var(--node-shadow));
-}
-.node .stripe {
-  rx: 2px;
-}
 .thumb-bg,
 .draw-slot {
   rx: 10px;
-}
-
-/* Wires: thinner, a little softer. */
-.link {
-  stroke-linecap: round;
 }
 
 /* Floating controls over the canvas and map. */
@@ -1921,4 +2231,71 @@ body {
 .drop-row:hover,
 .drop-row:focus-visible {
   background: var(--mantine-color-default-hover);
+}
+/* A setting a request may set, named inside its HTTP in by its port. */
+.http-card .request-param {
+  position: absolute;
+  right: 12px;
+  transform: translateY(-50%);
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--mantine-color-text);
+  pointer-events: none;
+}
+/* An HTTP out's ports: its request (from an HTTP in) in the head, what it answers with below. */
+.http-card .card-pin {
+  position: absolute;
+  left: 12px;
+  transform: translateY(-50%);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--muted);
+  pointer-events: none;
+}
+.flow .react-flow__handle.port.request {
+  background: var(--mantine-color-orange-6);
+}
+
+/* The cache button when the disk gets almost full: a red glow that beats and an icon that
+   shakes, for a few seconds only (then the button keeps a quiet warning mark). Still for
+   whoever asks for less motion. */
+@keyframes cache-warn-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(250, 82, 82, 0.55);
+  }
+  60% {
+    box-shadow: 0 0 0 8px rgba(250, 82, 82, 0);
+  }
+}
+@keyframes cache-warn-shake {
+  0%,
+  70%,
+  100% {
+    transform: rotate(0);
+  }
+  74%,
+  82%,
+  90% {
+    transform: rotate(-14deg);
+  }
+  78%,
+  86%,
+  94% {
+    transform: rotate(14deg);
+  }
+}
+.cache-warn {
+  animation: cache-warn-glow 1.6s ease-out 6;
+}
+.cache-warn svg {
+  animation: cache-warn-shake 3.2s ease-in-out 3;
+  transform-origin: 50% 50%;
+}
+@media (prefers-reduced-motion: reduce) {
+  .cache-warn,
+  .cache-warn svg {
+    animation: none;
+  }
 }

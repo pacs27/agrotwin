@@ -106,6 +106,23 @@ export interface EndpointDoc {
 }
 
 /** A plugin: a package of ops (EPANET, AquaCrop) that can be on or off. */
+/** Something a plugin needs besides itself to compute (`agrotwin/needs.py`), and whether this
+ * computer has it. A program or Python packages can be installed from the editor; an account
+ * is the user's, said how to set up (`how`, `link`). */
+export interface PluginNeed {
+  id: string;
+  kind: "program" | "python" | "account";
+  what: string;
+  ok: boolean;
+  installable: boolean;
+  detail: string;
+  how?: string;
+  link?: string;
+  /** Why installing it failed, and what to do instead. */
+  error?: string;
+  fix?: string;
+}
+
 export interface PluginDoc {
   name: string;
   version: string;
@@ -217,7 +234,29 @@ export interface DebugLine {
   error?: { detail: string; fix: string | string[] };
 }
 
+/** A run of the folder (`GET /api/runs`): a twin with values of its own (`runs/<name>/run.yaml`),
+ * or why its file does not read. */
+export interface RunEntry {
+  name: string;
+  twin?: string;
+  note?: string;
+  set?: Record<string, unknown>;
+  triggers?: boolean;
+  error?: string;
+}
+
+// The run on show: what the twin is computed with (its values, its own data). Every route that
+// computes a graph takes it, so the editor's twin is shown over that run's field.
+let activeRun: string | undefined;
+const WITH_RUN = new Set(["/api/add", "/api/plan", "/api/run", "/api/view", "/api/output", "/api/debug", "/api/inject"]);
+
+/** Computes every graph sent from now on with the values of run `name` (none: the twin as it is). */
+export function setActiveRun(name: string | undefined): void {
+  activeRun = name;
+}
+
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  if (activeRun && WITH_RUN.has(path) && body && typeof body === "object") body = { ...body, run: activeRun };
   let res: Response;
   try {
     res = await fetch(path, {
@@ -257,6 +296,32 @@ export interface Resources {
   kept: string | null;
 }
 
+/** How much of the cache folder a twin holds; `own_bytes` is what clearing it frees. */
+export interface CacheTwin {
+  name: string;
+  entries: number;
+  bytes: number;
+  own_bytes: number;
+}
+
+/** How the cache folder is used (`GET /api/cache`), sizes in bytes. */
+export interface CacheUsage {
+  enabled: boolean;
+  folder?: string;
+  /** The name of the twin open. */
+  twin?: string | null;
+  entries?: number;
+  bytes?: number;
+  twins?: CacheTwin[];
+  /** Entries no twin is known to have used (kept before twins were written down). */
+  untracked_entries?: number;
+  untracked_bytes?: number;
+  /** Folders kept beside the entries (a source's files, the state of triggers), not cleared. */
+  other?: Record<string, number>;
+  disk_free?: number | null;
+  disk_total?: number | null;
+}
+
 /** A step worth adding after a node (`POST /api/next`), reading `from` on its first input. */
 export interface NextStep {
   op: string;
@@ -271,6 +336,40 @@ export interface NextStep {
   why: string;
 }
 
+/** A twin running (`GET /api/running`): where it answers and takes readings, or why not. */
+export interface RunningTwin {
+  /** The twin file, or `runs/<name>` for a run. */
+  file: string;
+  /** For a run: its name and the twin it runs. */
+  run?: string;
+  twin?: string;
+  running: boolean;
+  port?: number | null;
+  url?: string;
+  /** Whether it answers on the port the twins share (else on its own, behind a tunnel). */
+  shared?: boolean;
+  /** Its paths another twin on the shared port answers, having run first. */
+  clashes?: { path: string; with: string }[];
+  endpoints?: { url: string; layer: string; format: string }[];
+  inputs?: { id: string; op: string; url?: string; topic?: string }[];
+  triggers?: number;
+  error?: string;
+  /** Its public address through a tunnel program: up (`url`), `starting`, or why not. */
+  tunnel?: { kind: TunnelKind; url?: string; starting?: boolean; error?: string };
+  /** The token every request carries while it is behind a tunnel. */
+  token?: string | null;
+}
+
+export type TunnelKind = "cloudflare" | "ngrok";
+
+/** How far a run got with one node: results computed and read from the cache, and for a timed
+ * source the times it gives in all (its scenes). */
+export interface Progress {
+  computed: number;
+  cached: number;
+  total?: number;
+}
+
 export const api = {
   describe: () => call<Describe>("GET", "/api/describe"),
   add: (graph: Graph) => call<Added>("POST", "/api/add", { graph }),
@@ -281,14 +380,24 @@ export const api = {
   output: (graph: Graph, layer: string, format: string, series: boolean, scenario?: string, options?: Record<string, unknown>) =>
     call<{ files: string[]; report: Report }>("POST", "/api/output", { graph, layer, format, series, scenario, options }),
   /** The values of `want` at every time (a summary's one value per zone, time after time). */
-  run: (graph: Graph, want: string[], scenario?: string) =>
+  /** With `cachedOnly`, only from results the engine already keeps: nothing is downloaded (else `NotCached`). */
+  run: (graph: Graph, want: string[], scenario?: string, cachedOnly = false) =>
     call<{ layers: Record<string, { width: number; height: number; values: (number | null)[]; times?: string[] }>; report: Report }>(
       "POST",
       "/api/run",
-      { graph, want, scenario },
+      { graph, want, scenario, ...(cachedOnly ? { cached_only: true } : {}) },
     ),
-  view: (graph: Graph, layer: string, scenario?: string) =>
-    call<ViewAnswer & { report: Report }>("POST", "/api/view", { graph, layer, scenario }),
+  /** `preview`: only the last time, sampled to at most that many pixels a side (a thumbnail). */
+  view: (graph: Graph, layer: string, scenario?: string, cachedOnly = false, preview?: number) =>
+    call<ViewAnswer & { report: Report }>("POST", "/api/view", {
+      graph,
+      layer,
+      scenario,
+      ...(cachedOnly ? { cached_only: true } : {}),
+      ...(preview ? { preview } : {}),
+    }),
+  /** What the runs going on now have done, by node (`s2.nir` for an output): asked while one waits. */
+  progress: () => call<{ running: boolean; nodes: Record<string, Progress> }>("GET", "/api/progress"),
   /** Stops whatever the server computes at once (it starts itself again, freeing the memory). */
   restart: () => call<{ restarting: boolean }>("POST", "/api/restart"),
   tick: (now?: string) => call<Ticked>("POST", "/api/tick", now ? { now } : {}),
@@ -324,6 +433,23 @@ export const api = {
   /** Writes a twin from the flows hub as `name` of that folder, as the engine writes it. */
   writeTwin: (name: string, text: string, replace = false) =>
     call<TwinFiles & { name: string; text: string }>("POST", "/api/twins/write", { name, text, replace }),
+  /** The twins of the folder running (every one open), on the port they share. */
+  running: () => call<{ twins: RunningTwin[] }>("GET", "/api/running"),
+  /** Runs the twin file `name` (`on`, as a tab opens it), or stops it (as its tab closes). */
+  setRunning: (name: string, on: boolean) => call<{ twins: RunningTwin[] }>("PUT", "/api/running", { name, on }),
+  /** Opens a public address to the running twin `name` through a tunnel program, or closes it. */
+  setTunnel: (name: string, tunnel: TunnelKind | null) => call<{ twins: RunningTwin[] }>("PUT", "/api/running", { name, tunnel }),
+  /** The runs of the folder: each a twin of it with values of its own. */
+  runs: () => call<{ runs: RunEntry[] }>("GET", "/api/runs"),
+  /** A new run of `twin` (the twin open by default) with `set`, or a copy of the run `from`. */
+  newRun: (name: string, opts: { twin?: string; set?: Record<string, unknown>; note?: string; from?: string } = {}) =>
+    call<{ runs: RunEntry[]; name: string }>("POST", "/api/runs/new", { name, ...opts }),
+  /** Writes a run's values (each read by the engine; an error points at `/set/<key>`), note and triggers. */
+  putRun: (name: string, fields: { set?: Record<string, unknown>; note?: string | null; triggers?: boolean }) =>
+    call<{ runs: RunEntry[]; name: string }>("PUT", "/api/runs", { name, ...fields }),
+  renameRun: (name: string, to: string) => call<{ runs: RunEntry[]; name: string }>("POST", "/api/runs/rename", { name, to }),
+  /** Stops a run and deletes it, its readings with it. */
+  deleteRun: (name: string) => call<{ runs: RunEntry[] }>("POST", "/api/runs/delete", { name }),
   /** Where the flows hub is and its public key, or `{}` when this server names none. */
   cloud: () => call<{ url?: string; key?: string }>("GET", "/api/cloud"),
   /** What the editor shows now, saved or not, for the console's assistant (`agrotwin draft`). */
@@ -359,10 +485,20 @@ export const api = {
   /** An installed module's bytes (`wasm`, base64), to share it with a flow. */
   readModule: (sha256: string) => call<Module & { wasm: string }>("POST", "/api/modules/read", { sha256 }),
   /** The plugins and whether each is on; `kept` is the file that says. */
-  plugins: () => call<{ plugins: PluginDoc[]; kept: string }>("GET", "/api/plugins"),
+  plugins: () => call<{ plugins: PluginDoc[]; kept: string; needs: Record<string, PluginNeed[]> }>("GET", "/api/plugins"),
+  /** Installs what plugin `name` needs (turning it on), or with `null` every plugin and its needs. */
+  installPlugins: (name: string | null) =>
+    call<{ needs: Record<string, PluginNeed[]>; restarting: boolean }>("POST", "/api/plugins/install", name ? { name } : { all: true }),
   /** Turns a plugin on or off; the server starts again to load its ops. */
   putPlugin: (name: string, enabled: boolean) =>
     call<{ restarting: boolean }>("PUT", "/api/plugins", { name, enabled }),
+  /** How the cache folder is used: its size and each twin's. */
+  cacheUsage: () => call<CacheUsage>("GET", "/api/cache"),
+  /** Clears one twin's entries, those of no twin known, or every entry; they are computed again when asked. */
+  clearCache: (what: { twin: string } | { untracked: true } | { all: true }) =>
+    call<{ cleared: { entries: number; bytes: number }; usage: CacheUsage }>("POST", "/api/cache/clear", what),
+  /** Opens the cache folder, or one kept in it (a name of `CacheUsage.other`), in the file manager. */
+  revealCache: (folder?: string) => call<{ folder: string }>("POST", "/api/cache/reveal", folder ? { folder } : {}),
   /** What a run may use of this computer (threads, memory in bytes), for every twin. */
   resources: () => call<Resources>("GET", "/api/resources"),
   /** Keeps threads and memory (`"8GB"`, bytes; null for the default) in `~/agrotwin/resources.yaml`. */

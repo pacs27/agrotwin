@@ -23,6 +23,7 @@ import {
   IconSearch,
   IconStar,
   IconStarFilled,
+  type Icon as TablerIcon,
 } from "@tabler/icons-react";
 import { useMemo, useState } from "react";
 import { opTip, sectorColor } from "../explain";
@@ -101,14 +102,14 @@ function Tags({ tags, query, setQuery }: { tags: string[]; query: string; setQue
   if (!tags.length) return null;
   const q = query.trim().toLowerCase();
   return (
-    <Group gap={4} px="sm" pb={6} className="palette-tags">
+    <Group gap={4} px="sm" pb={8} wrap="nowrap" className="palette-tags">
       {tags.map((t) => (
         <Badge
           key={t}
           size="sm"
-          radius="sm"
-          variant={q === t.toLowerCase() ? "filled" : "light"}
-          color="gray"
+          radius="xl"
+          variant={q === t.toLowerCase() ? "filled" : "default"}
+          color={q === t.toLowerCase() ? undefined : "gray"}
           style={{ cursor: "pointer", textTransform: "none" }}
           onClick={() => setQuery(q === t.toLowerCase() ? "" : t)}
         >
@@ -247,17 +248,31 @@ function matching(items: Pseudo[], query: string): Pseudo[] {
   return q ? items.filter((i) => `${i.title} ${i.tip}`.toLowerCase().includes(q)) : items;
 }
 
-function PseudoSection({ value, title, hint, color, items }: { value: string; title: string; hint: string; color: string; items: Pseudo[] }) {
+/** A section's header: its icon in its colour, its name, and how many steps it lists. */
+function SectorTitle({ color, Icon, title, count }: { color: string; Icon: TablerIcon; title: string; count: number }) {
+  return (
+    <Group gap={8} wrap="nowrap">
+      <Box className="sector-icon" style={{ color, background: `color-mix(in srgb, ${color} 16%, transparent)` }}>
+        <Icon size={13} stroke={2} />
+      </Box>
+      <Text size="xs" fw={700} tt="uppercase" c="dimmed" style={{ letterSpacing: "0.06em", flex: 1 }}>
+        {title}
+      </Text>
+      {count > 0 && (
+        <Text size="xs" c="dimmed" className="sector-count">
+          {count}
+        </Text>
+      )}
+    </Group>
+  );
+}
+
+function PseudoSection({ value, title, hint, color, items, Icon }: { value: string; title: string; hint: string; color: string; items: Pseudo[]; Icon: TablerIcon }) {
   if (!items.length) return null;
   return (
     <Accordion.Item value={value}>
       <Accordion.Control title={hint}>
-        <Group gap={8} wrap="nowrap">
-          <Box className="sector-dot" style={{ background: color }} />
-          <Text size="xs" fw={700} tt="uppercase" c="dimmed" style={{ letterSpacing: "0.06em" }}>
-            {title}
-          </Text>
-        </Group>
+        <SectorTitle color={color} Icon={Icon} title={title} count={items.length} />
       </Accordion.Control>
       <Accordion.Panel>
         <PseudoOps items={items} />
@@ -318,12 +333,7 @@ export function Palette({ state }: { state: State }) {
           {doc && !query && favourites.length > 0 && (
             <Accordion.Item value="favourites">
               <Accordion.Control title="The steps you starred: always here, first">
-                <Group gap={8} wrap="nowrap">
-                  <IconStarFilled size={11} color="var(--mantine-color-yellow-6)" />
-                  <Text size="xs" fw={700} tt="uppercase" c="dimmed" style={{ letterSpacing: "0.06em" }}>
-                    Favourites
-                  </Text>
-                </Group>
+                <SectorTitle color="var(--mantine-color-yellow-6)" Icon={IconStarFilled} title="Favourites" count={favourites.length} />
               </Accordion.Control>
               <Accordion.Panel>
                 <Ops ops={favourites} state={state} />
@@ -331,17 +341,12 @@ export function Palette({ state }: { state: State }) {
             </Accordion.Item>
           )}
           {doc && (
-            <PseudoSection value="inputs" title="Inputs" hint="Where a flow starts: a request, a test message, a time of day" color="#4c8fd6" items={matching(INPUTS, query)} />
+            <PseudoSection value="inputs" title="Inputs" hint="Where a flow starts: a request, a test message, a time of day" color="#4c8fd6" Icon={IconArrowBarRight} items={matching(INPUTS, query)} />
           )}
           {list.map(({ sector, groups }) => (
             <Accordion.Item key={sector.key} value={sector.key}>
               <Accordion.Control title={sector.summary}>
-                <Group gap={8} wrap="nowrap">
-                  <Box className="sector-dot" style={{ background: sectorColor(sector.key) }} />
-                  <Text size="xs" fw={700} tt="uppercase" c="dimmed" style={{ letterSpacing: "0.06em" }}>
-                    {sector.title}
-                  </Text>
-                </Group>
+                <SectorTitle color={sectorColor(sector.key)} Icon={opIcon({ op: "", sector: sector.key })} title={sector.title} count={groups.reduce((n, g) => n + g.families.reduce((m, f) => m + f.ops.length, 0), 0)} />
               </Accordion.Control>
               <Accordion.Panel>
                 {sector.key === "raster" && <ImportRaster />}
@@ -351,7 +356,7 @@ export function Palette({ state }: { state: State }) {
             </Accordion.Item>
           ))}
           {doc && (
-            <PseudoSection value="outputs" title="Outputs" hint="What the twin does with a step: show it, answer a URL, write a file, send a message" color="#5a9e4b" items={matching(OUTPUTS, query)} />
+            <PseudoSection value="outputs" title="Outputs" hint="What the twin does with a step: show it, answer a URL, write a file, send a message" color="#5a9e4b" Icon={IconArrowBarToRight} items={matching(OUTPUTS, query)} />
           )}
         </Accordion>
         {doc && !query && more > 0 && (

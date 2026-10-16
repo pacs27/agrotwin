@@ -39,9 +39,15 @@ interface Props {
   state: State;
   /** Runs `go` now, or after "lose the changes?" when there are some. */
   careful: (title: string, go: () => void) => void;
+  /** What opens the dropdown instead of the twin's name (the tabs' plus); `toggle` opens and closes it. */
+  target?: (toggle: () => void) => React.ReactNode;
+  /** What the dropdown shows first (a new run of the twin open); `close` closes it. */
+  top?: (close: () => void) => React.ReactNode;
+  /** A twin picked that is open already: when it answers true, it took it (a copy is offered). */
+  again?: (file: string) => boolean;
 }
 
-export function TwinPicker({ state, careful }: Props) {
+export function TwinPicker({ state, careful, target, top, again }: Props) {
   const twins = state.twins;
   const [opened, setOpened] = useState(false);
   const [query, setQuery] = useState("");
@@ -70,6 +76,7 @@ export function TwinPicker({ state, careful }: Props) {
 
   const open = (f: string) => {
     setOpened(false);
+    if (again?.(f)) return;
     if (f !== current) careful(`Open ${bare(f)}?`, () => void openTwin(f));
   };
   const example = (name: string) => {
@@ -110,7 +117,7 @@ export function TwinPicker({ state, careful }: Props) {
   );
 
   // Without a folder on the server (a twin from this computer only), Open is just the file picker.
-  if (!twins) {
+  if (!twins && !target) {
     return (
       <FileButton onChange={(f) => f && careful(`Open ${f.name}?`, () => void openFile(f))} accept=".yaml,.yml">
         {(props) => (
@@ -123,7 +130,8 @@ export function TwinPicker({ state, careful }: Props) {
   }
 
   // The name of the twin open, renamed in place.
-  if (renaming && current && renaming.file === current && !opened) {
+  if (!twins) return null;
+  if (!target && renaming && current && renaming.file === current && !opened) {
     return <Box w={240}>{renameInput(current, "xs")}</Box>;
   }
 
@@ -151,6 +159,11 @@ export function TwinPicker({ state, careful }: Props) {
     <Group gap={0} wrap="nowrap" miw={0}>
       <Popover opened={opened} onChange={setOpened} position="bottom-start" width="min(360px, calc(100vw - 16px))" shadow="md" trapFocus>
         <Popover.Target>
+          {target ? (
+            <Box component="span" style={{ display: "inline-flex" }}>
+              {target(() => setOpened((o) => !o))}
+            </Box>
+          ) : (
           <Button
             variant="subtle"
             color="gray"
@@ -165,8 +178,10 @@ export function TwinPicker({ state, careful }: Props) {
           >
             {current ? bare(current) : "Open"}
           </Button>
+          )}
         </Popover.Target>
         <Popover.Dropdown p={6}>
+          {top?.(() => setOpened(false))}
           <TextInput
             ref={search}
             size="xs"
@@ -300,7 +315,7 @@ export function TwinPicker({ state, careful }: Props) {
           </Box>
         </Popover.Dropdown>
       </Popover>
-      {current && (
+      {current && !target && (
         <Tooltip label="Rename this twin" openDelay={400}>
           <ActionIcon variant="subtle" color="gray" size="sm" onClick={renameCurrent} aria-label={`Rename ${bare(current)}`} visibleFrom="xs">
             <IconPencil size={14} />

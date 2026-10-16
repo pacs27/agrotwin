@@ -1,10 +1,13 @@
 // The plugins: packages of ops (EPANET, AquaCrop) switched on or off. The choice is kept in
 // `~/agrotwin/plugins.yaml`; the server starts again to load the ops of those that are on, and the
-// page follows it.
+// page follows it. Under each plugin, what it needs besides itself (a program, Python packages,
+// an account) and whether this computer has it, with an Install for what can be installed;
+// "Install everything" turns every plugin on and installs what they all need.
 
-import { Badge, Button, Collapse, FileButton, Group, Modal, SegmentedControl, Stack, Switch, Text, TextInput } from "@mantine/core";
+import { Alert, Anchor, Badge, Button, Collapse, FileButton, Group, Loader, Modal, SegmentedControl, Stack, Switch, Text, TextInput } from "@mantine/core";
+import { IconAlertTriangle, IconCheck, IconDownload } from "@tabler/icons-react";
 import { useEffect, useMemo, useState } from "react";
-import { api, ApiError, type OpDoc, type PluginDoc } from "../api";
+import { api, ApiError, type OpDoc, type PluginDoc, type PluginNeed } from "../api";
 import { installPlugin } from "../store";
 import { entries, matching, search, type Filter } from "../pluginLibrary";
 
@@ -32,6 +35,7 @@ export function PluginsDialog({ opened, onClose }: { opened: boolean; onClose: (
   const [open, setOpen] = useState<string | null>(null);
   const [hash, setHash] = useState("");
   const [note, setNote] = useState<string | null>(null);
+  const [needs, setNeeds] = useState<Record<string, PluginNeed[]>>({});
 
   const load = () => {
     api.describe().then((d) => setOps(d.ops)).catch(() => undefined);
@@ -40,6 +44,7 @@ export function PluginsDialog({ opened, onClose }: { opened: boolean; onClose: (
       .then((r) => {
         setPlugins(r.plugins);
         setFile(r.kept);
+        setNeeds(r.needs ?? {});
       })
       .catch((e) => setError(String(e?.error?.detail ?? e)));
   };
@@ -81,7 +86,34 @@ export function PluginsDialog({ opened, onClose }: { opened: boolean; onClose: (
     setBusy(null);
   };
 
+  /** Installs what plugin `name` needs (turning it on), or with `null` everything. */
+  const setUp = async (name: string | null) => {
+    setBusy(name ?? "everything");
+    setError(null);
+    setNote(null);
+    try {
+      const r = await api.installPlugins(name);
+      setNeeds((n) => ({ ...n, ...r.needs }));
+      const failed = Object.values(r.needs).flat().filter((n) => n.error);
+      if (failed.length) setError(failed.map((n) => `${n.error} (${n.fix})`).join("; "));
+      else setNote(name ? `${name} is ready.` : "Every plugin is on, with what it needs installed.");
+      if (r.restarting) {
+        // A plugin turned on: the server starts again with its steps, and the page with it.
+        if (await whenBack()) location.reload();
+        else setError("The server did not come back: start it again from the terminal.");
+      }
+    } catch (e) {
+      setError(e instanceof ApiError ? `${e.error.detail} (${e.error.fix[0] ?? ""})` : String(e));
+    }
+    setBusy(null);
+  };
+
   const all = useMemo(() => entries(plugins, ops), [plugins, ops]);
+  // What "Install everything" would do: plugins off, and programs or packages not installed.
+  const offCount = plugins.filter((p) => !p.installed).length;
+  const toInstall = Object.values(needs)
+    .flat()
+    .filter((n) => !n.ok && n.installable).length;
   const shown = useMemo(() => search(all, query, filter), [all, query, filter]);
 
   return (
@@ -90,6 +122,21 @@ export function PluginsDialog({ opened, onClose }: { opened: boolean; onClose: (
         A plugin brings its own steps to the palette. Turning one off hides them; a twin that uses one asks you to turn it
         on again. The server restarts to apply it{file ? ` (kept in ${file})` : ""}.
       </Text>
+      {(offCount > 0 || toInstall > 0) && (
+        <Alert variant="light" color="blue" mb="md" icon={<IconDownload size={18} />}>
+          <Group justify="space-between" wrap="nowrap" gap="md">
+            <Text size="sm">
+              {[offCount ? `${offCount} plugin${offCount > 1 ? "s" : ""} off` : "", toInstall ? `${toInstall} program${toInstall > 1 ? "s" : ""} to download` : ""]
+                .filter(Boolean)
+                .join(", ")}
+              . One click turns them all on and installs what they need.
+            </Text>
+            <Button leftSection={<IconDownload size={16} />} loading={busy === "everything"} disabled={busy !== null} onClick={() => void setUp(null)}>
+              Install everything
+            </Button>
+          </Group>
+        </Alert>
+      )}
       <Group mb="md" wrap="nowrap">
         <TextInput
           style={{ flex: 1 }}
@@ -153,6 +200,12 @@ export function PluginsDialog({ opened, onClose }: { opened: boolean; onClose: (
                   <Text size="xs" c="dimmed">
                     {p.namespaces.map((n) => `${n}/…`).join(", ")}
                   </Text>
+                  <Needs
+                    list={needs[p.name] ?? []}
+                    busy={busy}
+                    installing={busy === p.name || busy === "everything"}
+                    install={() => void setUp(p.name)}
+                  />
                 </div>
                 <Switch
                   checked={p.installed}
@@ -196,7 +249,12 @@ export function PluginsDialog({ opened, onClose }: { opened: boolean; onClose: (
           {note}
         </Text>
       )}
-      {busy && busy !== "install" && (
+      {busy === "everything" && (
+        <Text size="sm" mt="md">
+          Installing everything… a download can take a few minutes.
+        </Text>
+      )}
+      {busy && busy !== "install" && busy !== "everything" && !needs[busy]?.some((n) => !n.ok) && (
         <Text size="sm" mt="md">
           Restarting the server…
         </Text>
@@ -212,5 +270,46 @@ export function PluginsDialog({ opened, onClose }: { opened: boolean; onClose: (
         </Button>
       </Group>
     </Modal>
+  );
+}
+
+/** What a plugin needs besides itself: each thing ready, to install (with a button) or to set up. */
+function Needs({ list, busy, installing, install }: { list: PluginNeed[]; busy: string | null; installing: boolean; install: () => void }) {
+  if (list.length === 0) return null;
+  const missing = list.some((n) => !n.ok && n.installable);
+  return (
+    <Stack gap={4} mt={6} onClick={(e) => e.stopPropagation()}>
+      {list.map((n) => (
+        <Group key={n.id} gap={6} wrap="nowrap" align="flex-start">
+          {n.ok ? (
+            <IconCheck size={14} color="var(--mantine-color-teal-6)" style={{ flexShrink: 0, marginTop: 2 }} />
+          ) : (
+            <IconAlertTriangle size={14} color="var(--mantine-color-orange-6)" style={{ flexShrink: 0, marginTop: 2 }} />
+          )}
+          <div>
+            <Text size="xs">
+              {n.what}: <span style={{ opacity: 0.7 }}>{n.detail}</span>
+            </Text>
+            {!n.ok && n.how && (
+              <Text size="xs" c="dimmed">
+                {n.how}{" "}
+                {n.link && (
+                  <Anchor href={n.link} target="_blank" rel="noreferrer" size="xs">
+                    Open
+                  </Anchor>
+                )}
+              </Text>
+            )}
+          </div>
+        </Group>
+      ))}
+      {missing && (
+        <Group gap={6}>
+          <Button size="compact-xs" variant="light" leftSection={installing ? <Loader size={10} /> : <IconDownload size={12} />} disabled={busy !== null} onClick={install}>
+            {installing ? "Installing…" : "Install"}
+          </Button>
+        </Group>
+      )}
+    </Stack>
   );
 }

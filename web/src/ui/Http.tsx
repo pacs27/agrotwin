@@ -12,9 +12,11 @@ import { ActionIcon, Badge, Box, Button, Code, CopyButton, Group, Paper, Select,
 import { IconBrowser, IconCheck, IconCopy, IconExternalLink, IconPlus, IconTrash, IconX } from "@tabler/icons-react";
 import { useState } from "react";
 import { boundsOf } from "../shapes";
-import { bboxOf, endpointAt, httpCards, isPage, node, OUT_CARDS, outFits, outName, PAGE, setEndpoint, setParam, shapesOf, urlPath, type Endpoint, type Graph, type IrNode } from "../graph";
+import { addParamSetting, addRequestParam, removeNode, type Loose, bboxOf, endpointAt, httpCards, isPage, node, OUT_CARDS, outFits, outName, PAGE, QUERY_WORDS, removeRequestParam, rename, setEndpoint, setParam, shapesOf, urlPath, type Endpoint, type Graph, type IrNode } from "../graph";
+import { SETTINGS, wires } from "../settings";
 import { read, show } from "../params";
-import { answerAt, change, remove, select, setLooseCard, type State } from "../store";
+import { answerAt, change, remove, select, setLooseCard, wire, type State } from "../store";
+import { isSetting } from "../settings";
 import { CommitInput } from "./fields";
 import { EngineAlert } from "./Prose";
 import { Info, InfoLine } from "./Info";
@@ -39,6 +41,30 @@ export const MAPPED = new Set(["path", "value", "sensor", "time", "sensors"]);
 export function runUrl(path: string): string {
   const host = typeof location === "undefined" || !location.hostname ? "127.0.0.1" : location.hostname;
   return `http://${host}:${RUN_PORT}/${path}`;
+}
+
+/** The twin or run on show, as `GET /api/running` names it. */
+function runningKey(state: State): string | undefined {
+  return state.run ? `runs/${state.run}` : state.file;
+}
+
+/** The twin running first that answers `path` on the shared port instead of the one on show. */
+export function clashOf(state: State, path: string): string | undefined {
+  const key = runningKey(state);
+  const mine = state.running.find((t) => t.file === key);
+  return mine?.clashes?.find((c) => c.path === `/${path}`)?.with;
+}
+
+/** Says that another twin running answers this route, so this one does not. */
+function Clash({ state, path }: { state: State; path: string }) {
+  const other = clashOf(state, path);
+  if (!other) return null;
+  const name = other.startsWith("runs/") ? `the run ${other.slice(5)}` : other.replace(/\.twin\.ya?ml$/, "");
+  return (
+    <Text size="xs" c="red">
+      <Code>/{path}</Code> is answered by {name}, open in another tab on the same port: this twin does not answer it. Give one of them another path.
+    </Text>
+  );
 }
 
 /** The path a webhook node takes messages at: its `path`, or its id. */
@@ -349,10 +375,11 @@ export function HttpIn({ n, state, bad }: { n: IrNode; state: State; bad: string
             />
           </Group>
           <Stack gap={4} mt={8}>
+            <Clash state={state} path={path} />
             <UrlLine url={url} />
             <Group gap={4} wrap="nowrap">
               <Text size="xs" c="dimmed" style={{ flex: 1 }}>
-                Try it while the twin runs (<Code>agrotwin run</Code>):
+                Try it (every twin open runs):
               </Text>
               <Copy text={curl} label="Copy a curl command that posts the example" />
             </Group>
@@ -387,7 +414,11 @@ function useEndpoint(i: number, state: State) {
   const path = served?.path ?? urlPath(e.path);
   const set = (next: Endpoint) => change(setEndpoint(state.graph, i, next));
   const bbox = e.shape ? bboxOf(node(state.graph, e.shape)?.params?.geometry) : undefined;
-  const url = runUrl(path) + (bbox ? `?bbox=${bbox}` : "");
+  const query = [
+    ...(bbox ? [`bbox=${bbox}`] : []),
+    ...(e.params ?? []).map((p) => `${p}=${encodeURIComponent(String(node(state.graph, p)?.params?.value ?? ""))}`),
+  ];
+  const url = runUrl(path) + (query.length ? `?${query.join("&")}` : "");
   return { e, mine, bad, format, path, set, url };
 }
 
@@ -436,6 +467,7 @@ function InRoute({ i, state }: { i: number; state: State }) {
           commit={(t) => set({ ...e, path: t.trim() })}
         />
       </Group>
+      <Clash state={state} path={path} />
       <UrlLine url={url} open />
       {e.shape && (
         <Group gap={4} wrap="nowrap">
@@ -448,8 +480,118 @@ function InRoute({ i, state }: { i: number; state: State }) {
           Wire the HTTP in into {shapesOf(state.graph, e.layer).join(" or ")} and a request may bring the plot.
         </Text>
       )}
+      <RequestParams
+        names={e.params ?? []}
+        state={state}
+        add={(op, value) => change(addRequestParam(state.graph, i, op, value)[0])}
+        remove={(name) => change(removeRequestParam(state.graph, i, name))}
+        renamed={() => undefined}
+      />
       {mine && state.error && <EngineAlert error={state.error} />}
     </Stack>
+  );
+}
+
+/** The kinds of value a request param holds, the setting each is, and the value a new one starts with. */
+const PARAM_KINDS: { op: string; label: string; value: () => unknown }[] = [
+  { op: "core/number@1", label: "Number", value: () => 0 },
+  { op: "core/date@1", label: "Date", value: () => new Date().toISOString().slice(0, 10) },
+  { op: "core/choice@1", label: "Word", value: () => "none" },
+];
+
+/**
+ * The settings a request may set (`params:` of its endpoint), each a port of the HTTP in that wires
+ * into a param or an input of any step; `?<name>=<value>` sets it, its value here is what it is
+ * without. A request that sets one to a value it cannot be (a word for a number) is refused (400).
+ */
+function RequestParams({
+  names,
+  state,
+  add,
+  remove: drop,
+  renamed,
+}: {
+  names: string[];
+  state: State;
+  add: (op: string, value: unknown) => void;
+  remove: (name: string) => void;
+  /** Said after a setting is renamed (a loose HTTP in keeps its list itself). */
+  renamed: (from: string, to: string) => void;
+}) {
+  const uses = wires(state.graph);
+  const inputs = (name: string) => state.graph.nodes.filter((n) => n.inputs?.includes(name)).map((n) => n.id);
+  const [bad, setBad] = useState<Record<string, string>>({});
+  const renameTo = (from: string, to: string) => {
+    const t = to.trim();
+    if (t === from) return;
+    const done = QUERY_WORDS.includes(t) ? `\`${t}\` is a word a request already says` : rename(state.graph, from, t);
+    if (typeof done === "string") return setBad({ ...bad, [from]: done });
+    setBad({});
+    renamed(from, t);
+    change(done);
+  };
+  return (
+    <Box>
+      <Text size="sm" fw={600} mb={4}>
+        Request params
+      </Text>
+      <Text size="xs" c="dimmed" mb={6}>
+        Each is a port of the HTTP in: wire it into a param of any step, and <Code>?name=value</Code> sets it for that request.
+      </Text>
+      <Stack gap={6}>
+        {names.map((name) => {
+          const n = node(state.graph, name);
+          const kind = SETTINGS[n?.op ?? ""];
+          const into = [...uses.filter((w) => w.from === name).map((w) => `${w.to}.${w.param}`), ...inputs(name)];
+          return (
+            <Paper key={name} withBorder p={6} radius="sm">
+              <Group gap={6} wrap="nowrap" align="flex-start">
+                <CommitInput
+                  size="xs"
+                  style={{ flex: 1 }}
+                  leftSection={<Text size="xs">?</Text>}
+                  leftSectionWidth={16}
+                  value={name}
+                  error={bad[name]}
+                  aria-label="Name"
+                  commit={(t) => renameTo(name, t)}
+                />
+                <CommitInput
+                  size="xs"
+                  style={{ flex: 1 }}
+                  value={String(n?.params?.value ?? "")}
+                  placeholder={kind === "date" ? "2026-04-01" : kind === "number" ? "0" : "word"}
+                  aria-label={`Value of ${name} without the request`}
+                  commit={(t) => change(setParam(state.graph, name, "value", kind === "number" && t.trim() !== "" && Number.isFinite(Number(t)) ? Number(t) : t.trim()))}
+                />
+                <Tooltip label="Remove">
+                  <ActionIcon variant="subtle" color="gray" size="md" onClick={() => drop(name)} aria-label={`Remove ${name}`}>
+                    <IconTrash size={14} />
+                  </ActionIcon>
+                </Tooltip>
+              </Group>
+              <Text size="xs" c="dimmed" mt={2}>
+                {kind ?? "setting"} · {into.length ? `into ${into.join(", ")}` : `wire its port into a step${kind === "number" ? " (an input or a param)" : "'s param"}`}
+                {kind === "number" ? " · not a number: 400" : kind === "date" ? " · not a date: 400" : ""}
+              </Text>
+            </Paper>
+          );
+        })}
+        <Group gap={4}>
+          {PARAM_KINDS.map((k) => (
+            <Button
+              key={k.op}
+              size="compact-xs"
+              variant="light"
+              leftSection={<IconPlus size={12} />}
+              onClick={() => add(k.op, k.value())}
+            >
+              {k.label}
+            </Button>
+          ))}
+        </Group>
+      </Stack>
+    </Box>
   );
 }
 
@@ -624,7 +766,15 @@ export function CardPanel({ id, state }: { id: string; state: State }) {
             </>
           }
         />
-        {card.kind === "in" ? <InRoute i={i} state={state} /> : <OutFormat i={i} state={state} />}
+        {card.kind === "in" ? (
+          <InRoute i={i} state={state} />
+        ) : (
+          <>
+            <Clash state={state} path={state.served[i]?.path ?? urlPath(e.path)} />
+            <OutWires id={id} state={state} />
+            <OutFormat i={i} state={state} />
+          </>
+        )}
       </Stack>
     );
   }
@@ -654,16 +804,83 @@ export function CardPanel({ id, state }: { id: string; state: State }) {
           commit={(t) => setLooseCard({ ...loose, path: t.trim() || undefined })}
         />
       )}
+      {card.kind === "in" && <LooseParams loose={loose} state={state} />}
+      {card.kind === "out" && <OutWires id={id} state={state} />}
       <Text size="sm" c="dimmed">
         {card.kind === "in"
-          ? loose.wired
-            ? "Next: wire what the flow gives into an out card (Image, GeoTIFF, GeoJSON, JSON, CSV or HTML out)."
-            : "Wire its dot into where the flow starts."
-          : loose.wired
-            ? "Next: an HTTP in before it in the flow."
-            : "Wire a step's dot into it."}{" "}
+          ? "Next: wire its dot into the request port of an out card (Image, GeoTIFF, GeoJSON, JSON, CSV or HTML out); into a Shape, a request may also bring the plot."
+          : !loose.request
+            ? "Wire an HTTP in into its request port (the top dot)."
+            : "Wire the step to answer with into its lower dot."}{" "}
         Saved once it has its pair.
       </Text>
+    </Stack>
+  );
+}
+
+/** The settings a request to a loose HTTP in may set: nodes of the twin already, its list the card's. */
+function LooseParams({ loose, state }: { loose: Loose; state: State }) {
+  const names = loose.params ?? [];
+  return (
+    <RequestParams
+      names={names}
+      state={state}
+      add={(op, value) => {
+        const [graph, id] = addParamSetting(state.graph, op, value);
+        setLooseCard({ ...loose, params: [...names, id] });
+        change(graph);
+      }}
+      remove={(name) => {
+        setLooseCard({ ...loose, params: names.filter((p) => p !== name) });
+        change(removeNode(state.graph, name));
+      }}
+      renamed={(from, to) => setLooseCard({ ...loose, params: names.map((p) => (p === from ? to : p)) })}
+    />
+  );
+}
+
+/**
+ * What an HTTP out is wired to, picked from a list instead of drawing the wire: the HTTP in whose
+ * requests it answers, and the step it answers with. Picking one is the same as dropping the wire.
+ */
+function OutWires({ id, state }: { id: string; state: State }) {
+  const cards = httpCards(state.graph, state.loose);
+  const card = cards.find((c) => c.id === id);
+  if (!card) return null;
+  const format = card.format ?? "json";
+  const ins = cards
+    .filter((c) => c.kind === "in")
+    .map((c) => {
+      const route = c.endpoint !== undefined ? state.graph.endpoints?.[c.endpoint]?.path : state.loose.find((l) => l.id === c.id)?.path;
+      const theirs = c.endpoint !== undefined && c.id !== card.request;
+      return { value: c.id, label: `HTTP in · ${route ? `/${urlPath(route)}` : "no route yet"}${theirs ? " (has its answer)" : ""}`, disabled: theirs };
+    });
+  const steps = state.graph.nodes
+    .filter((n) => !isSetting(n.op) && state.specs[n.id] && state.specs[n.id].kind !== "shape" && outFits(format, state.specs[n.id]))
+    .map((n) => ({ value: n.id, label: n.id }));
+  return (
+    <Stack gap={8}>
+      <Select
+        size="sm"
+        label="Request"
+        description="The HTTP in it answers"
+        placeholder={ins.length ? "Pick an HTTP in" : "Add an HTTP in first"}
+        data={ins}
+        value={card.request ?? null}
+        onChange={(v) => v && v !== card.request && wire(v, id)}
+        allowDeselect={false}
+      />
+      <Select
+        size="sm"
+        label="Answers with"
+        description="The step it sends back"
+        placeholder="Pick a step"
+        data={steps}
+        value={card.wired ?? null}
+        onChange={(v) => v && v !== card.wired && wire(v, id)}
+        searchable
+        allowDeselect={false}
+      />
     </Stack>
   );
 }

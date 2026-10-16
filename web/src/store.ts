@@ -13,13 +13,17 @@ import {
   type EngineError,
   type Module,
   type OpDoc,
+  type Progress,
   type Report,
+  type RunEntry,
+  type RunningTwin,
+  setActiveRun,
   type Spec,
   type Ticked,
   type TriggerDoc,
   type TwinFiles,
 } from "./api";
-import { Editor, GAP_X, type Point, type Spark, type Step } from "./editor";
+import { CH, CW, Editor, GAP_X, type Point, type Spark, type Step } from "./editor";
 import { unitsWords } from "./explain";
 import { show } from "./params";
 import {
@@ -45,11 +49,13 @@ import {
   node,
   nodeAt,
   pasteNodes,
+  reads,
   removeNode,
   rename,
   setParam,
   signature,
   sinks,
+  lanes,
   toIr,
   upstream,
   type Endpoint,
@@ -64,6 +70,7 @@ import { defaultPalette, spanOf, stopsOf } from "./colors";
 import { addPin, compareUrl, pinKey, setTwinLayers, twinKey, type Pin } from "./compare";
 import { DRAWN, readGeoJson, type ShapeKind } from "./shapes";
 import { merge, thingsOf, type Layer, type SceneEntry, type Things } from "./scene3d";
+import { divert, overlay } from "./runs";
 import { isTwinText, twinFromText } from "./share";
 import { kindFor, nearest, xAt, ofRaster, ofZones, paths, type Kind, type Series } from "./series";
 import { isSetting, paramsFor, SETTINGS, unwire, wire as wireParam } from "./settings";
@@ -87,6 +94,8 @@ export interface Result {
   marks?: boolean;
   /** Its values through time, when it has more than one (the Chart tab, the line in its box). */
   series?: Series;
+  /** Only its thumbnail, from the cache: the map is read when the step is picked. */
+  preview?: boolean;
 }
 
 /** Where the palette and the chart kind picked for each node are kept in this browser. */
@@ -119,6 +128,15 @@ export const state = {
   copyOf: undefined as string | undefined,
   /** The scenario on show: runs and the canvas are of it. */
   scenario: undefined as string | undefined,
+  /** The run on show (`runs/<name>/`): the twin is computed with its values and its data, and an
+   * edit to one of its values goes to it (`runs.ts`). */
+  run: undefined as string | undefined,
+  /** That run's values, as the engine wrote them (and the edits not yet sent). */
+  runSet: {} as Record<string, unknown>,
+  /** The runs of the folder; `undefined` for a server without one. */
+  runs: undefined as RunEntry[] | undefined,
+  /** The twins and runs running (every one open), as `GET /api/running` said last. */
+  running: [] as RunningTwin[],
   /** What the last run or tick computed and read from the cache, by node. */
   report: undefined as Report | undefined,
   canonical: [] as Trigger[],
@@ -135,6 +153,8 @@ export const state = {
   /** What each node computed last, and the nodes being computed now. */
   results: {} as Record<string, Result>,
   computing: new Set<string>(),
+  /** How far the engine got with each node while something computes (`s2.nir` for an output). */
+  progress: {} as Record<string, Progress>,
   /** The palette each node's map is drawn with, when the user picked one (`colors.ts`). */
   palettes: rememberedChoices(PALETTES_KEY),
   /** How each node's values through time are drawn, when the user chose (`series.ts`). */
@@ -183,7 +203,8 @@ function layerOf(id: string): string {
 
 /** What a result of node `id` was computed for: its graph upstream, and the output on show. */
 function sigOf(id: string): string {
-  const sig = signature(state.graph, id, state.scenario);
+  let sig = signature(state.graph, id, state.scenario);
+  if (state.run) sig = JSON.stringify([sig, state.run, state.runSet]);
   const out = outputOnShow(id);
   return out ? `${sig}.${out}` : sig;
 }
@@ -267,6 +288,12 @@ function rememberedChoices(key: string): Record<string, string> {
   } catch {
     return {};
   }
+}
+
+/** Keeps what `GET /api/running` said, for the pages that show where a twin answers. */
+export function setRunningTwins(twins: RunningTwin[]): void {
+  state.running = twins;
+  emit();
 }
 
 /** The palette node `id` is drawn with: the one picked, else the one for what it measures. */
@@ -368,13 +395,19 @@ export function pinShown(): void {
   const layer = counted ?? layerOf(id);
   const pin = pinOf(id, layer, state.specs[counted ?? id]?.units, pinKey(twinName(), layer, state.scenario), dotted(id));
   if (!addPin(pin)) return status("This browser keeps nothing (private window?): the layer could not be pinned.", "bad");
-  status(`Pinned ${pin.label} to compare: open Compare to put it beside another layer, of this twin or any other.`, "ok");
+  status(`Pinned ${pin.label} to compare: open Compare to put it beside another layer of this twin.`, "ok");
 }
 
-/** Every layer of the twin open that Compare can draw: each node on a grid, each output of a node of several. */
-function twinLayers(): Pin[] {
+/**
+ * Every layer of the twin open that Compare can draw (and the 3D map can stand on): each node on a
+ * grid, each output of a node of several.
+ */
+export function twinLayers(): Pin[] {
   const out: Pin[] = [];
   const twin = twinName();
+  // Several reductions may count the same layer: it is offered once.
+  const seen = new Set<string>();
+  const add = (pin: Pin) => !seen.has(pin.key) && (seen.add(pin.key), out.push(pin));
   for (const n of state.graph.nodes) {
     const kind = state.specs[n.id]?.kind;
     if (!kind || ["shape", "param"].includes(kind)) continue;
@@ -383,14 +416,14 @@ function twinLayers(): Pin[] {
     if (outputs.length) {
       for (const o of outputs) {
         const layer = `${n.id}.${o.name}`;
-        out.push(pinOf(n.id, layer, spec?.find((s) => s.name === o.name)?.units, twinKey(twin, layer), false));
+        add(pinOf(n.id, layer, spec?.find((s) => s.name === o.name)?.units, twinKey(twin, layer), false));
       }
       continue;
     }
     const counted = kind === "reduce" ? countedOf(n.id) : undefined;
     if (kind === "reduce" && !counted) continue;
     const layer = counted ?? n.id;
-    out.push(pinOf(n.id, layer, state.specs[layer]?.units, twinKey(twin, layer), dotted(n.id)));
+    add(pinOf(n.id, layer, state.specs[layer]?.units, twinKey(twin, layer), dotted(n.id)));
   }
   return out;
 }
@@ -475,7 +508,7 @@ export function attachMap(m: ResultMap | undefined): void {
 }
 
 async function showFields(): Promise<void> {
-  const any = await map?.fields(state.graph, state.specs, state.selected);
+  const any = await map?.fields(viewed(), state.specs, state.selected);
   if (focusShapes && any) {
     map?.focus();
     focusShapes = false;
@@ -532,6 +565,7 @@ export function select(id: string | undefined, edge?: string): void {
   if (id && id !== was) {
     const r = fresh(id);
     if (r?.raster) void showOnMap(id, r.raster);
+    else if (r?.preview) void showKept(id);
   }
   // And leaves it when let go (with a step of it, inside a flow node): the map shows no layer.
   const on = map?.showing();
@@ -545,16 +579,71 @@ export function fresh(id: string): Result | undefined {
   return r && r.sig === sigOf(id) ? r : undefined;
 }
 
+/**
+ * The nodes a computation under way still needs: the ones computing and every one they read with
+ * no result yet. A shape or a setting has nothing to compute.
+ */
+function pending(): Set<string> {
+  const out = new Set<string>();
+  for (const c of state.computing) {
+    for (const id of upstreamOf(state.graph, c)) {
+      const n = node(state.graph, id);
+      if (!n || isSetting(n.op) || state.specs[id]?.kind === "shape") continue;
+      if (id === c || !fresh(id)) out.add(id);
+    }
+  }
+  return out;
+}
+
+/** How far node `id` got, in words, from what the engine said (`api.progress`). */
+function progressText(id: string, waiting: Set<string>): string | undefined {
+  const own = Object.entries(state.progress).filter(([k]) => k === id || k.startsWith(`${id}.`));
+  const timed = own.filter(([, p]) => p.total !== undefined);
+  if (timed.length) {
+    const done = timed.reduce((s, [, p]) => s + p.computed + p.cached, 0);
+    const total = timed.reduce((s, [, p]) => s + (p.total ?? 0), 0);
+    if (done < total) return `Downloading ${done}/${total}`;
+  }
+  if (own.some(([, p]) => p.computed + p.cached > 0)) return "Done, waiting for the rest";
+  const n = node(state.graph, id);
+  const before = (n ? reads(n) : []).find((i) => waiting.has(i) && !state.progress[i]);
+  return before ? `Waiting for ${before}` : undefined;
+}
+
+/** Asks the engine how far it got, every second while anything computes. */
+let progressTimer: ReturnType<typeof setInterval> | undefined;
+function follow(): void {
+  if (progressTimer) return;
+  progressTimer = setInterval(() => {
+    if (!state.computing.size) {
+      clearInterval(progressTimer);
+      progressTimer = undefined;
+      state.progress = {};
+      emit();
+      return;
+    }
+    api
+      .progress()
+      .then((p) => {
+        if (!state.computing.size) return;
+        state.progress = p.nodes;
+        emit();
+      })
+      .catch(() => undefined);
+  }, 1000);
+}
+
 /** What each node's card shows under its name. */
 export function steps(): Record<string, Step> {
   const out: Record<string, Step> = {};
+  const waiting = pending();
   for (const n of state.graph.nodes) {
     const id = n.id;
     const spec = state.specs[id];
     const r = state.results[id];
     const ok = fresh(id);
     const undrawn = n.op in DRAWN && n.params?.geometry === undefined;
-    if (state.computing.has(id)) out[id] = { kind: "computing" };
+    if (waiting.has(id)) out[id] = { kind: "computing", text: progressText(id, waiting) };
     else if (undrawn) out[id] = { kind: "draw", text: state.drawingFor === id ? "Drawing it on the map…" : "Not drawn yet: click it" };
     else if (state.failed === id) out[id] = { kind: "error", text: "Needs a fix: click it" };
     else if (!spec) out[id] = { kind: "error", text: "Waits for a fix before it" };
@@ -596,6 +685,8 @@ function pointsText(raster: Raster, id: string): string {
 
 /** Pixels a side of a node's thumbnail at most. */
 const THUMB = 512;
+/** The most pixels a side of a thumbnail read from the cache when a twin opens. */
+const PREVIEW = 128;
 
 /** A thumbnail of the last time of a raster, as a data URL, and its range in words. */
 function thumbnail(raster: Raster, id: string): { thumb?: string; range: string } {
@@ -641,14 +732,21 @@ export function setTime(at: string | undefined): void {
   emit();
 }
 
-/** Computes node `id` (the engine reads what it can from its cache) and keeps its result. */
-async function compute(id: string): Promise<Result> {
+/**
+ * Computes node `id` (the engine reads what it can from its cache) and keeps its result. With
+ * `cachedOnly` it only reads what the cache holds, quietly: nothing is downloaded, and a result
+ * not kept yet is an `ApiError` (`NotCached`).
+ */
+async function compute(id: string, cachedOnly = false): Promise<Result> {
   const sig = sigOf(id);
-  state.computing.add(id);
-  emit();
+  if (!cachedOnly) {
+    state.computing.add(id);
+    follow();
+    emit();
+  }
   try {
     if (state.specs[id]?.kind === "reduce") {
-      const { value, series } = await zoneValues(id);
+      const { value, series } = cachedOnly ? await cachedZoneValues(id) : await zoneValues(id);
       // A count brings what it counted, to draw on the map (the trees, as dots).
       const counted = countedOf(id);
       const answer = counted ? await api.view(toIr(state.graph), counted, state.scenario).catch(() => undefined) : undefined;
@@ -657,7 +755,7 @@ async function compute(id: string): Promise<Result> {
       state.results = { ...state.results, [id]: r };
       return r;
     }
-    const answer = await api.view(toIr(state.graph), layerOf(id), state.scenario);
+    const answer = await api.view(toIr(state.graph), layerOf(id), state.scenario, cachedOnly);
     const raster = decode(answer);
     // A points layer (each dripper of a network) says its values in words; the map draws its dots.
     const series = ofRaster(raster);
@@ -669,6 +767,68 @@ async function compute(id: string): Promise<Result> {
     state.computing.delete(id);
     emit();
   }
+}
+
+/**
+ * A step of one value per zone from the cache alone (`/api/run`, nothing downloaded): its values
+ * in words as `zoneValues` says them, without the zones' names a GeoJSON would bring.
+ */
+async function cachedZoneValues(id: string): Promise<{ value: string; series?: Series }> {
+  const layer = (await api.run(toIr(state.graph), [id], state.scenario, true)).layers[id];
+  const n = layer ? layer.width * layer.height : 0;
+  const names = Array.from({ length: n }, (_, i) => `zone ${i + 1}`);
+  const series = layer?.times ? ofZones(n, layer.times, layer.values, names) : undefined;
+  const values = (layer?.values ?? []).filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+  const units = state.specs[id]?.units;
+  const tail = units && units !== "1" ? ` ${unitsWords(units) ?? units}` : "";
+  const fmt = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits: Math.abs(v) >= 100 ? 0 : 3 });
+  if (!values.length) return { value: "No value", series };
+  const lo = values.reduce((a, b) => Math.min(a, b), Infinity);
+  const hi = values.reduce((a, b) => Math.max(a, b), -Infinity);
+  if (n === 1 && !series) return { value: `${fmt(values[0])}${tail}`, series };
+  return { value: `${n} zones: ${lo === hi ? fmt(lo) : `${fmt(lo)} – ${fmt(hi)}`}${tail}`, series };
+}
+
+/** A step known only by its thumbnail: its whole result, from the cache, drawn on the map. */
+async function showKept(id: string): Promise<void> {
+  status(`Reading ${id} from the cache…`, "busy");
+  try {
+    const r = await compute(id, true);
+    if (r.raster && state.selected === id) await showOnMap(id, r.raster);
+    status(r.value !== undefined ? `${id}: ${r.value}.` : `${id}: on the map, from the cache.`, "ok");
+  } catch (e) {
+    refused(e, id);
+  }
+}
+
+/**
+ * The results the engine already keeps, shown on every step that has one, without downloading or
+ * computing anything new (what an earlier run, here or elsewhere, left in the cache). Quiet: a step
+ * not kept yet stays as it was. Stops when the graph changes again (`ticket`).
+ */
+async function showCached(ticket: number): Promise<void> {
+  let shown = 0;
+  for (const n of state.graph.nodes) {
+    if (ticket !== checking || state.busy) return;
+    const spec = state.specs[n.id];
+    const kind = spec?.kind;
+    if (!kind || kind === "shape" || kind === "param" || kind === "outputs" || fresh(n.id) || state.computing.has(n.id)) continue;
+    try {
+      if (kind === "reduce") await compute(n.id, true);
+      else {
+        // Only a thumbnail (its last time, a few kilobytes): the map comes when the step is picked.
+        const raster = decode(await api.view(toIr(state.graph), layerOf(n.id), state.scenario, true, PREVIEW));
+        if (ticket !== checking) return;
+        const r: Result = { sig: sigOf(n.id), preview: true, ...thumbnail(raster, n.id) };
+        state.results = { ...state.results, [n.id]: r };
+      }
+      shown++;
+      emit();
+    } catch {
+      // Not in the cache (or not drawable): left for Run.
+    }
+  }
+  if (shown && ticket === checking) status(`${shown} result${shown === 1 ? "" : "s"} shown from the cache: nothing was downloaded.`, "ok");
 }
 
 /**
@@ -705,8 +865,9 @@ async function zoneValues(id: string): Promise<{ value: string; series?: Series 
 
 /** The steps before `ids` that are not computed yet, each from the engine's cache, quietly. */
 async function computeSteps(ids: string[]): Promise<void> {
-  for (const id of ids) {
-    if (fresh(id) || state.specs[id]?.kind === "shape" || state.specs[id]?.kind === "param" || !state.specs[id]) continue;
+  const todo = ids.filter((id) => !(fresh(id) || state.specs[id]?.kind === "shape" || state.specs[id]?.kind === "param" || !state.specs[id]));
+  await pool(todo, LANES, async (id) => {
+    if (fresh(id)) return;
     try {
       await compute(id);
     } catch (e) {
@@ -714,7 +875,19 @@ async function computeSteps(ids: string[]): Promise<void> {
       state.results = { ...state.results, [id]: { sig: sigOf(id), why } };
       emit();
     }
-  }
+  });
+}
+
+/** How many computations the editor asks the engine for at once. */
+const LANES = 4;
+
+/** `work` over `items`, at most `n` at a time. */
+async function pool<T>(items: T[], n: number, work: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) await work(items[next++]);
+  };
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker));
 }
 
 // The twin as last opened or saved: it has changes (`dirty`) only while it differs from this, so
@@ -727,6 +900,15 @@ function markSaved(): void {
 
 /** A new graph: kept for undo, checked by the engine, drawn. `select: null` clears the selection. */
 export function change(graph: Graph, select?: string | null, record = true): void {
+  // With a run on show, an edit to one of its values is the run's: the twin keeps its own.
+  if (state.run) {
+    const split = divert(state.graph, graph, state.runSet);
+    graph = split.graph;
+    if (split.set) {
+      state.runSet = split.set;
+      saveRunSoon();
+    }
+  }
   if (record) {
     undo.push(state.graph);
     redo.length = 0;
@@ -769,6 +951,7 @@ async function check(): Promise<void> {
     describeGroups(groups ?? {});
     Object.assign(state, { specs, canonical: triggers, served: endpoints ?? [], scene: scene ?? [], error: undefined, failed: undefined });
     status(`${sent.nodes.length} node${sent.nodes.length === 1 ? "" : "s"}, all checked by the engine`, "ok");
+    void showCached(ticket);
   } catch (e) {
     if (ticket !== checking) return;
     const error = e instanceof ApiError ? e.error : { code: "Error", where: null, detail: String(e), fix: ["reload the page"] };
@@ -972,10 +1155,21 @@ export async function runAll(): Promise<void> {
   status(`Computing ${ends.join(", ")}…`, "busy");
   const started = performance.now();
   try {
-    for (const id of ends) {
-      const r = await compute(id);
-      if (id === show && r.raster) await showOnMap(id, r.raster);
-    }
+    // Ends with no step in common run side by side (a slow download holds up only its own lane).
+    const cheap = (s: string) => state.specs[s]?.kind === "shape" || state.specs[s]?.kind === "param";
+    let failure: unknown;
+    await pool(lanes(state.graph, ends, cheap), LANES, async (lane) => {
+      for (const id of lane) {
+        if (failure !== undefined) return;
+        try {
+          const r = await compute(id);
+          if (id === show && r.raster) await showOnMap(id, r.raster);
+        } catch (e) {
+          failure ??= e;
+        }
+      }
+    });
+    if (failure !== undefined) throw failure;
     await computeSteps(state.graph.nodes.map((n) => n.id));
     const r = fresh(show);
     if (r?.raster && !ends.includes(show)) await showOnMap(show, r.raster);
@@ -1051,6 +1245,159 @@ export async function addClasses(from: string): Promise<void> {
   if (!id) return;
   await run(id);
   status(`Added ${id}: ${rows.length} classes of ${from}. Give each one its rate on the right.`, "ok");
+}
+
+// --- runs: the twin over the field of one run ------------------------------------------------
+
+/** The twin as it is computed now: with the values of the run on show in place. */
+export function viewed(): Graph {
+  return state.run ? overlay(state.graph, state.runSet) : state.graph;
+}
+
+/** The runs of the folder, read again (after one is made, renamed or deleted elsewhere). */
+export async function listRuns(): Promise<void> {
+  try {
+    state.runs = (await api.runs()).runs;
+  } catch {
+    state.runs = undefined;
+  }
+  const mine = state.runs?.find((r) => r.name === state.run);
+  if (state.run && !mine) showRun(undefined);
+  emit();
+}
+
+/** Drops value `key` from the run on show: that param is the twin's again. */
+export function resetRunValue(key: string): void {
+  if (!state.run || !(key in state.runSet)) return;
+  const set = { ...state.runSet };
+  delete set[key];
+  void editRun(state.run, { set });
+}
+
+/** Shows the twin over run `name` (none: the twin as it is): computed with its values and data. */
+export function showRun(name: string | undefined): void {
+  const entry = state.runs?.find((r) => r.name === name);
+  if (name && entry?.error) return status(`The run ${name}: ${entry.error}`, "bad");
+  clearTimeout(runTimer);
+  state.run = name;
+  state.runSet = { ...(entry?.set ?? {}) };
+  setActiveRun(name);
+  showRunInUrl(name);
+  Object.assign(state, { results: {}, report: undefined });
+  map?.clear();
+  focusShapes = true;
+  void check();
+  status(
+    name
+      ? `Run ${name}${entry?.note ? ` (${entry.note})` : ""}: its settings and shapes are its own; the steps are the twin's. Run to compute it.`
+      : "The twin as it is (no run).",
+  );
+}
+
+let runTimer: ReturnType<typeof setTimeout> | undefined;
+/** Sends the run's values a moment after the last edit (a shape drawn corner by corner). */
+function saveRunSoon(): void {
+  clearTimeout(runTimer);
+  runTimer = setTimeout(() => void saveRun(), 300);
+}
+
+async function saveRun(): Promise<void> {
+  const name = state.run;
+  if (!name) return;
+  try {
+    const answer = await api.putRun(name, { set: state.runSet });
+    if (state.run !== name) return;
+    state.runs = answer.runs;
+    state.runSet = { ...(answer.runs.find((r) => r.name === name)?.set ?? state.runSet) };
+    state.results = {};
+    void check();
+  } catch (e) {
+    status(e instanceof ApiError ? `The run ${name}: ${e.error.detail} (${e.error.fix.join("; ")})` : String(e), "bad");
+  }
+}
+
+/** A run of the folder written as `fields` say (`set`, `note`, `triggers`), the one on show followed. */
+export async function editRun(name: string, fields: { set?: Record<string, unknown>; note?: string | null; triggers?: boolean }): Promise<boolean> {
+  try {
+    const answer = await api.putRun(name, fields);
+    state.runs = answer.runs;
+    if (state.run === name) {
+      state.runSet = { ...(answer.runs.find((r) => r.name === name)?.set ?? {}) };
+      state.results = {};
+      void check();
+    }
+    emit();
+    return true;
+  } catch (e) {
+    status(e instanceof ApiError ? `${e.error.detail} (${e.error.fix.join("; ")})` : String(e), "bad");
+    return false;
+  }
+}
+
+/** A new run of `twin` (default: the twin open), or a copy of run `from` (its values too), shown
+ * at once: on the twin open, or with that twin opened. */
+export async function newRun(name: string, note?: string, from?: string, twin?: string): Promise<boolean> {
+  const of = twin ?? state.file;
+  if (!state.twinFile || !of) {
+    status("Save the twin in the folder first: a run names the twin file it runs.", "bad");
+    return false;
+  }
+  if (state.dirty && (of === state.file || !twin) && !(await save())) return false;
+  try {
+    const answer = await api.newRun(name, from ? { from } : { twin: of, note: note?.trim() || undefined });
+    state.runs = answer.runs;
+    const runsTwin = answer.runs.find((r) => r.name === answer.name)?.twin ?? of;
+    if (runsTwin === state.file) showRun(answer.name);
+    else {
+      const url = new URL(location.href);
+      url.searchParams.set("run", answer.name);
+      window.history.replaceState(null, "", url);
+      await openTwin(runsTwin);
+    }
+    status(`Run ${answer.name}: draw its field and set its values; the twin stays as it is.`, "ok");
+    return true;
+  } catch (e) {
+    status(e instanceof ApiError ? `${e.error.detail} (${e.error.fix.join("; ")})` : String(e), "bad");
+    return false;
+  }
+}
+
+/** Renames a run; answers its new name (as the engine wrote it), or nothing when it could not. */
+export async function renameRun(name: string, to: string): Promise<string | undefined> {
+  try {
+    const answer = await api.renameRun(name, to);
+    state.runs = answer.runs;
+    if (state.run === name) {
+      state.run = answer.name;
+      setActiveRun(answer.name);
+      showRunInUrl(answer.name);
+    }
+    emit();
+    return answer.name;
+  } catch (e) {
+    status(e instanceof ApiError ? `${e.error.detail} (${e.error.fix.join("; ")})` : String(e), "bad");
+    return undefined;
+  }
+}
+
+/** Deletes a run, its readings and all; the twin open is shown as it is if it was that run. */
+export async function deleteRun(name: string): Promise<void> {
+  try {
+    state.runs = (await api.deleteRun(name)).runs;
+    if (state.run === name) showRun(undefined);
+    status(`Deleted the run ${name}.`, "ok");
+    emit();
+  } catch (e) {
+    status(e instanceof ApiError ? `${e.error.detail}` : String(e), "bad");
+  }
+}
+
+// The run on show is in the address too (`?run=north`): a reload or the link shows it again.
+function showRunInUrl(name: string | undefined): void {
+  const url = new URL(location.href);
+  if (name) url.searchParams.set("run", name);
+  else url.searchParams.delete("run");
+  if (url.href !== location.href) window.history.replaceState(null, "", url);
 }
 
 export function showScenario(name: string | undefined): void {
@@ -1336,14 +1683,19 @@ export function remove(id: string): void {
   }
   if (!isCard(id)) return change(removeNode(state.graph, id), null);
   const i = cardEndpoint(id);
+  // An HTTP in takes the settings a request set with it (the params wired from them keep their values).
+  const dropParams = (graph: Graph, params: string[] = []) => params.reduce(removeNode, graph);
   if (i === undefined) {
-    setLoose(state.loose.filter((c) => c.id !== id));
+    const card = state.loose.find((c) => c.id === id);
+    setLoose(state.loose.filter((c) => c.id !== id).map((c) => (c.request === id ? { ...c, request: undefined } : c)));
+    if (card?.kind === "in" && card.params?.length) return change(dropParams(state.graph, card.params), null);
     return select(undefined);
   }
   // The other card of the pair stays, loose, where it was.
   const [graph, [inCard, outCard]] = unpairAt(i);
-  setLoose([...state.loose, id.startsWith("http:in:") ? outCard : inCard]);
-  change(graph, null);
+  const removedIn = id.startsWith("http:in:");
+  setLoose([...state.loose, removedIn ? { ...outCard, request: undefined } : inCard]);
+  change(removedIn ? dropParams(graph, inCard.params) : graph, null);
 }
 
 // --- side nodes: debug, inject, outputs, schedules -------------------------------------------
@@ -1524,37 +1876,35 @@ function unpairAt(i: number): [Graph, [Loose, Loose]] {
 }
 
 /**
- * Pairs the loose card `id` with a loose card of the other kind it now meets through the flow (an
- * HTTP in before an HTTP out); the pair becomes an endpoint. Otherwise it waits.
+ * Pairs the loose HTTP out `id` with the HTTP in wired into its `request`, once a step is wired
+ * into it too; the pair becomes an endpoint. Otherwise it waits, and says what is missing.
  */
 function tryPair(id: string, graph: Graph): void {
-  const card = state.loose.find((c) => c.id === id);
-  const other = state.loose.find(
-    (c) =>
-      c.kind !== card?.kind &&
-      c.wired &&
-      card?.wired &&
-      upstreamOf(graph, card.kind === "out" ? card.wired : c.wired).has(card.kind === "out" ? c.wired : card.wired),
-  );
-  if (!card?.wired || !other) {
+  const out = state.loose.find((c) => c.id === id && c.kind === "out");
+  const inCard = state.loose.find((c) => c.id === out?.request);
+  if (!out || !inCard || !out.wired) {
     change(graph, id);
     return status(
-      card?.kind === "in"
-        ? "Now wire what the flow gives into an HTTP out: it answers this request."
-        : "Now an HTTP in before it in the flow: its route is where this answers.",
+      !out?.request
+        ? "Now wire an HTTP in into its request port: the out answers that HTTP in's requests."
+        : "Now wire the step to answer with into it.",
     );
   }
-  const [inCard, outCard] = card.kind === "in" ? [card, other] : [other, card];
-  const done = pair(graph, inCard.wired!, outCard.wired!, { path: inCard.path, format: outCard.format ?? formatFor(state.specs[outCard.wired!]), options: outCard.options });
+  const done = pair(graph, { path: inCard.path, shape: inCard.wired, params: inCard.params }, out.wired, { format: out.format ?? formatFor(state.specs[out.wired]), options: out.options });
   if (typeof done === "string") {
     change(graph, id);
     return status(done, "bad");
   }
   const i = graph.endpoints?.length ?? 0;
   moveAt(inCard.id, `http:in:${i}`);
-  moveAt(outCard.id, `http:out:${i}`);
-  setLoose(state.loose.filter((c) => c !== inCard && c !== outCard));
-  change(setEndpoint(graph, i, done), `http:${card.kind}:${i}`);
+  moveAt(out.id, `http:out:${i}`);
+  // Two cards added at the same place: the HTTP in goes before and above its out.
+  const at = { in: editor.at.get(`http:in:${i}`), out: editor.at.get(`http:out:${i}`) };
+  if (at.in && at.out && Math.abs(at.in.x - at.out.x) < CW && Math.abs(at.in.y - at.out.y) < CH) {
+    editor.at.set(`http:in:${i}`, { x: at.out.x - CW - 90, y: at.out.y - CH - 30 });
+  }
+  setLoose(state.loose.filter((c) => c !== inCard && c !== out));
+  change(setEndpoint(graph, i, done), `http:out:${i}`);
   status(
     isPage(done.format)
       ? `GET /${done.path} is a web page with ${done.layer} on a map while the twin runs.`
@@ -1563,64 +1913,85 @@ function tryPair(id: string, graph: Graph): void {
   );
 }
 
-/** An HTTP card from the palette, wired to the selected step when there is one. */
+/** An HTTP card from the palette: an HTTP out wired from the selected step, an HTTP in wired into it. */
 function addCard(kind: "in" | "out", place: Point | undefined, format?: string): void {
   const from = state.selected && !isCard(state.selected) ? state.selected : undefined;
   const spec = from ? state.specs[from] : undefined;
   const id = looseId();
   editor.at.set(id, place ?? editor.centre());
-  const wired = kind === "in" || (spec && spec.kind !== "shape") ? from : undefined;
+  const wired = kind === "in" ? (spec?.kind === "shape" ? from : undefined) : spec && spec.kind !== "shape" ? from : undefined;
   setLoose([...state.loose, format ? { id, kind, wired, format } : { id, kind, wired }]);
-  if (wired) return tryPair(id, state.graph);
   select(id);
   status(
     kind === "in"
-      ? "Wire the HTTP in's dot into where the flow starts: a Shape, and a request may bring the plot."
-      : `Wire a step's dot into the ${outName(format)}: it will answer with ${OUT_CARDS.find((c) => c.format === format)?.what ?? "that step"}.`,
+      ? "Add the params a request may set, then wire the HTTP in into an out card (Image, GeoJSON, JSON, CSV, HTML out): it answers this route."
+      : `Wire an HTTP in into its request port and a step into it: it answers with ${OUT_CARDS.find((c) => c.format === format)?.what ?? "that step"}.`,
   );
 }
 
-/** The answer of a step at a URL at once: an HTTP in into its plot (or its source) and an HTTP out of it. */
+/** The answer of a step at a URL at once: an HTTP in (into its plot, when it has one) and an HTTP out of it. */
 export function answerAt(layer: string, format = formatFor(state.specs[layer])): void {
-  const shapes = shapesOf(state.graph, layer);
-  const e = pair(state.graph, shapes[0] ?? layer, layer, { format });
+  const e = pair(state.graph, { shape: shapesOf(state.graph, layer)[0] }, layer, { format });
   if (typeof e === "string") return status(e, "bad");
   const i = state.graph.endpoints?.length ?? 0;
   change(setEndpoint(state.graph, i, e), `http:out:${i}`);
 }
 
-/** A wire dropped from `from` onto `to`, one of them an HTTP card. */
+/**
+ * A wire dropped from `from` onto `to`, one of them an HTTP card: an HTTP in into the request port
+ * of an HTTP out (they pair) or into a Shape (a request may bring the plot), a step into an HTTP out
+ * (what it answers with).
+ */
 export function wire(from: string, to: string): void {
   const g = state.graph;
-  const card = httpCards(g, state.loose).find((c) => c.id === (isCard(to) ? to : from));
-  if (!card || (isCard(from) && isCard(to)) || (isCard(to) ? card.kind !== "out" : card.kind !== "in")) {
-    return status("An HTTP in goes into the flow, and the flow goes into an HTTP out.", "bad");
+  const cards = httpCards(g, state.loose);
+  const source = cards.find((c) => c.id === from);
+  const target = cards.find((c) => c.id === to);
+  if (source?.kind === "out" || target?.kind === "in") {
+    return status("An HTTP in goes into an HTTP out's request port, or into a Shape; a step goes into an HTTP out.", "bad");
   }
-  if (card.kind === "out") {
-    const spec = state.specs[from];
-    if (!spec || spec.kind === "shape") return status(`${from} is a shape: it says where. Wire a step with values into the ${outName(card.format)}.`, "bad");
+  // An HTTP in into an HTTP out: the out answers its requests.
+  if (source && target) {
+    if (source.endpoint !== undefined) return status("This HTTP in has its answer already: add another HTTP in for another route.", "bad");
+    let graph = g;
+    let out = target;
+    if (target.endpoint !== undefined) {
+      const [unpaired, [inCard, outCard]] = unpairAt(target.endpoint);
+      // The out leaves its old HTTP in, which stays loose with its params.
+      graph = unpaired;
+      setLoose([...state.loose, inCard, { ...outCard, request: undefined }]);
+      out = { ...target, id: outCard.id };
+    }
+    setLoose(state.loose.map((c) => (c.id === out.id ? { ...c, request: source.id } : c)));
+    return tryPair(out.id, graph);
   }
-  const i = card.endpoint;
-  if (i !== undefined) {
-    // A paired card rewired: still paired if the flow still goes from its HTTP in to its HTTP out.
+  // An HTTP in into a shape: a request may bring the plot.
+  if (source) {
+    if (state.specs[to]?.kind !== "shape" && node(g, to)?.op !== "core/shape@1") {
+      return status(`An HTTP in goes into an HTTP out's request port, or into a Shape a request may bring; ${to} is neither.`, "bad");
+    }
+    const i = source.endpoint;
+    if (i === undefined) {
+      setLooseCard({ ...state.loose.find((c) => c.id === source.id)!, wired: to });
+      return status(`A request to this route may bring the plot in place of ${to}.`, "ok");
+    }
     const e = g.endpoints![i];
-    const done =
-      card.kind === "in"
-        ? pair(g, to, e.layer, { path: e.path, format: e.format, options: e.options })
-        : pair(g, httpCards(g).find((c) => c.id === `http:in:${i}`)?.wired ?? from, from, {
-            path: e.path,
-            format: e.format,
-            options: e.options,
-          });
-    if (typeof done !== "string") return change(setEndpoint(g, i, done), card.id);
-    const [graph, [inCard, outCard]] = unpairAt(i);
-    if (card.kind === "in") inCard.wired = to;
-    else outCard.wired = from;
-    setLoose([...state.loose, inCard, outCard]);
-    return tryPair(card.kind === "in" ? inCard.id : outCard.id, graph);
+    const done = pair(g, { path: e.path, shape: to, params: e.params }, e.layer, e);
+    if (typeof done === "string") return status(done, "bad");
+    return change(setEndpoint(g, i, done), source.id);
   }
-  setLoose(state.loose.map((c) => (c.id === card.id ? { ...c, wired: card.kind === "in" ? to : from } : c)));
-  tryPair(card.id, g);
+  // A step into an HTTP out: what it answers with.
+  const spec = state.specs[from];
+  if (!target || !spec || spec.kind === "shape") return status(`${from} is a shape: it says where. Wire a step with values into the ${outName(target?.format)}.`, "bad");
+  const i = target.endpoint;
+  if (i === undefined) {
+    setLoose(state.loose.map((c) => (c.id === target.id ? { ...c, wired: from } : c)));
+    return tryPair(target.id, g);
+  }
+  const e = g.endpoints![i];
+  const done = pair(g, e, from, e);
+  if (typeof done === "string") return status(done, "bad");
+  change(setEndpoint(g, i, done), target.id);
 }
 
 /** The node Ctrl+C took, as it was then; Ctrl+V adds a copy of it without its links. */
@@ -1711,6 +2082,67 @@ export async function download(id: string, format: string, options: Record<strin
   } finally {
     state.busy = false;
     emit();
+  }
+}
+
+/**
+ * How step `id` downloads as it is: a grid as a GeoTIFF, values per zone and points as GeoJSON, a
+ * shape as the GeoJSON of its geometry; `undefined` when it has no place on the map to write.
+ */
+export function downloadAs(id: string): { format: "cog" | "geojson"; label: string } | undefined {
+  const spec = state.specs[layerOf(id)] ?? state.specs[id];
+  if (!spec) return undefined;
+  if (spec.kind === "shape") return spec.shape ? { format: "geojson", label: "GeoJSON" } : undefined;
+  if (spec.kind === "reduce" || spec.points) return { format: "geojson", label: "GeoJSON" };
+  if (spec.crs && spec.bbox) return { format: "cog", label: "GeoTIFF" };
+  return undefined;
+}
+
+/** Downloads step `id` (the output on show of a node of several) as `downloadAs` says. */
+export async function downloadLayer(id: string): Promise<void> {
+  const how = downloadAs(id);
+  if (!how) return status(`${id} has no place on the map to write it at.`, "bad");
+  const spec = state.specs[id];
+  if (spec?.kind === "shape") {
+    const fc = { type: "FeatureCollection", features: [{ type: "Feature", properties: { id }, geometry: spec.shape }] };
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(fc)], { type: "application/geo+json" }));
+    a.download = `${id}.geojson`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    return status(`Downloaded ${a.download}.`, "ok");
+  }
+  const layer = layerOf(id);
+  status(`Writing ${layer} as ${how.label}…`, "busy");
+  try {
+    const { files, report } = await api.output(toIr(state.graph), layer, how.format, false, state.scenario);
+    state.report = { ...state.report, ...report };
+    const a = document.createElement("a");
+    a.href = files[0];
+    a.download = `${layer.replace(".", "-")}${state.scenario ? `-${state.scenario}` : ""}.${files[0].split(".").pop()}`;
+    a.click();
+    state.error = undefined;
+    status(`Downloaded ${a.download}.`, "ok");
+  } catch (e) {
+    refused(e, id);
+  } finally {
+    emit();
+  }
+}
+
+/** Downloads the map as it is drawn now as `<name>.jpg`: what is on show, over the base map. */
+export async function snapshotMap(name: string): Promise<void> {
+  if (!map) return status("Open the map first.", "bad");
+  try {
+    const blob = await map.snapshot();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${name.replace(".", "-")}${state.scenario ? `-${state.scenario}` : ""}.jpg`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    status(`Downloaded ${a.download}.`, "ok");
+  } catch (e) {
+    status(`The map could not be saved as an image: ${(e as Error).message}.`, "bad");
   }
 }
 
@@ -1908,9 +2340,11 @@ async function closed(): Promise<Graph> {
  * What the canvas shows: the twin, or inside a group its steps and, faded, the nodes outside it
  * that they read (its inputs and the settings wired into them).
  */
-export function shown(): { graph: Graph; ports?: string[]; pins?: Record<string, string>; output?: string } {
+export function shown(): { graph: Graph; ports?: string[]; pins?: Record<string, string>; outputs?: string[] } {
   const top = state.inside.at(-1);
-  if (!top) return { graph: state.graph };
+  // With a run on show, the boxes say its values.
+  const graph = viewed();
+  if (!top) return { graph };
   const steps = new Set(top.ids);
   const ports = new Set<string>();
   for (const n of state.graph.nodes) {
@@ -1922,11 +2356,67 @@ export function shown(): { graph: Graph; ports?: string[]; pins?: Record<string,
     }
   }
   return {
-    graph: { ...state.graph, nodes: state.graph.nodes.filter((n) => steps.has(n.id) || ports.has(n.id)) },
+    graph: { ...graph, nodes: graph.nodes.filter((n) => steps.has(n.id) || ports.has(n.id)) },
     ports: [...ports],
     pins: pinsOf(top),
-    output: top.id,
+    outputs: groupOutputs(top),
   };
+}
+
+/** The steps of an open group it gives as results, by their ids in the twin. */
+function groupOutputs(level: Level): string[] {
+  const steps = (level.inside.node as { steps?: { output?: string; outputs?: string[] } }).steps;
+  const inner = steps?.outputs ?? (steps?.output ? [steps.output] : []);
+  const names = (level.inside.names ?? {}) as Record<string, string>;
+  return inner.map((s) => names[s] ?? s).filter((s) => level.ids.includes(s));
+}
+
+/** The name inside the open group `level` of its step `id` (a step added while open keeps its id). */
+function innerName(level: Level, id: string): string {
+  const names = (level.inside.names ?? {}) as Record<string, string>;
+  return Object.entries(names).find(([, as]) => as === id)?.[0] ?? id;
+}
+
+/** Whether step `id` of the group open is one of its results, and whether that can change. */
+export function groupOutput(id: string): { inGroup: boolean; on: boolean; fixed?: string } {
+  const top = state.inside.at(-1);
+  if (!top || !top.ids.includes(id)) return { inGroup: false, on: false };
+  const outs = groupOutputs(top);
+  const on = outs.includes(id);
+  if (on && outs.length === 1) return { inGroup: true, on, fixed: "A group gives at least one result: mark another step first." };
+  // A step something outside reads stays a result: what reads it needs it.
+  const steps = new Set(top.ids);
+  const readOutside = state.graph.nodes.some((n) => !steps.has(n.id) && (n.inputs ?? []).some((i) => i.split(".")[0] === id));
+  if (on && readOutside) return { inGroup: true, on, fixed: "Something outside the group reads it, so it stays a result." };
+  return { inGroup: true, on };
+}
+
+/**
+ * Marks step `id` of the group open as one of its results, or not: a group of one result is read
+ * by its name, one of several as `<group>.<step>`. Applied when the group closes.
+ */
+export function setGroupOutput(id: string, on: boolean): void {
+  const top = state.inside.at(-1);
+  if (!top || !top.ids.includes(id) || groupOutput(id).fixed) return;
+  const node = top.inside.node as { steps?: Record<string, unknown> };
+  const steps = { ...(node.steps ?? {}) } as { output?: string; outputs?: string[] } & Record<string, unknown>;
+  const now = steps.outputs ?? (steps.output ? [steps.output] : []);
+  const name = innerName(top, id);
+  const next = on ? [...now.filter((s) => s !== name), name] : now.filter((s) => s !== name);
+  if (!next.length) return;
+  delete steps.output;
+  delete steps.outputs;
+  if (next.length === 1) steps.output = next[0];
+  else steps.outputs = next;
+  node.steps = steps;
+  state.dirty = true;
+  status(
+    next.length === 1
+      ? `${top.title} gives one result, ${next[0]}.`
+      : `${top.title} gives ${next.length} results: ${next.join(", ")}; outside, read each as ${top.id}.<step>.`,
+    "ok",
+  );
+  emit();
 }
 
 /** The group's inputs, by the node outside it each reads: the name each has inside the group. */
@@ -2012,6 +2502,10 @@ function open(graph: Graph, what: string, file?: string): void {
   redo.length = 0;
   map?.clear();
   Object.assign(state, { scenario: undefined, report: undefined, ticked: undefined, debugLog: [], picked: [], inside: [] });
+  // A run is of one twin: another twin opened is shown as it is, unless the address asks for one of its runs.
+  const asked = new URL(location.href).searchParams.get("run") ?? undefined;
+  Object.assign(state, { run: undefined, runSet: {} });
+  setActiveRun(undefined);
   setSideLoose([]);
   focusShapes = true;
   change(graph, null, false);
@@ -2019,6 +2513,10 @@ function open(graph: Graph, what: string, file?: string): void {
   state.copyOf = undefined;
   editor.fit();
   status(`Opened ${what}.`);
+  void listRuns().then(() => {
+    if (asked && state.runs?.some((r) => r.name === asked && r.twin === file)) showRun(asked);
+    else showRunInUrl(undefined);
+  });
 }
 
 /** A twin from this computer: the server cannot write it back, so Save downloads it. */
@@ -2073,21 +2571,45 @@ export async function revealTwins(): Promise<void> {
   }
 }
 
+// The unsaved changes of the twins open in other tabs, by file: a tab left keeps them here and
+// gets them back when shown again; only closing the tab (or the page) loses them.
+const drafts = new Map<string, Graph>();
+
+/** Whether twin `file` has changes kept from a tab left (the one on show counts as `dirty`). */
+export function hasDraft(file: string): boolean {
+  return drafts.has(file);
+}
+
+/** Forgets the changes kept for twin `file` (its tab closed). */
+export function dropDraft(file: string): void {
+  drafts.delete(file);
+}
+
 /** Opens `name` of the server's folder: from now on Save writes to it. */
 export async function openTwin(name: string): Promise<void> {
+  // The changes of the twin left wait for its tab (one already on disk; a copy not saved yet has no tab).
+  if (state.twinFile && state.file && state.file !== name && state.dirty && savedIr && !state.copyOf) drafts.set(state.file, state.graph);
   try {
     const { graph, stamp } = await api.openTwin(name);
     twinStamp = stamp;
     state.twinFile = true;
     if (state.twins) state.twins = { ...state.twins, current: name };
     open(graph, name, name);
+    const draft = drafts.get(name);
+    if (draft) {
+      drafts.delete(name);
+      // Over the file as it is on disk, so it shows as changed and Save writes it.
+      change(draft, null, false);
+      emit();
+      status(`Opened ${name} with its changes not saved yet.`);
+    }
   } catch (e) {
     status(e instanceof ApiError ? `${e.error.code}: ${e.error.detail}` : String(e), "bad");
   }
 }
 
 /** Renames `from` (default: the twin open) in the server's folder; the twin open follows its file. */
-export async function renameTwin(to: string, from?: string): Promise<boolean> {
+export async function renameTwin(to: string, from?: string): Promise<string | undefined> {
   try {
     const { name, ...twins } = await api.renameTwin(to, from);
     try {
@@ -2101,12 +2623,14 @@ export async function renameTwin(to: string, from?: string): Promise<boolean> {
       showInUrl(name);
     }
     state.twins = twins;
+    // Its runs follow it (the server rewrote their `twin:`).
+    void listRuns();
     status(`Renamed to ${name}.`, "ok");
     emit();
-    return true;
+    return name;
   } catch (e) {
     status(e instanceof ApiError ? `${e.error.code}: ${e.error.detail}` : String(e), "bad");
-    return false;
+    return undefined;
   }
 }
 
@@ -2119,6 +2643,32 @@ export async function newTwin(name: string): Promise<void> {
     open(emptyGraph(), `${state.twins.current} (Save writes it)`, state.twins.current);
   } catch (e) {
     status(e instanceof ApiError ? `${e.error.code}: ${e.error.detail}` : String(e), "bad");
+  }
+}
+
+/** A copy of the twin `from` (a file of the folder; the twin open with its changes, when it is
+ * that one) as a new twin `name`: open and unsaved, the first Save writes it as a file of its own. */
+export async function openCopy(from: string, name: string): Promise<boolean> {
+  try {
+    let graph: Graph;
+    if (from === state.file) graph = await closed();
+    else {
+      const text = (await api.twinTexts()).texts[from];
+      if (text === undefined) throw new Error(`there is no ${from} in the folder`);
+      graph = await api.load(text);
+    }
+    state.twins = await api.newTwin(name);
+    twinStamp = null;
+    state.twinFile = true;
+    open(graph, `a copy of ${from.replace(/\.twin\.yaml$/, "")} (Save writes it as ${state.twins.current})`, state.twins.current);
+    // Nothing of it is on disk yet: unsaved until Save.
+    savedIr = "";
+    state.dirty = true;
+    emit();
+    return true;
+  } catch (e) {
+    status(e instanceof ApiError ? `${e.error.code}: ${e.error.detail}` : String(e), "bad");
+    return false;
   }
 }
 
@@ -2372,7 +2922,7 @@ document.addEventListener("paste", (e) => {
   }
 });
 window.addEventListener("beforeunload", (e) => {
-  if (state.dirty && state.graph.nodes.length) e.preventDefault();
+  if ((state.dirty && state.graph.nodes.length) || drafts.size) e.preventDefault();
 });
 
 // --- start ---------------------------------------------------------------------------------
