@@ -732,6 +732,47 @@ export function setTime(at: string | undefined): void {
   emit();
 }
 
+// What computes is the tab's that asked for it (a twin, or a run of one): another tab shown
+// meanwhile is not busy, and the work left goes on there without drawing on this one.
+const jobsBy = new Map<string, Set<symbol>>();
+const computingBy = new Map<string, Set<string>>();
+const tabKey = () => `${state.file ?? ""}|${state.run ?? ""}`;
+
+interface Job {
+  /** Whether the tab that started it is the one on show. */
+  here: () => boolean;
+  /** Ends it (again: nothing). */
+  end: () => void;
+}
+
+/** Marks the tab on show busy until `end`. */
+function begin(): Job {
+  const key = tabKey();
+  const token = Symbol(key);
+  if (!jobsBy.has(key)) jobsBy.set(key, new Set());
+  jobsBy.get(key)!.add(token);
+  state.busy = true;
+  return {
+    here: () => tabKey() === key,
+    end: () => {
+      const jobs = jobsBy.get(key);
+      jobs?.delete(token);
+      if (jobs && !jobs.size) jobsBy.delete(key);
+      if (tabKey() === key) state.busy = !!jobsBy.get(key)?.size;
+    },
+  };
+}
+
+/** The busy state and the steps computing of the tab now on show. */
+function showTabWork(): void {
+  const key = tabKey();
+  if (!computingBy.has(key)) computingBy.set(key, new Set());
+  state.computing = computingBy.get(key)!;
+  state.busy = !!jobsBy.get(key)?.size;
+  state.progress = {};
+  if (state.computing.size) follow();
+}
+
 /**
  * Computes node `id` (the engine reads what it can from its cache) and keeps its result. With
  * `cachedOnly` it only reads what the cache holds, quietly: nothing is downloaded, and a result
@@ -739,8 +780,11 @@ export function setTime(at: string | undefined): void {
  */
 async function compute(id: string, cachedOnly = false): Promise<Result> {
   const sig = sigOf(id);
+  // The tab that asked: its result is not kept on another one shown meanwhile.
+  const key = tabKey();
+  const computing = state.computing;
   if (!cachedOnly) {
-    state.computing.add(id);
+    computing.add(id);
     follow();
     emit();
   }
@@ -752,7 +796,7 @@ async function compute(id: string, cachedOnly = false): Promise<Result> {
       const answer = counted ? await api.view(toIr(state.graph), counted, state.scenario).catch(() => undefined) : undefined;
       const raster = answer && decode(answer);
       const r: Result = { sig, value, series, ...(raster && countable(raster) ? { raster, marks: true } : {}) };
-      state.results = { ...state.results, [id]: r };
+      if (tabKey() === key) state.results = { ...state.results, [id]: r };
       return r;
     }
     const answer = await api.view(toIr(state.graph), layerOf(id), state.scenario, cachedOnly);
@@ -760,11 +804,13 @@ async function compute(id: string, cachedOnly = false): Promise<Result> {
     // A points layer (each dripper of a network) says its values in words; the map draws its dots.
     const series = ofRaster(raster);
     const r: Result = { sig, raster, series, ...(raster.step === 0 ? { value: pointsText(raster, id) } : thumbnail(raster, id)) };
-    state.results = { ...state.results, [id]: r };
-    state.report = { ...state.report, ...answer.report };
+    if (tabKey() === key) {
+      state.results = { ...state.results, [id]: r };
+      state.report = { ...state.report, ...answer.report };
+    }
     return r;
   } finally {
-    state.computing.delete(id);
+    computing.delete(id);
     emit();
   }
 }
@@ -1065,12 +1111,14 @@ export async function run(id: string): Promise<void> {
     map?.focus(id);
     return status(`${id} is a shape: it says where, and has no values. Connect it to a square dot to use it.`, "ok");
   }
-  state.busy = true;
+  const job = begin();
   const of = state.scenario ? ` in scenario ${state.scenario}` : "";
   status(`Computing ${id}${of}…`, "busy");
   const started = performance.now();
   try {
     const r = await compute(id);
+    // Another tab shown meanwhile: the result waits in the cache for this one.
+    if (!job.here()) return;
     const raster = r.raster;
     if (raster && (state.selected === id || !state.selected)) await showOnMap(id, raster);
     const secs = ((performance.now() - started) / 1000).toFixed(1);
@@ -1080,14 +1128,14 @@ export async function run(id: string): Promise<void> {
         : `${id}${of}: ${r.value} in ${secs} s.`,
       "ok",
     );
-    state.busy = false;
+    job.end();
     emit();
     await computeSteps(upstream(state.graph, id));
     await refreshDebug();
   } catch (e) {
-    refused(e, id);
+    if (job.here()) refused(e, id);
   } finally {
-    state.busy = false;
+    job.end();
     emit();
   }
 }
@@ -1119,8 +1167,10 @@ export async function stop(): Promise<void> {
         .catch(() => api.newTwin(current))
         .catch(() => undefined);
     }
-    state.busy = false;
-    state.computing.clear();
+    // The server stopped what every tab was computing.
+    jobsBy.clear();
+    computingBy.clear();
+    showTabWork();
     status("Stopped. Run again when you are ready.", "ok");
     return;
   }
@@ -1129,17 +1179,18 @@ export async function stop(): Promise<void> {
 
 /** Computes `id`, a step inside a flow node (`<node>__<step>`), and draws it on the map. */
 export async function showStep(id: string): Promise<void> {
-  state.busy = true;
+  const job = begin();
   status(`Computing ${id}…`, "busy");
   try {
     const had = fresh(id);
     const r = had?.raster || had?.value !== undefined ? had : await compute(id);
+    if (!job.here()) return;
     if (r.raster) await showOnMap(id, r.raster);
     status(r.value !== undefined ? `${id}: ${r.value}.` : `${id}: on the map.`, "ok");
   } catch (e) {
-    refused(e, id);
+    if (job.here()) refused(e, id);
   } finally {
-    state.busy = false;
+    job.end();
     emit();
   }
 }
@@ -1151,7 +1202,17 @@ export async function runAll(): Promise<void> {
     return status(state.error ? "Fix the error first: the engine refused the twin." : "Nothing to compute yet: add a source.", "bad");
   }
   const show = state.selected && state.specs[state.selected]?.kind !== "shape" ? state.selected : ends[0];
-  state.busy = true;
+  const job = begin();
+  const name = (state.file ?? "the twin").replace(/\.twin\.ya?ml$/, "") + (state.run ? ` · ${state.run}` : "");
+  // The twin as it was asked to run: another tab shown meanwhile, the steps left are computed from
+  // this into the cache, where its tab finds them when shown again.
+  const ir = toIr(state.graph);
+  const scenario = state.scenario;
+  const asked = new Map(ends.map((id) => [id, state.specs[id]?.kind === "reduce" ? undefined : layerOf(id)]));
+  const away = (id: string) => {
+    const layer = asked.get(id);
+    return layer === undefined ? api.output(ir, id, "geojson", false, scenario) : api.view(ir, layer, scenario);
+  };
   status(`Computing ${ends.join(", ")}…`, "busy");
   const started = performance.now();
   try {
@@ -1162,24 +1223,30 @@ export async function runAll(): Promise<void> {
       for (const id of lane) {
         if (failure !== undefined) return;
         try {
+          if (!job.here()) {
+            if (asked.has(id)) await away(id);
+            continue;
+          }
           const r = await compute(id);
-          if (id === show && r.raster) await showOnMap(id, r.raster);
+          if (id === show && r.raster && job.here()) await showOnMap(id, r.raster);
         } catch (e) {
           failure ??= e;
         }
       }
     });
     if (failure !== undefined) throw failure;
+    const secs = ((performance.now() - started) / 1000).toFixed(1);
+    if (!job.here()) return status(`${name} computed in ${secs} s: its tab shows the results.`, "ok");
     await computeSteps(state.graph.nodes.map((n) => n.id));
     const r = fresh(show);
     if (r?.raster && !ends.includes(show)) await showOnMap(show, r.raster);
-    const secs = ((performance.now() - started) / 1000).toFixed(1);
     status(`Computed in ${secs} s. Each step shows its result; click one to see it on the map.`, "ok");
     await refreshDebug();
   } catch (e) {
-    refused(e);
+    if (job.here()) refused(e);
+    else status(`${name} stopped: ${e instanceof ApiError ? e.error.detail : String(e)}`, "bad");
   } finally {
-    state.busy = false;
+    job.end();
     emit();
   }
 }
@@ -1282,6 +1349,7 @@ export function showRun(name: string | undefined): void {
   state.run = name;
   state.runSet = { ...(entry?.set ?? {}) };
   setActiveRun(name);
+  showTabWork();
   showRunInUrl(name);
   Object.assign(state, { results: {}, report: undefined });
   map?.clear();
@@ -1411,7 +1479,7 @@ export function showScenario(name: string | undefined): void {
 export async function tick(): Promise<void> {
   // An example opened and not saved yet is in no folder: Tick saves it first.
   if ((state.dirty || state.copyOf) && !(await save())) return;
-  state.busy = true;
+  const job = begin();
   status("Ticking the saved twin…", "busy");
   try {
     const t = await api.tick();
@@ -1424,7 +1492,7 @@ export async function tick(): Promise<void> {
   } catch (e) {
     refused(e);
   } finally {
-    state.busy = false;
+    job.end();
     emit();
   }
 }
@@ -2063,7 +2131,7 @@ function pickAll(): void {
  * downloads it as `<id>.<ext>`.
  */
 export async function download(id: string, format: string, options: Record<string, unknown>): Promise<void> {
-  state.busy = true;
+  const job = begin();
   status(`Writing ${id} as ${format}…`, "busy");
   emit();
   try {
@@ -2080,7 +2148,7 @@ export async function download(id: string, format: string, options: Record<strin
   } catch (e) {
     refused(e, id);
   } finally {
-    state.busy = false;
+    job.end();
     emit();
   }
 }
@@ -2437,6 +2505,10 @@ export async function save(): Promise<boolean> {
     const graph = await closed();
     if (state.twinFile) {
       twinStamp = (await api.saveTwin(graph)).stamp;
+      if (state.file) {
+        notOnDisk.delete(state.file);
+        fromExample.delete(state.file);
+      }
       status("Saved, written canonically by the engine.", "ok");
     } else {
       const { text } = await api.dump(graph);
@@ -2506,6 +2578,7 @@ function open(graph: Graph, what: string, file?: string): void {
   const asked = new URL(location.href).searchParams.get("run") ?? undefined;
   Object.assign(state, { run: undefined, runSet: {} });
   setActiveRun(undefined);
+  showTabWork();
   setSideLoose([]);
   focusShapes = true;
   change(graph, null, false);
@@ -2575,20 +2648,51 @@ export async function revealTwins(): Promise<void> {
 // gets them back when shown again; only closing the tab (or the page) loses them.
 const drafts = new Map<string, Graph>();
 
-/** Whether twin `file` has changes kept from a tab left (the one on show counts as `dirty`). */
+// The examples open in tabs, by the twin of the folder each is to be saved as.
+const fromExample = new Map<string, string>();
+
+/** Whether twin `file` keeps a tab though it is not written: changes kept from a tab left (the one
+ * on show counts as `dirty`), or an example opened and not saved yet. */
 export function hasDraft(file: string): boolean {
-  return drafts.has(file);
+  return drafts.has(file) || fromExample.has(file);
+}
+
+/** Whether twin `file`, not on show, has changes kept that closing its tab loses. */
+export function hasChanges(file: string): boolean {
+  return !!drafts.get(file)?.nodes.length;
 }
 
 /** Forgets the changes kept for twin `file` (its tab closed). */
 export function dropDraft(file: string): void {
   drafts.delete(file);
+  fromExample.delete(file);
+}
+
+/** Shows the tab of twin `file` again: the file, a new twin not saved yet, or the example it came from. */
+export async function reopen(file: string): Promise<void> {
+  const example = fromExample.get(file);
+  if (example) return openExample(example, file);
+  return onDisk(file) ? openTwin(file) : newTwin(file);
+}
+
+// The new twins of the folder its listing names before their first Save writes them.
+const notOnDisk = new Set<string>();
+
+/** Whether twin `file` of the folder is written (a new one is listed before its first Save). */
+export function onDisk(file: string): boolean {
+  return !notOnDisk.has(file) && !!state.twins?.files.includes(file);
+}
+
+/** The changes of the twin left (for `name`) wait for its tab, saved or not, and a new twin not
+ * saved yet keeps its tab even with no change; an example opened is not kept. */
+function keepDraft(name: string): void {
+  if (!state.twinFile || !state.file || state.file === name) return;
+  if (state.dirty || notOnDisk.has(state.file)) drafts.set(state.file, state.graph);
 }
 
 /** Opens `name` of the server's folder: from now on Save writes to it. */
 export async function openTwin(name: string): Promise<void> {
-  // The changes of the twin left wait for its tab (one already on disk; a copy not saved yet has no tab).
-  if (state.twinFile && state.file && state.file !== name && state.dirty && savedIr && !state.copyOf) drafts.set(state.file, state.graph);
+  keepDraft(name);
   try {
     const { graph, stamp } = await api.openTwin(name);
     twinStamp = stamp;
@@ -2637,10 +2741,20 @@ export async function renameTwin(to: string, from?: string): Promise<string | un
 /** A new, empty twin `name` in the server's folder: the first Save writes it. */
 export async function newTwin(name: string): Promise<void> {
   try {
-    state.twins = await api.newTwin(name);
+    const twins = await api.newTwin(name);
+    keepDraft(twins.current);
+    state.twins = twins;
+    notOnDisk.add(twins.current);
     twinStamp = null;
     state.twinFile = true;
-    open(emptyGraph(), `${state.twins.current} (Save writes it)`, state.twins.current);
+    open(emptyGraph(), `${twins.current} (Save writes it)`, twins.current);
+    // A new twin left unsaved for another tab gets its changes back.
+    const draft = drafts.get(twins.current);
+    if (draft) {
+      drafts.delete(twins.current);
+      change(draft, null, false);
+      emit();
+    }
   } catch (e) {
     status(e instanceof ApiError ? `${e.error.code}: ${e.error.detail}` : String(e), "bad");
   }
@@ -2658,6 +2772,7 @@ export async function openCopy(from: string, name: string): Promise<boolean> {
       graph = await api.load(text);
     }
     state.twins = await api.newTwin(name);
+    notOnDisk.add(state.twins.current);
     twinStamp = null;
     state.twinFile = true;
     open(graph, `a copy of ${from.replace(/\.twin\.yaml$/, "")} (Save writes it as ${state.twins.current})`, state.twins.current);
@@ -2673,19 +2788,37 @@ export async function openCopy(from: string, name: string): Promise<boolean> {
 }
 
 /** Example `name` as a new twin of the server's folder: unsaved, the first Save writes the copy. */
-export async function openExample(name: string): Promise<void> {
+export async function openExample(name: string, file?: string): Promise<void> {
   try {
     const { graph, ...twins } = await api.openExample(name);
+    keepDraft(twins.current);
     state.twins = twins;
     twinStamp = null;
     state.twinFile = true;
     open(graph, `the example ${name} (Save keeps your copy as ${twins.current})`, twins.current);
-    // Not one of the folder's twins until saved: leaving it loses only the changes, the example stays.
+    // Not one of the folder's twins until saved: its tab stays (with its changes) while open.
     state.copyOf = name;
+    fromExample.set(twins.current, name);
+    if (file && file !== twins.current) fromExample.delete(file);
+    const draft = drafts.get(twins.current);
+    if (draft) {
+      drafts.delete(twins.current);
+      change(draft, null, false);
+    }
     emit();
   } catch (e) {
     status(e instanceof ApiError ? `${e.error.code}: ${e.error.detail}` : String(e), "bad");
   }
+}
+
+/** A blank twin in a tab of its own: a new twin of the folder under a free name (`untitled`,
+ * `untitled 2`...), unsaved until Save writes it; without a folder, an empty twin. */
+export async function newBlank(): Promise<void> {
+  if (!state.twins) return openEmpty();
+  const taken = new Set([...state.twins.files, ...drafts.keys(), ...(state.file ? [state.file] : [])].map((f) => f.replace(/\.twin\.ya?ml$/, "").toLowerCase()));
+  let i = 1;
+  while (taken.has(i > 1 ? `untitled ${i}` : "untitled")) i++;
+  await newTwin(i > 1 ? `untitled ${i}` : "untitled");
 }
 
 export function openEmpty(): void {
@@ -2922,7 +3055,7 @@ document.addEventListener("paste", (e) => {
   }
 });
 window.addEventListener("beforeunload", (e) => {
-  if ((state.dirty && state.graph.nodes.length) || drafts.size) e.preventDefault();
+  if ((state.dirty && state.graph.nodes.length) || [...drafts.values()].some((g) => g.nodes.length)) e.preventDefault();
 });
 
 // --- start ---------------------------------------------------------------------------------

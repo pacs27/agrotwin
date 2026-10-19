@@ -1,6 +1,6 @@
 // The middle of the page: the node canvas over the map, split by a bar that drags.
 
-import { ActionIcon, Box, Button, Card, FileButton, Group, Paper, Stack, Tabs, Text, TextInput, ThemeIcon, Title, Tooltip } from "@mantine/core";
+import { ActionIcon, Box, Button, Group, Paper, Tabs, Text, TextInput, Tooltip } from "@mantine/core";
 import {
   IconBook2,
   IconArrowBackUp,
@@ -11,15 +11,13 @@ import {
   IconLayoutDistributeVertical,
   IconMinus,
   IconPlus,
-  IconFolderOpen,
-  IconPencil,
   IconChartLine,
   IconMap,
   IconTerminal2,
 } from "@tabler/icons-react";
 import { useEffect, useRef, useState } from "react";
 import { scenarioAt, triggerAt } from "../graph";
-import { add, arrange, debugLines, editor, groupPicked, history, leaveGroup, openFile, retitleGroup, select, shown, steps, type State } from "../store";
+import { add, arrange, debugLines, editor, groupPicked, history, leaveGroup, retitleGroup, select, shown, steps, type State } from "../store";
 import { OP_DRAG } from "./drag";
 import { Chart } from "./Chart";
 import { Console } from "./Console";
@@ -93,7 +91,6 @@ function Canvas({ state }: { state: State }) {
       </Paper>
       {state.inside.length > 0 && <Inside state={state} />}
       {state.picked.length > 0 && <Picked state={state} />}
-      {state.describe && !state.graph.nodes.length && !state.drawing && !over && <Welcome />}
       {over && <Box className="drop-hint">Drop to add it here</Box>}
       {banner && (
         <Box className="canvas-banner">
@@ -184,54 +181,6 @@ function Picked({ state }: { state: State }) {
         </Button>
       </Group>
     </Paper>
-  );
-}
-
-const STEPS: [string, string][] = [
-  ["Draw your field", "on the map, by clicking its corners."],
-  ["Add data about it", "satellite or weather, from the list on the left: it comes already connected to your field."],
-  ["Compute", "and click each step to see its result on the map."],
-];
-
-/** What an empty canvas says: how to start, in three steps. */
-function Welcome() {
-  return (
-    <Box className="welcome">
-      <Card withBorder shadow="md" radius="lg" p="xl" maw={460}>
-        <Title order={3} mb={4}>
-          Build a map of your field
-        </Title>
-        <Text c="dimmed" size="sm" mb="lg">
-          Each box is one step: data, or something done with data. Its result shows inside it.
-        </Text>
-        <Stack gap="sm" mb="xl">
-          {STEPS.map(([title, rest], i) => (
-            <Group key={i} gap="sm" wrap="nowrap" align="flex-start">
-              <ThemeIcon radius="xl" size={26} variant="light">
-                <Text size="sm" fw={700}>
-                  {i + 1}
-                </Text>
-              </ThemeIcon>
-              <Text size="sm" pt={3}>
-                <b>{title}</b> {rest}
-              </Text>
-            </Group>
-          ))}
-        </Stack>
-        <Group gap="sm">
-          <Button leftSection={<IconPencil size={16} />} onClick={() => void add("core/shape@1")}>
-            Draw my field
-          </Button>
-          <FileButton onChange={(f) => f && void openFile(f)} accept=".yaml,.yml">
-            {(props) => (
-              <Button {...props} variant="default" leftSection={<IconFolderOpen size={16} />}>
-                Open a twin file
-              </Button>
-            )}
-          </FileButton>
-        </Group>
-      </Card>
-    </Box>
   );
 }
 

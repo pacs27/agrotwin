@@ -39,7 +39,7 @@ import {
 } from "@tabler/icons-react";
 import { signIn, useCloud } from "../cloud";
 import { go as goTo, type HubPage } from "../route";
-import { onTwinPasted, openEmpty, openText, runAll, save, showScenario, status, stop, type State } from "../store";
+import { newBlank, onTwinPasted, openEmpty, openText, runAll, save, showScenario, status, stop, type State } from "../store";
 import { CacheButton } from "./CacheButton";
 import { CloudAccount, CloudSync } from "./CloudBar";
 import { FlowsHub } from "./FlowsHub";
@@ -70,7 +70,8 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
   const scenarios = Object.keys(state.graph.scenarios ?? {});
   const careful = (title: string, go: () => void) =>
     state.graph.nodes.length && state.dirty ? setPending({ title, go }) : go();
-  const fresh = () => careful("Start an empty twin?", openEmpty);
+  // With a folder, a blank twin opens in a tab of its own and the one left keeps its changes.
+  const fresh = () => (state.twins ? void newBlank() : careful("Start an empty twin?", openEmpty));
   // ⌘V of a twin copied as text opens it, asking first like Open.
   useEffect(() => onTwinPasted((text) => careful("Open the pasted twin?", () => void openText(text, "the twin from the clipboard"))));
   const twins = state.twins;
@@ -119,7 +120,7 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
 
       <Group gap={4} wrap="nowrap" miw={0} style={{ flexShrink: 1 }}>
         {!narrow && (
-          <Tooltip label="Start an empty twin">
+          <Tooltip label={state.twins ? "A blank twin in a new tab" : "Start an empty twin"}>
             <Button variant="subtle" color="gray" size="compact-sm" leftSection={<IconFilePlus size={16} />} onClick={fresh}>
               New
             </Button>

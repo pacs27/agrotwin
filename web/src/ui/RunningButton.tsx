@@ -51,7 +51,8 @@ function Address({ url, what }: { url: string; what: string }) {
 export function RunningButton({ state }: { state: State }) {
   const [opened, setOpened] = useState(false);
   const [busy, setBusy] = useState(false);
-  const current = state.twinFile ? state.twins?.current : undefined;
+  // The tab on show: the button says how that one runs, not another.
+  const current = state.twinFile ? state.file : undefined;
   // What the tabs asked last (`RunTabs` refreshes it).
   const twins = state.running;
   const setTwins = setRunningTwins;
@@ -87,7 +88,6 @@ export function RunningButton({ state }: { state: State }) {
   if (twins.length === 0) return null;
   const key = current && state.run ? `runs/${state.run}` : current;
   const mine = twins.find((t) => t.file === key);
-  const port = mine?.port ?? twins.find((t) => t.shared)?.port;
 
   return (
     <Popover opened={opened} onChange={setOpened} position="bottom-end" width={440} shadow="md" withArrow>
@@ -100,7 +100,7 @@ export function RunningButton({ state }: { state: State }) {
             leftSection={mine?.tunnel?.url ? <IconWorld size={16} /> : <IconPoint size={16} fill="currentColor" />}
             onClick={() => setOpened((o) => !o)}
           >
-            {port ? `:${port}` : "Not running"}
+            {mine?.running ? `:${mine.port}` : "Not running"}
           </Button>
         </Tooltip>
       </Popover.Target>

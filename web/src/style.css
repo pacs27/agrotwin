@@ -1392,16 +1392,6 @@ code {
   background: var(--canvas-bg);
 }
 
-.welcome {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  z-index: 1;
-}
-
 .step-row {
   display: block;
   width: 100%;
@@ -1682,6 +1672,31 @@ code {
 .twin-row-open:hover,
 .twin-row-open:focus-visible {
   background: var(--mantine-color-default-hover);
+}
+/* What the tabs' plus starts, side by side: icon over a short label. */
+.picker-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  gap: 6px;
+}
+.picker-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 4px 8px;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+  color: var(--mantine-color-text);
+  text-align: center;
+}
+.picker-tile:hover,
+.picker-tile:focus-visible {
+  background: var(--mantine-color-default-hover);
+  border-color: var(--mantine-color-teal-5);
+}
+.picker-tile svg {
+  color: var(--mantine-color-teal-6);
 }
 .twin-row .twin-row-rename {
   opacity: 0;

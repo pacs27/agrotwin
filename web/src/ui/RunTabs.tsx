@@ -5,14 +5,14 @@
 // dialog (`<twin>_copy` first; no two runs or twins share a name). A click shows that twin (and
 // that run) on the canvas and the map; the dot says whether it runs, orange when something of it
 // does not (a path another twin answers). Closing a tab asks first: it stops what the tab runs. A right click has the rest (triggers, rename, copy,
-// delete); a double click renames. The plus opens the twins of the folder, the examples and a new
-// run of the twin on show.
+// a new run, delete); a double click renames. The plus opens a blank twin, a file, a pasted twin,
+// the twins of the folder (one open already shows its tab) and the examples.
 
 import { ActionIcon, Box, Button, Group, Menu, Modal, Text, TextInput, Tooltip, UnstyledButton } from "@mantine/core";
-import { IconBell, IconBellOff, IconCopyPlus, IconPencil, IconPlus, IconPoint, IconTrash, IconWorld, IconX } from "@tabler/icons-react";
+import { IconBell, IconBellOff, IconCopyPlus, IconMapPlus, IconPencil, IconPlus, IconPoint, IconTrash, IconWorld, IconX } from "@tabler/icons-react";
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, type RunningTwin } from "../api";
-import { deleteRun, dropDraft, editRun, hasDraft, newRun, openCopy, openEmpty, openTwin, renameRun, renameTwin, setRunningTwins, showRun, status, type State } from "../store";
+import { deleteRun, dropDraft, editRun, hasChanges, hasDraft, newBlank, newRun, onDisk, openCopy, openEmpty, openTwin, renameRun, renameTwin, reopen, setRunningTwins, showRun, status, type State } from "../store";
 import { TwinPicker } from "./TwinPicker";
 
 const bare = (f: string) => f.replace(/\.twin\.ya?ml$/, "");
@@ -56,6 +56,8 @@ export function RunTabs({ state }: { state: State }) {
   const [closing, setClosing] = useState<Tab | null>(null);
   // The twin (and the run whose values it starts from) a copy is being named for.
   const [copying, setCopying] = useState<Tab | null>(null);
+  // The twin a new run is being named for.
+  const [runFor, setRunFor] = useState<string | null>(null);
   const careful = (title: string, go: () => void) => (state.graph.nodes.length && state.dirty ? setPending({ title, go }) : go());
 
   // The tabs asked to run already: each is asked once, not again at every refresh when it fails.
@@ -88,7 +90,7 @@ export function RunTabs({ state }: { state: State }) {
   const files = new Set(state.twins?.files ?? []);
   const runs = new Set((state.runs ?? []).map((r) => r.name));
   /** Whether tab `t` is saved, so it can run: a twin file of the folder, or a run of one. */
-  const saved = (t: Tab) => files.has(t.twin) && (!t.run || runs.has(t.run));
+  const saved = (t: Tab) => onDisk(t.twin) && (!t.run || runs.has(t.run));
   // Every tab open runs: one saved and not running yet is started.
   useEffect(() => {
     if (live === null) return;
@@ -100,7 +102,7 @@ export function RunTabs({ state }: { state: State }) {
         (e) => status(`${titleOf(t)} does not run: ${e instanceof ApiError ? e.error.detail : String(e)}`, "bad"),
       );
     }
-  }, [live, opened, state.twins?.files, state.runs]);
+  }, [live, opened, state.twins?.files, state.runs, state.dirty]);
 
   if (live === null || !state.twins) return null;
   const liveOf = (t: Tab) => live.find((l) => l.file === keyOf(t));
@@ -110,7 +112,10 @@ export function RunTabs({ state }: { state: State }) {
     const t: Tab | undefined = l.run ? (l.twin ? { twin: l.twin, run: l.run } : undefined) : { twin: l.file };
     if (t && !tabs.some((o) => keyOf(o) === keyOf(t))) tabs.push(t);
   }
-  const shown = tabs.filter((t) => (current && keyOf(t) === keyOf(current)) || liveOf(t) || (files.has(t.twin) && (!t.run || state.runs === undefined || runs.has(t.run))));
+  // A new twin not saved yet keeps its tab while it has changes waiting for it.
+  const shown = tabs.filter(
+    (t) => (current && keyOf(t) === keyOf(current)) || liveOf(t) || (!t.run && hasDraft(t.twin)) || (files.has(t.twin) && (!t.run || state.runs === undefined || runs.has(t.run))),
+  );
   const set = (next: Tab[]) => {
     setOpened(next);
     remember(next);
@@ -124,7 +129,7 @@ export function RunTabs({ state }: { state: State }) {
     if (t.run) url.searchParams.set("run", t.run);
     else url.searchParams.delete("run");
     window.history.replaceState(null, "", url);
-    void openTwin(t.twin);
+    void reopen(t.twin);
   };
 
   const go = (t: Tab) => {
@@ -166,7 +171,7 @@ export function RunTabs({ state }: { state: State }) {
   };
   const closingMine = !!closing && !!current && keyOf(closing) === keyOf(current);
   const closingLast = !!closing && !shown.some((o) => o.twin === closing.twin && keyOf(o) !== keyOf(closing));
-  const closingLoses = (closingMine && state.dirty && state.graph.nodes.length > 0) || (!closingMine && closingLast && hasDraft(closing.twin));
+  const closingLoses = (closingMine && state.dirty && state.graph.nodes.length > 0) || (!closingMine && closingLast && hasChanges(closing.twin));
 
   const rename = async () => {
     if (!renaming) return;
@@ -284,8 +289,13 @@ export function RunTabs({ state }: { state: State }) {
                 Rename
               </Menu.Item>
               <Menu.Item leftSection={<IconCopyPlus size={14} />} onClick={() => setCopying({ twin: t.twin })}>
-                Open a copy (a new twin)
+                Duplicate (a new twin)
               </Menu.Item>
+              {saved(t) && (
+                <Menu.Item leftSection={<IconMapPlus size={14} />} onClick={() => setRunFor(t.twin)}>
+                  New run (another field)
+                </Menu.Item>
+              )}
               {t.run && (
                 <>
                   <Menu.Divider />
@@ -309,19 +319,21 @@ export function RunTabs({ state }: { state: State }) {
         state={state}
         careful={careful}
         target={(toggle) => (
-          <Tooltip label="Open a twin or an example, or make a new run of this twin" openDelay={400}>
+          <Tooltip label="New tab: a blank twin, one of yours or an example" openDelay={400}>
             <ActionIcon variant="subtle" color="gray" size="md" m={4} onClick={toggle} aria-label="New tab">
               <IconPlus size={15} />
             </ActionIcon>
           </Tooltip>
         )}
-        top={(done) => (state.twinFile && state.file ? <NewRun twin={state.file} done={done} state={state} /> : null)}
+        blank={() => void newBlank()}
         again={(f) => {
-          if (!shown.some((t) => t.twin === f && !t.run)) return false;
-          setCopying({ twin: f });
+          const t = shown.find((o) => o.twin === f && !o.run);
+          if (!t) return false;
+          go(t);
           return true;
         }}
       />
+      {runFor && <NewRun twin={runFor} state={state} close={() => setRunFor(null)} />}
       {copying && <CopyModal tab={copying} state={state} close={() => setCopying(null)} />}
       <Modal opened={!!closing} onClose={() => setClosing(null)} title={closing ? `Close ${titleOf(closing)}?` : undefined} centered size="sm">
         <Text size="sm" c="dimmed">
@@ -370,8 +382,8 @@ export function RunTabs({ state }: { state: State }) {
   );
 }
 
-/** A new run of the twin on show: the same steps over another field, opened as a tab of its own. */
-function NewRun({ twin, done, state }: { twin: string; done: () => void; state: State }) {
+/** A new run of a twin: the same steps over another field, opened as a tab of its own. */
+function NewRun({ twin, state, close }: { twin: string; state: State; close: () => void }) {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const taken = new Set([...(state.runs ?? []).map((r) => r.name), ...(state.twins?.files ?? []).map((f) => runName(bare(f)))]);
@@ -380,36 +392,34 @@ function NewRun({ twin, done, state }: { twin: string; done: () => void; state: 
   const make = async () => {
     if (!name.trim() || why) return;
     setBusy(true);
-    if (await newRun(name.trim())) done();
+    // A run is of the twin on show: that twin first.
+    if (twin !== state.file) await openTwin(twin);
+    if (await newRun(name.trim())) close();
     setBusy(false);
   };
   return (
-    <Box pb={6} mb={6} style={{ borderBottom: "1px solid var(--mantine-color-default-border)" }}>
-      <Text size="xs" fw={700} tt="uppercase" c="dimmed" px={6} pt={2} pb={4} style={{ letterSpacing: "0.06em" }}>
-        New run of {bare(twin)}
+    <Modal opened onClose={close} title={`New run of ${bare(twin)}`} centered size="sm">
+      <Text size="sm" c="dimmed" mb="sm">
+        The same steps over another field: draw its plot and change its settings; the twin stays as it is.
       </Text>
-      <Group gap={6} wrap="nowrap" px={2}>
-        <TextInput
-          size="xs"
-          placeholder="A field's name (north_block)"
-          value={name}
-          onChange={(e) => setName(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            e.stopPropagation();
-            if (e.key === "Enter") void make();
-          }}
-          style={{ flex: 1 }}
-          aria-label="Name of the new run"
-          error={why}
-        />
-        <Button size="xs" loading={busy} disabled={!name.trim() || !!why} onClick={() => void make()}>
+      <TextInput
+        label="Name"
+        placeholder="A field's name (north_block)"
+        value={name}
+        autoFocus
+        onChange={(e) => setName(e.currentTarget.value)}
+        onKeyDown={(e) => e.key === "Enter" && void make()}
+        error={why}
+      />
+      <Group justify="flex-end" mt="lg">
+        <Button variant="default" onClick={close}>
+          Cancel
+        </Button>
+        <Button loading={busy} disabled={!name.trim() || !!why} onClick={() => void make()}>
           Create
         </Button>
       </Group>
-      <Text size="xs" c="dimmed" px={6} pt={4}>
-        The same steps over another field: draw its plot and change its settings; the twin stays as it is.
-      </Text>
-    </Box>
+    </Modal>
   );
 }
 
@@ -448,7 +458,7 @@ function CopyModal({ tab, state, close }: { tab: Tab; state: State; close: () =>
     if (ok) close();
   };
   return (
-    <Modal opened onClose={close} title={`Open a copy of ${bare(tab.twin)}`} centered size="sm">
+    <Modal opened onClose={close} title={`Duplicate ${bare(tab.twin)}`} centered size="sm">
       <Text size="sm" c="dimmed" mb="sm">
         A new twin with the same steps and values{tab.twin === state.file && state.dirty ? ", your unsaved changes included" : ""}. It opens unsaved: Save writes it as a file of its own, and {bare(tab.twin)} stays as it is.
       </Text>
@@ -468,7 +478,7 @@ function CopyModal({ tab, state, close }: { tab: Tab; state: State; close: () =>
           Cancel
         </Button>
         <Button loading={busy} disabled={!!why} onClick={() => void make()}>
-          Open the copy
+          Duplicate
         </Button>
       </Group>
     </Modal>

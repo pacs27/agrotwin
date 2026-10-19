@@ -1,8 +1,9 @@
-// The twin open, by name, in the top bar: a dropdown of the twins in the server's folder with a
-// search box, where a click opens one, the pencil (or a double click on the name) renames it, and
-// a name nothing matches becomes a new twin. Below them, apart, the examples that come with
-// agrotwin: one opens as a new twin of the folder, which Save keeps as the user's own copy. The
-// icon by the folder's name shows that folder in the file manager.
+// The twin open, by name, in the top bar (or the tabs' plus): a dropdown that starts with what can
+// be started (a blank twin, a file from this computer, a twin pasted from a message), then a search
+// over the twins of the server's folder, where a click opens one, the pencil renames it and a name
+// nothing matches becomes a new twin, and the examples that come with agrotwin: one opens as a new
+// twin of the folder, which Save keeps as the user's own copy. The icon by the folder's name shows
+// that folder in the file manager.
 
 import {
   ActionIcon,
@@ -23,6 +24,7 @@ import {
   IconClipboard,
   IconChevronDown,
   IconExternalLink,
+  IconFilePlus,
   IconFileUpload,
   IconFolderOpen,
   IconPencil,
@@ -41,13 +43,13 @@ interface Props {
   careful: (title: string, go: () => void) => void;
   /** What opens the dropdown instead of the twin's name (the tabs' plus); `toggle` opens and closes it. */
   target?: (toggle: () => void) => React.ReactNode;
-  /** What the dropdown shows first (a new run of the twin open); `close` closes it. */
-  top?: (close: () => void) => React.ReactNode;
-  /** A twin picked that is open already: when it answers true, it took it (a copy is offered). */
+  /** Starts a blank twin (the first tile); without it there is no such tile. */
+  blank?: () => void;
+  /** A twin picked that is open already: when it answers true, it took it (its tab is shown). */
   again?: (file: string) => boolean;
 }
 
-export function TwinPicker({ state, careful, target, top, again }: Props) {
+export function TwinPicker({ state, careful, target, blank, again }: Props) {
   const twins = state.twins;
   const [opened, setOpened] = useState(false);
   const [query, setQuery] = useState("");
@@ -180,12 +182,45 @@ export function TwinPicker({ state, careful, target, top, again }: Props) {
           </Button>
           )}
         </Popover.Target>
-        <Popover.Dropdown p={6}>
-          {top?.(() => setOpened(false))}
+        <Popover.Dropdown p={8}>
+          {/* What can be started, at a glance; then the twins and examples to open. */}
+          <div className="picker-tiles">
+            {blank && (
+              <UnstyledButton className="picker-tile" onClick={() => (setOpened(false), blank())}>
+                <IconFilePlus size={18} />
+                <Text size="xs" fw={600}>
+                  Blank twin
+                </Text>
+              </UnstyledButton>
+            )}
+            <FileButton
+              onChange={(f) => {
+                setOpened(false);
+                if (f) careful(`Open ${f.name}?`, () => void openFile(f));
+              }}
+              accept=".yaml,.yml"
+            >
+              {(props) => (
+                <UnstyledButton {...props} className="picker-tile" title="A .twin.yaml file from this computer">
+                  <IconFileUpload size={18} />
+                  <Text size="xs" fw={600}>
+                    From a file
+                  </Text>
+                </UnstyledButton>
+              )}
+            </FileButton>
+            <UnstyledButton className="picker-tile" onClick={fromClipboard} title="A twin someone sent you as a message, copied">
+              <IconClipboard size={18} />
+              <Text size="xs" fw={600}>
+                Paste a twin
+              </Text>
+            </UnstyledButton>
+          </div>
           <TextInput
             ref={search}
             size="xs"
-            placeholder="Search, or name a new twin"
+            mt={8}
+            placeholder="Find a twin or an example"
             leftSection={<IconSearch size={14} />}
             value={query}
             onChange={(e) => setQuery(e.currentTarget.value)}
@@ -196,28 +231,20 @@ export function TwinPicker({ state, careful, target, top, again }: Props) {
               else if (words) create();
             }}
           />
-          <Box mah={420} style={{ overflowY: "auto", overflowX: "hidden" }}>
-          <Box px={6} pt={8} pb={4}>
-            <Text size="xs" fw={700} tt="uppercase" c="dimmed" style={{ letterSpacing: "0.06em" }}>
-              Your twins
-            </Text>
-            <Group gap={4} wrap="nowrap">
+          <Box mah={380} mt={4} style={{ overflowY: "auto", overflowX: "hidden" }}>
+            <Group gap={4} wrap="nowrap" px={6} pt={8} pb={2}>
+              <Text size="xs" fw={700} tt="uppercase" c="dimmed" style={{ letterSpacing: "0.06em", flex: "none" }}>
+                Your twins
+              </Text>
               <Text size="xs" c="dimmed" truncate title={twins.folder} style={{ minWidth: 0 }}>
-                {twins.folder}
+                · {twins.folder}
               </Text>
               <Tooltip label="Show this folder in the file manager" openDelay={400}>
-                <ActionIcon
-                  variant="subtle"
-                  color="gray"
-                  size="xs"
-                  aria-label={`Show ${twins.folder} in the file manager`}
-                  onClick={() => void revealTwins()}
-                >
+                <ActionIcon variant="subtle" color="gray" size="xs" aria-label={`Show ${twins.folder} in the file manager`} onClick={() => void revealTwins()}>
                   <IconExternalLink size={12} />
                 </ActionIcon>
               </Tooltip>
             </Group>
-          </Box>
             {files.map((f) =>
               renaming?.file === f ? (
                 <Box key={f} px={4} py={2}>
@@ -248,70 +275,41 @@ export function TwinPicker({ state, careful, target, top, again }: Props) {
                 </Group>
               ),
             )}
-            {!files.length && !words && (
-              <Text size="sm" c="dimmed" px={6} py={4}>
-                No twins here yet: type a name to start one, or open an example.
+            {!files.length && (
+              <Text size="xs" c="dimmed" px={6} py={4}>
+                {words ? "No twin by that name." : "None yet: start a blank one or open an example."}
               </Text>
             )}
+            {words && !exact && (
+              <UnstyledButton onClick={create} className="twin-row-open">
+                <Group gap={8} wrap="nowrap">
+                  <IconPlus size={14} />
+                  <Text size="sm" truncate>
+                    New twin “{bare(query.trim())}”
+                  </Text>
+                </Group>
+              </UnstyledButton>
+            )}
             {examples.length > 0 && (
-              <Box mt={6} pt={4} style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}>
-                <Text size="xs" fw={700} tt="uppercase" c="dimmed" px={6} pt={4} pb={2} style={{ letterSpacing: "0.06em" }}>
+              <>
+                <Text size="xs" fw={700} tt="uppercase" c="dimmed" px={6} pt={10} pb={2} style={{ letterSpacing: "0.06em" }}>
                   Examples
-                </Text>
-                <Text size="xs" c="dimmed" px={6} pb={4}>
-                  Come with agrotwin and stay as they are: open one and change it freely; it joins your twins in {twins?.folder ?? "your folder"} only when you Save.
                 </Text>
                 {examples.map((e) => (
                   <UnstyledButton key={e.name} onClick={() => example(e.name)} className="twin-row-open" title={e.about}>
-                    <Group gap={8} wrap="nowrap" align="flex-start">
-                      <IconBook2 size={14} style={{ flex: "none", marginTop: 3 }} color="var(--mantine-color-dimmed)" />
-                      <Box style={{ minWidth: 0, flex: 1 }}>
-                        <Text size="sm" truncate>
-                          {bare(e.name).replace(/_/g, " ")}
-                        </Text>
-                        <Text size="xs" c="dimmed" lineClamp={2}>
-                          {e.about}
-                        </Text>
-                      </Box>
+                    <Group gap={8} wrap="nowrap">
+                      <IconBook2 size={14} style={{ flex: "none" }} color="var(--mantine-color-dimmed)" />
+                      <Text size="sm" truncate style={{ flex: "none", maxWidth: "55%" }}>
+                        {bare(e.name).replace(/_/g, " ")}
+                      </Text>
+                      <Text size="xs" c="dimmed" truncate style={{ minWidth: 0 }}>
+                        {e.about}
+                      </Text>
                     </Group>
                   </UnstyledButton>
                 ))}
-              </Box>
+              </>
             )}
-          </Box>
-          {words && !exact && (
-            <UnstyledButton onClick={create} className="twin-row-open" mt={2}>
-              <Group gap={8} wrap="nowrap">
-                <IconPlus size={14} />
-                <Text size="sm" truncate>
-                  New twin “{bare(query.trim())}”
-                </Text>
-              </Group>
-            </UnstyledButton>
-          )}
-          <Box mt={6} pt={6} style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}>
-            <FileButton
-              onChange={(f) => {
-                setOpened(false);
-                if (f) careful(`Open ${f.name}?`, () => void openFile(f));
-              }}
-              accept=".yaml,.yml"
-            >
-              {(props) => (
-                <UnstyledButton {...props} className="twin-row-open">
-                  <Group gap={8} wrap="nowrap">
-                    <IconFileUpload size={14} />
-                    <Text size="sm">From this computer…</Text>
-                  </Group>
-                </UnstyledButton>
-              )}
-            </FileButton>
-            <UnstyledButton onClick={fromClipboard} className="twin-row-open">
-              <Group gap={8} wrap="nowrap">
-                <IconClipboard size={14} />
-                <Text size="sm">From the clipboard (a twin someone sent)</Text>
-              </Group>
-            </UnstyledButton>
           </Box>
         </Popover.Dropdown>
       </Popover>
