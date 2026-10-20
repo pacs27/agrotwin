@@ -41,6 +41,7 @@ triggers write, its cache, its state file and the readings of its live nodes.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import hmac
 import ipaddress
@@ -48,6 +49,7 @@ import json
 import os
 import sys
 import threading
+import time
 from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -70,6 +72,9 @@ RETRY = 86_400
 # How often the triggers are checked when no schedule comes sooner: a condition (`on`) or new
 # data (`on_new`) is noticed within this long.
 CHECK = "15min"
+
+# How long the twin read from its files is kept, in seconds, while they do not change.
+GRAPH_KEPT = 3600
 
 
 def is_local(host: str) -> bool:
@@ -158,6 +163,9 @@ class Runner(ThreadingHTTPServer):
         self.flow_errors = load_flows(self.plugins, flows or [], store)
         self.clock = clock or Clock()
         self._tick_lock = threading.Lock()
+        # The twin as `graph()` last read it, with the times of the files it came from.
+        self._graph: tuple[tuple, float, dict] | None = None
+        self._graph_lock = threading.Lock()
         self._stop = threading.Event()
         self._poke = threading.Lock()
         self._poked = False
@@ -191,7 +199,33 @@ class Runner(ThreadingHTTPServer):
 
     def graph(self) -> dict:
         """The twin as it is saved now, with the run's values in place for a run, every value
-        canonical (its errors raised with a fix)."""
+        canonical (its errors raised with a fix). Read again when its files change, or after
+        `GRAPH_KEPT` seconds (the shapes it fetches age); a page asking often costs nothing."""
+        with self._graph_lock:
+            try:
+                stamp = self._stamp()
+            except OSError:
+                stamp = None
+            kept = self._graph
+            if (
+                stamp is not None
+                and kept is not None
+                and kept[0] == stamp
+                and time.monotonic() - kept[1] < GRAPH_KEPT
+            ):
+                return copy.deepcopy(kept[2])
+            graph = self._read_graph()
+            self._graph = (stamp, time.monotonic(), graph) if stamp is not None else None
+            return copy.deepcopy(graph)
+
+    def _stamp(self) -> tuple:
+        """The times and sizes of the files the twin is read from."""
+        files = [self.twin]
+        if self.run is not None:
+            files = [self.run.file, self.run.twin_path()]
+        return tuple((str(f), f.stat().st_mtime_ns, f.stat().st_size) for f in files)
+
+    def _read_graph(self) -> dict:
         if self.run is not None:
             # The run may have been pointed at the twin under a new name.
             self.twin = self.run.twin_path().resolve()

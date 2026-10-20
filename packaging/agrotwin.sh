@@ -15,7 +15,9 @@ if [ $# -gt 0 ] && [ "$1" != "app" ]; then
 fi
 
 # `agrotwin app` listens on the container's 127.0.0.1 only; socat carries this computer's
-# 127.0.0.1:8765 to it, so the editor is reachable from here and from nowhere else.
+# 127.0.0.1:8765 (the editor) and 127.0.0.1:8766 (the twins it runs) to it, so they are
+# reachable from here and from nowhere else. socat listens on ports of its own so that 8766
+# stays free for the running twins.
 docker rm -f agrotwin-app >/dev/null 2>&1 || true
 (
   for _ in $(seq 120); do
@@ -26,6 +28,6 @@ docker rm -f agrotwin-app >/dev/null 2>&1 || true
     sleep 1
   done
 ) &
-exec docker run --rm -i --init --name agrotwin-app -p 127.0.0.1:8765:8766 \
+exec docker run --rm -i --init --name agrotwin-app -p 127.0.0.1:8765:18765 -p 127.0.0.1:8766:18766 \
   -v "$HOME_DIR:/home/agrotwin/agrotwin" --entrypoint sh agrotwin \
-  -c "socat TCP-LISTEN:8766,fork,reuseaddr TCP:127.0.0.1:8765 & exec agrotwin app --port 8765 --no-browser"
+  -c "socat TCP-LISTEN:18765,fork,reuseaddr TCP:127.0.0.1:8765 & socat TCP-LISTEN:18766,fork,reuseaddr TCP:127.0.0.1:8766 & exec agrotwin app --port 8765 --no-browser"

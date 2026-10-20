@@ -391,6 +391,12 @@ class Server(ThreadingHTTPServer):
         if hasattr(self, "_tmp"):
             self._tmp.cleanup()
 
+    def handle_error(self, request, client_address) -> None:
+        # A page that left (a reload, a request the editor gave up on) is not an error.
+        if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+            return
+        super().handle_error(request, client_address)
+
     def restart(self, _body) -> dict:
         """Answers, then replaces the process with a new one of the same command: a run the
         engine is in the middle of cannot be interrupted, but its threads and memory go with it."""
@@ -1790,6 +1796,9 @@ class _Handler(BaseHTTPRequestHandler):
                     "see /api/describe, and the routes in `agrotwin.serve`",
                     HTTPStatus.NOT_FOUND,
                 )
+        except (BrokenPipeError, ConnectionResetError):
+            # The page left before the answer: nobody to tell.
+            return
         except _native.AgrotwinError as e:
             fix = e.fix if isinstance(e.fix, list) else [e.fix]
             self._json(HTTPStatus.UNPROCESSABLE_ENTITY, _error(e.code, e.where, e.detail, fix))

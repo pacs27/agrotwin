@@ -996,7 +996,12 @@ fn canonical<'py>(
     plugins: Option<&Bound<'py, Plugins>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let graph = ir::from_value(&to_json(py, graph)?).map_err(|e| ir_error(py, e))?;
-    let graph = twin::canonical(&graph, registry_of(plugins)).map_err(|e| engine_error(py, &e))?;
+    // Without the GIL: the shapes of a twin may take a while (GEOS, a fetch), and the server's
+    // other requests go on meanwhile.
+    let registry = registry_of(plugins);
+    let graph = py
+        .detach(|| twin::canonical(&graph, registry))
+        .map_err(|e| engine_error(py, &e))?;
     from_json(py, &serde_json::to_value(graph).unwrap_or(Value::Null))
 }
 
@@ -1037,7 +1042,10 @@ fn bind<'py>(
         return Err(PyException::new_err("the values of a run are a dict"));
     };
     let set: Vec<(String, Value)> = values.into_iter().collect();
-    let b = runs::bind(&graph, &set, registry_of(plugins)).map_err(|e| engine_error(py, &e))?;
+    let registry = registry_of(plugins);
+    let b = py
+        .detach(|| runs::bind(&graph, &set, registry))
+        .map_err(|e| engine_error(py, &e))?;
     let out = from_json(
         py,
         &serde_json::json!({

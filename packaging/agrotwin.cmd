@@ -17,8 +17,10 @@ exit /b %errorlevel%
 
 :app
 rem `agrotwin app` listens on the container's 127.0.0.1 only; socat carries this computer's
-rem 127.0.0.1:8765 to it, so the editor is reachable from here and from nowhere else.
+rem 127.0.0.1:8765 (the editor) and 127.0.0.1:8766 (the twins it runs) to it, so they are
+rem reachable from here and from nowhere else. socat listens on ports of its own so that 8766
+rem stays free for the running twins.
 docker rm -f agrotwin-app >nul 2>nul
 start "" /b powershell -NoProfile -Command "for ($i = 0; $i -lt 120; $i++) { try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 http://127.0.0.1:8765/ | Out-Null; Start-Process http://127.0.0.1:8765/; break } catch { Start-Sleep 1 } }"
-docker run --rm -i --init --name agrotwin-app -p 127.0.0.1:8765:8766 -v "%HOME_DIR%:/home/agrotwin/agrotwin" --entrypoint sh agrotwin -c "socat TCP-LISTEN:8766,fork,reuseaddr TCP:127.0.0.1:8765 & exec agrotwin app --port 8765 --no-browser"
+docker run --rm -i --init --name agrotwin-app -p 127.0.0.1:8765:18765 -p 127.0.0.1:8766:18766 -v "%HOME_DIR%:/home/agrotwin/agrotwin" --entrypoint sh agrotwin -c "socat TCP-LISTEN:18765,fork,reuseaddr TCP:127.0.0.1:8765 & socat TCP-LISTEN:18766,fork,reuseaddr TCP:127.0.0.1:8766 & exec agrotwin app --port 8765 --no-browser"
 exit /b %errorlevel%

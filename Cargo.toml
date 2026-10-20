@@ -29,3 +29,12 @@ opt-level = 3
 
 [profile.dev.package.wasmparser]
 opt-level = 3
+
+# Debug and test builds keep line tables (backtraces work) but not full debug info, and no
+# incremental cache: target/ stays a fraction of its size.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+debug = false
