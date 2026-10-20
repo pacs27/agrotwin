@@ -29,6 +29,11 @@ lint:
 catalog:
     uv run catalog/build.py
 
+# Regenerate docs/guide/04-nodes.md (the steps a twin can use) from `agrotwin ops`, with no plugins or
+# flows of the user's in it.
+guide:
+    AGROTWIN_HOME=$(mktemp -d) uv run --project bindings/python agrotwin ops | python3 docs/guide/generate_nodes.py > docs/guide/04-nodes.md
+
 # Check every cf: id against the live CF table (needs network; `check` does not run it).
 catalog-verify:
     uv run catalog/build.py --verify

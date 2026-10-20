@@ -2,6 +2,8 @@
 
 ## Start here
 
+- [Tutorial](TUTORIAL.md): eight short chapters with screenshots: the editor, key concepts, recipes,
+  every step, plugins and how to write your own.
 - [Quick start](QUICKSTART.md): install, open an example, build your first twin on the map, and
   read, check, run and share it as a file.
 

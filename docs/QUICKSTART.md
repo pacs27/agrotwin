@@ -7,6 +7,8 @@ A **twin** is a set of **steps** (boxes) wired together. Each step does one thin
 satellite images, compute an index, summarise it over a field. You say what you want to know;
 the engine fetches the data, clips it to your field, puts it on one grid and computes the rest.
 
+Prefer pictures? The [tutorial](TUTORIAL.md) walks through the editor with screenshots.
+
 ## 1. Install
 
 agrotwin runs in Docker, so you need nothing else. Install

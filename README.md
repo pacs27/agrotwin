@@ -204,7 +204,7 @@ agrotwin ops                            # every op, by source and sector
 agrotwin ops sentinel2/l2a@2            # one op in full: inputs, settings, outputs
 ```
 
-The [full quick start](docs/QUICKSTART.md) walks through installing, a first twin, checking, running and sharing.
+New to the editor? Follow the [tutorial](docs/TUTORIAL.md): eight short chapters with screenshots, key concepts, recipes, every step and how to write plugins. The [full quick start](docs/QUICKSTART.md) walks through installing, a first twin, checking, running and sharing.
 
 ## How it works
 
@@ -224,6 +224,7 @@ Plugins (native Rust, Python, WASM or remote) add ops without changing it.
 
 | Read more | |
 |---|---|
+| [docs/TUTORIAL.md](docs/TUTORIAL.md) | Eight chapters with screenshots: the editor, concepts, recipes, every step, plugins |
 | [docs/QUICKSTART.md](docs/QUICKSTART.md) | Install, first twin, check, run, share |
 | [docs/DESIGN.md](docs/DESIGN.md) | The full design: variables, layers, domains, connectors, models, the twin |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | The engine: Twin IR, planner, cache, plugins |
