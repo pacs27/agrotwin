@@ -4,12 +4,14 @@
 //   ?hub=explore                 the flows hub, everyone's flows (`&q=`, `&topic=`, `&tag=`, `&sort=`)
 //   ?hub=mine                    the flows hub, one's own twins (`&q=`)
 //   ?flow=<id>                   one flow's page (`&tab=community`)
+//   ?page=tutorial               the tutorial, a page of its own
 import { useSyncExternalStore } from "react";
 
 export type HubPage = "explore" | "mine";
 
 export interface Route {
   hub?: HubPage;
+  page?: "tutorial";
   flow?: string;
   tab?: string;
   q?: string;
@@ -18,7 +20,7 @@ export interface Route {
   sort?: string;
 }
 
-const KEYS = ["hub", "flow", "tab", "q", "topic", "tag", "sort"] as const;
+const KEYS = ["hub", "page", "flow", "tab", "q", "topic", "tag", "sort"] as const;
 
 /** The route a query string names; a word it does not know is left out. */
 export function parseRoute(search: string): Route {
@@ -29,6 +31,7 @@ export function parseRoute(search: string): Route {
     const v = p.get(k);
     if (v?.trim()) route[k] = v as never;
   }
+  if (route.page && route.page !== "tutorial") delete route.page;
   if (route.hub && route.hub !== "explore" && route.hub !== "mine") route.hub = "explore";
   return route;
 }

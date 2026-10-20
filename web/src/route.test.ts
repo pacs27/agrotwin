@@ -5,6 +5,8 @@ describe("route", () => {
   it("reads the page from the address", () => {
     expect(parseRoute("?twin=ndvi&hub=mine&q=olive")).toEqual({ hub: "mine", q: "olive" });
     expect(parseRoute("?flow=abc&tab=community")).toEqual({ flow: "abc", tab: "community" });
+    expect(parseRoute("?page=tutorial")).toEqual({ page: "tutorial" });
+    expect(parseRoute("?page=other")).toEqual({});
     expect(parseRoute("?hub=nowhere")).toEqual({ hub: "explore" });
     expect(parseRoute("?q=%20%20")).toEqual({});
   });

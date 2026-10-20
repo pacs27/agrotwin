@@ -2314,3 +2314,46 @@ body {
     animation: none;
   }
 }
+/* The tutorial page: its chapters beside the one on show, its screenshots framed. */
+.tutorial-layout {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 40px;
+  align-items: start;
+}
+@media (max-width: 62em) {
+  .tutorial-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+}
+.tutorial-nav {
+  position: sticky;
+  top: 0;
+}
+.tutorial .hub-doc {
+  max-width: none;
+}
+.tutorial img {
+  display: block;
+  width: 100%;
+  margin: 8px 0 20px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+}
+.tutorial-pager {
+  border-top: 1px solid var(--line);
+}
+/* The tutorial button blinks until it is opened once. */
+.tutorial-new {
+  animation: tutorial-blink 1.2s ease-in-out infinite;
+}
+@keyframes tutorial-blink {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(34, 139, 230, 0.7); transform: scale(1); }
+  50% { box-shadow: 0 0 0 8px rgba(34, 139, 230, 0); transform: scale(1.12); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tutorial-new {
+    animation: none;
+  }
+}

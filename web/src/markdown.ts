@@ -88,9 +88,13 @@ export function blocks(doc: string): Block[] {
     if (item) {
       flush();
       const ordered = /\d/.test(item[1]);
+      // An item goes on over the indented lines that follow it, with no blank between.
+      const words = [item[2]];
+      while (i + 1 < lines.length && /^\s{2,}\S/.test(lines[i + 1]) && !/^([-*+]|\d+[.)])\s+/.test(lines[i + 1].trim()) && !lines[i + 1].trim().startsWith("```"))
+        words.push(lines[++i].trim());
       const last = out[out.length - 1];
-      if (last?.kind === "list" && last.ordered === ordered) last.items.push(spans(item[2]));
-      else out.push({ kind: "list", ordered, items: [spans(item[2])] });
+      if (last?.kind === "list" && last.ordered === ordered) last.items.push(spans(words.join(" ")));
+      else out.push({ kind: "list", ordered, items: [spans(words.join(" "))] });
       continue;
     }
     if (trimmed.startsWith(">")) {

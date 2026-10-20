@@ -28,6 +28,7 @@ import {
   IconDownload,
   IconFilePlus,
   IconHome,
+  IconHelp,
   IconLayoutSidebarRight,
   IconMoon,
   IconPlug,
@@ -47,7 +48,30 @@ import { PluginsDialog } from "./PluginsDialog";
 import { ResourcesDialog } from "./ResourcesDialog";
 import { ShareMenu } from "./ShareMenu";
 import { RunningButton } from "./RunningButton";
+import { TutorialPage } from "./TutorialPage";
 import { TwinPicker } from "./TwinPicker";
+
+const TUTORIAL_SEEN = "agrotwin.tutorialSeen";
+
+/** True until the tutorial button has been clicked once (per browser). */
+function useTutorialNew(): [boolean, () => void] {
+  const [fresh, setFresh] = useState(() => {
+    try {
+      return !localStorage.getItem(TUTORIAL_SEEN);
+    } catch {
+      return false;
+    }
+  });
+  const seen = () => {
+    setFresh(false);
+    try {
+      localStorage.setItem(TUTORIAL_SEEN, "1");
+    } catch {
+      /* storage blocked: the hint just shows again next time */
+    }
+  };
+  return [fresh, seen];
+}
 
 const mod = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl";
 
@@ -62,6 +86,7 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
   // What waits for "lose the changes?" (New, or opening another twin), when there are some.
   const [pending, setPending] = useState<{ title: string; go: () => void } | null>(null);
   const [plugins, setPlugins] = useState(false);
+  const [tutorialNew, tutorialSeen] = useTutorialNew();
   const [resources, setResources] = useState(false);
   // The flows hub is a page of its own, in the address (`?hub=explore`, route.ts).
   const openHub = (hub: HubPage) => goTo({ hub });
@@ -225,6 +250,23 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
         )}
         {!phone && scenario}
         {!narrow && (
+          <Tooltip label="Tutorial: your first twin, step by step" opened={tutorialNew ? true : undefined} position="bottom">
+            <ActionIcon
+              size="lg"
+              variant={tutorialNew ? "filled" : "subtle"}
+              color={tutorialNew ? "blue" : "gray"}
+              className={tutorialNew ? "tutorial-new" : undefined}
+              onClick={() => {
+                tutorialSeen();
+                goTo({ page: "tutorial" });
+              }}
+              aria-label="Tutorial"
+            >
+              <IconHelp size={18} />
+            </ActionIcon>
+          </Tooltip>
+        )}
+        {!narrow && (
           <Menu position="bottom-end" width={260}>
             <Menu.Target>
               <ActionIcon size="lg" aria-label="Settings">
@@ -289,6 +331,9 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
                 </>
               )}
               <Menu.Divider />
+              <Menu.Item leftSection={<IconHelp size={16} />} onClick={() => goTo({ page: "tutorial" })}>
+                Tutorial
+              </Menu.Item>
               <Menu.Item leftSection={<IconPlug size={16} />} onClick={() => setPlugins(true)}>
                 Plugins
               </Menu.Item>
@@ -303,6 +348,7 @@ export function TopBar({ state, palette, togglePalette, toggleInspector }: Props
         )}
       </Group>
 
+      <TutorialPage />
       <PluginsDialog opened={plugins} onClose={() => setPlugins(false)} />
       <ResourcesDialog opened={resources} onClose={() => setResources(false)} />
       <FlowsHub state={state} careful={careful} />

@@ -13,6 +13,13 @@ describe("a flow's card", () => {
     expect(blocks(doc)[6]).toEqual({ kind: "code", text: "ir: x" });
   });
 
+  it("keeps an item's indented lines in the item", () => {
+    const [list] = blocks("- one that goes\n  on to a second line\n- two\n\nafter");
+    expect(list).toMatchObject({ kind: "list", ordered: false });
+    expect(list.kind === "list" && list.items.length).toBe(2);
+    expect(list.kind === "list" && summaryOf("- one that goes\n  on to a second line")).toBe("one that goes on to a second line");
+  });
+
   it("reads bold, code and links, and only https links are links", () => {
     expect(spans("**big** `x` [doc](https://example.org)")).toEqual([
       { kind: "bold", spans: [{ kind: "text", text: "big" }] },
