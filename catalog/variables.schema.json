@@ -36,6 +36,13 @@
           "minItems": 2,
           "maxItems": 2
         },
+        "labels": {
+          "description": "What each whole value of a map of classes means, in words (the editor shows them in the legend and when pointing at a pixel).",
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": { "pattern": "^-?\\d+$" },
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
         "cell_methods": {
           "description": "CF cell_methods per dimension.",
           "type": "object",

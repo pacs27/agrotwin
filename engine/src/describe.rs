@@ -3443,6 +3443,7 @@ pub fn describe(catalog: &Catalog, plugins: &Arc<Registry>) -> Value {
                 "id": v.id,
                 "units": v.units,
                 "values": v.values,
+                "labels": v.labels,
                 "dims": v.dims,
                 "cell_methods": {"area": v.cell_methods.area, "time": v.cell_methods.time},
                 "upsample": {"space": v.upsample.space, "time": v.upsample.time},

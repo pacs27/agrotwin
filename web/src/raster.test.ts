@@ -7,7 +7,9 @@ import {
   cellCorners,
   colourOf,
   decode,
+  labelText,
   legendHtml,
+  withLabels,
   lngLat,
   mercator,
   paint,
@@ -116,6 +118,18 @@ describe("colours", () => {
     const legend = legendHtml("above_04", s, "");
     expect(legend).toContain("#440154");
     expect(legend).toContain("#fde725");
+  });
+
+  it("names the classes of a map that has names", () => {
+    const names = { "8": "clay loam", "12": "clay" };
+    const s = withLabels(scaleOf([new Float32Array([8, 12, 8])]), names);
+    expect(legendHtml("soil_texture", s, "")).toContain("8 clay loam");
+    expect(legendHtml("soil_texture", s, "")).toContain("12 clay");
+    expect(labelText(8, names)).toBe("8 clay loam");
+    expect(labelText(3, names)).toBe("3");
+    expect(labelText(8)).toBe("8");
+    const ramp = withLabels(scaleOf([new Float32Array([0.1, 0.5, 0.9])]), names);
+    expect(ramp.kind).toBe("ramp");
   });
 
   it("stretches a ramp over the middle of the values", () => {

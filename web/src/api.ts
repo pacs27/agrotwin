@@ -86,6 +86,8 @@ export interface Variable {
   alias: string;
   id: string;
   units: string;
+  /** What each whole value of a map of classes means (`"8": "clay loam"`), when it has names. */
+  labels?: Record<string, string>;
   /** CF `cell_methods`: how the variable is summed up over an area and over time (`time: sum` for rain). */
   cell_methods?: { area?: string | null; time?: string | null };
 }

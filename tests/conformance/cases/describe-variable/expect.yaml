@@ -8,6 +8,7 @@ entry:
     time: point
   dims: []
   id: cf:normalized_difference_vegetation_index
+  labels: {}
   units: '1'
   upsample:
     space: bilinear

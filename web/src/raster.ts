@@ -49,7 +49,7 @@ export function decode(answer: ViewAnswer): Raster {
  * percentile, so a handful of extreme pixels does not wash out the rest.
  */
 export type Scale =
-  | { kind: "classes"; classes: number[]; stops?: string[] }
+  | { kind: "classes"; classes: number[]; stops?: string[]; labels?: Record<string, string> }
   | { kind: "ramp"; lo: number; hi: number; min: number; max: number; stops?: string[] }
   | { kind: "empty" };
 
@@ -289,6 +289,17 @@ export function valueText(v: number): string {
   return String(Number(v.toPrecision(3)));
 }
 
+/** A value as a class is read: its name when it has one (`8 clay loam`), else the number. */
+export function labelText(v: number, labels?: Record<string, string>): string {
+  const name = labels?.[String(v)];
+  return name ? `${valueText(v)} ${name}` : valueText(v);
+}
+
+/** A scale with the names of its classes, when it is a scale of classes. */
+export function withLabels(scale: Scale, labels?: Record<string, string>): Scale {
+  return labels && scale.kind === "classes" ? { ...scale, labels } : scale;
+}
+
 /** The legend: a swatch per class, or the ramp between the values it is stretched over. */
 export function legendHtml(layer: string, scale: Scale, units: string): string {
   const name = `<b>${esc(layer)}</b>`;
@@ -297,7 +308,7 @@ export function legendHtml(layer: string, scale: Scale, units: string): string {
   if (scale.kind === "classes") {
     const n = scale.classes.length;
     const items = scale.classes
-      .map((c, k) => `<span class="class"><i style="background:${hex(classColour(k, n, scale.stops))}"></i>${esc(valueText(c))}</span>`)
+      .map((c, k) => `<span class="class"><i style="background:${hex(classColour(k, n, scale.stops))}"></i>${esc(labelText(c, scale.labels))}</span>`)
       .join("");
     return `${name} ${items}${u ? `<span>${u}</span>` : ""}`;
   }

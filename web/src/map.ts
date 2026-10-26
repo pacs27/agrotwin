@@ -21,7 +21,8 @@ import {
   colourOf,
   paint,
   scaleOf,
-  valueText,
+  labelText,
+  withLabels,
   type Block,
   type Raster,
   type Scale,
@@ -100,6 +101,8 @@ interface Shown {
   raster: Raster;
   blocks: Block[];
   scale: Scale;
+  /** Names of the whole values of a map of classes, for the legend and the value under the pointer. */
+  labels?: Record<string, string>;
   time: number;
   /** Drawn as a dot at each pixel that is not 0 (what a count counted), not as an image. */
   marks: boolean;
@@ -585,6 +588,7 @@ export class ResultMap {
     stops?: string[],
     span?: [number, number],
     marks = false,
+    labels?: Record<string, string>,
   ): Promise<void> {
     await this.ready();
     const before = this.shown;
@@ -594,7 +598,8 @@ export class ResultMap {
       units: spec?.units && spec.units !== "1" ? spec.units : "",
       raster,
       blocks: blocks(raster),
-      scale: scaleOf(raster.steps, stops, span),
+      scale: withLabels(scaleOf(raster.steps, stops, span), labels),
+      labels,
       // The day chosen (on the map, the chart), else the time on show before, else the last.
       time:
         nearest(raster.times, this.at) ??
@@ -689,7 +694,7 @@ export class ResultMap {
     const units = Number.isFinite(v) && shown.units ? ` <span>${esc(shown.units)}</span>` : "";
     const t = shown.raster.times[shown.time];
     const when = t ? ` · ${t.slice(0, 16).replace("T", " ")}` : "";
-    this.probe.innerHTML = `<b>${esc(valueText(v))}</b>${units}<small>${esc(shown.layer)}${esc(when)}</small>`;
+    this.probe.innerHTML = `<b>${esc(labelText(v, shown.labels))}</b>${units}<small>${esc(shown.layer)}${esc(when)}</small>`;
     this.probe.classList.toggle("nodata", !Number.isFinite(v));
     this.probe.style.transform = `translate(${point.x + 14}px, ${point.y + 14}px)`;
     this.probe.hidden = false;
@@ -714,7 +719,7 @@ export class ResultMap {
     const units = shown.units ? ` <span>${esc(shown.units)}</span>` : "";
     const t = shown.raster.times[shown.time];
     const when = t ? ` · ${t.slice(0, 16).replace("T", " ")}` : "";
-    this.probe.innerHTML = `<b>${esc(valueText(v))}</b>${units}<small>${esc(shown.layer)}${esc(when)}</small>`;
+    this.probe.innerHTML = `<b>${esc(labelText(v, shown.labels))}</b>${units}<small>${esc(shown.layer)}${esc(when)}</small>`;
     this.probe.classList.remove("nodata");
     this.probe.style.transform = `translate(${point.x + 14}px, ${point.y + 14}px)`;
     this.probe.hidden = false;

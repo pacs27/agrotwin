@@ -45,6 +45,9 @@ pub struct Variable {
     pub match_: Option<Match>,
     pub units: String,
     pub values: Option<[f64; 2]>,
+    /// What each whole value of a map of classes means, in words (`"8": clay loam`).
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
     pub cell_methods: CellMethods,
     pub upsample: Upsample,
     #[serde(default)]
@@ -153,6 +156,15 @@ mod tests {
         assert_eq!(ndvi.cell_methods.time.as_deref(), Some("point"));
         assert_eq!(ndvi.upsample.space.as_deref(), Some("bilinear"));
         assert!(c.get("no_such_variable").is_none());
+    }
+
+    #[test]
+    fn maps_of_classes_have_labels() {
+        let c = Catalog::builtin();
+        let texture = c.get("soil_texture").unwrap();
+        assert_eq!(texture.labels.len(), 12);
+        assert_eq!(texture.labels["8"], "clay loam");
+        assert!(c.get("ndvi").unwrap().labels.is_empty());
     }
 
     #[test]

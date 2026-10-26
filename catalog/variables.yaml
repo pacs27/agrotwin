@@ -114,18 +114,53 @@ variables:
     values: [0, 3] # CloudSEN12's classes: 0 clear, 1 thick cloud, 2 thin cloud, 3 cloud shadow
     cell_methods: { area: mode, time: point }
     upsample: { space: nearest, time: constant }
+    labels:
+      "0": clear
+      "1": thick cloud
+      "2": thin cloud
+      "3": cloud shadow
   crop_class:
     id: agrotwin:crop_class # the crop a map says a pixel grew, in the LUCAS / EUCROPMAP legend; not in CF v95
     units: "1"
     values: [100, 800] # 211 common wheat, 212 durum wheat, 213 barley, 216 maize, 231 sunflower, 240 dry pulses, 290 bare arable land, 300 woodland and permanent crops, 500 grassland, 800 wetland...
     cell_methods: { area: mode, time: point }
     upsample: { space: nearest, time: constant }
+    labels:
+      "100": artificial land
+      "211": common wheat
+      "212": durum wheat
+      "213": barley
+      "214": rye
+      "215": oats
+      "216": maize
+      "217": rice
+      "218": triticale
+      "219": other cereals
+      "221": potatoes
+      "222": sugar beet
+      "223": other root crops
+      "230": other industrial crops
+      "231": sunflower
+      "232": rape and turnip rape
+      "233": soya
+      "240": dry pulses
+      "250": fodder crops
+      "290": bare arable land
+      "300": woodland and shrubland
+      "500": grassland
+      "600": bare land
+      "700": water
+      "800": wetland
   field_class:
     id: agrotwin:field_class # what a field boundary model says a pixel is; not in CF v95
     units: "1"
     values: [0, 2] # Fields of The World's classes: 0 neither, 1 inside a field, 2 field boundary
     cell_methods: { area: mode, time: point }
     upsample: { space: nearest, time: constant }
+    labels:
+      "0": outside fields
+      "1": inside a field
+      "2": field boundary
   region:
     id: agrotwin:region # the number of a patch of connected pixels (core/regions@1); its GeoJSON is polygons
     units: "1"
@@ -417,6 +452,19 @@ variables:
     values: [1, 12]
     cell_methods: { area: mode }
     upsample: { space: nearest, time: constant }
+    labels:
+      "1": sand
+      "2": loamy sand
+      "3": sandy loam
+      "4": loam
+      "5": silt loam
+      "6": silt
+      "7": sandy clay loam
+      "8": clay loam
+      "9": silty clay loam
+      "10": sandy clay
+      "11": silty clay
+      "12": clay
   om:
     id: agrotwin:om # soil organic matter; not in CF v95
     units: "%"
