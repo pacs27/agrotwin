@@ -339,11 +339,17 @@ export function setPalette(id: string, palette: string): void {
   emit();
 }
 
+/** What the whole values of node `id` mean, when its variable names its classes (a soil texture). */
+function labelsOf(id: string): Record<string, string> | undefined {
+  const variable = (state.specs[layerOf(id)] ?? state.specs[id])?.variable;
+  return variable ? state.describe?.variables.find((x) => x.alias === variable)?.labels : undefined;
+}
+
 /** Puts node `id`'s pixels on the map, in its palette; tree tops and what a count counted as dots. */
 function showOnMap(id: string, raster: Raster): Promise<void> | undefined {
   const marks = state.results[id]?.marks || ["core/peaks@1", "core/region_centres@1"].includes(opOf(id) ?? "");
   return map
-    ?.show(id, raster, state.specs[id], stopsOf(paletteOf(id)), spanOf(paletteOf(id)), marks)
+    ?.show(id, raster, state.specs[layerOf(id)] ?? state.specs[id], stopsOf(paletteOf(id)), spanOf(paletteOf(id)), marks, labelsOf(id))
     ?.then(() => {
       move();
       followMapTab();
@@ -2546,13 +2552,64 @@ function showGroupsInUrl(): void {
   if (new URLSearchParams(location.search).get("view")) return;
   const url = new URL(location.href);
   const path = state.inside.map((l) => l.id).join("/");
+  const before = url.searchParams.get("group") ?? "";
   if (path) url.searchParams.set("group", path);
   else url.searchParams.delete("group");
-  if (url.href !== location.href) window.history.replaceState(window.history.state, "", url);
+  if (url.href === location.href) return;
+  // Going into a group is a page of its own: the browser's back closes it again.
+  if (!followingHistory && path.length > before.length) window.history.pushState({ group: path }, "", url);
+  else window.history.replaceState(window.history.state, "", url);
 }
+
+/** Back out of the group open last: the browser's back when it is a page of its own (so no dead
+ * page is left to go back to), else just closing it. */
+export function closeGroup(): void {
+  const path = state.inside.map((l) => l.id).join("/");
+  if (path && window.history.state?.group === path) window.history.back();
+  else void leaveGroup();
+}
+
+// Set while the groups open are being made to match the address (the page loading, back or
+// forward): the address already says where we are, so no new history entry.
+let followingHistory = false;
+let followingAgain = false;
+
+/** Back or forward: goes into or out of groups until the ones open are the ones the address names. */
+async function followGroupsInUrl(): Promise<void> {
+  if (new URLSearchParams(location.search).get("view")) return;
+  if (followingHistory) {
+    followingAgain = true;
+    return;
+  }
+  followingHistory = true;
+  try {
+    do {
+      followingAgain = false;
+      const want = (new URL(location.href).searchParams.get("group") ?? "").split("/").filter(Boolean);
+      const have = state.inside.map((l) => l.id);
+      let common = 0;
+      while (common < have.length && common < want.length && have[common] === want[common]) common++;
+      while (state.inside.length > common) {
+        const depth = state.inside.length;
+        await leaveGroup();
+        if (state.inside.length === depth) break;
+      }
+      for (const id of want.slice(common)) {
+        await enterGroup(id);
+        if (state.inside.at(-1)?.id !== id) break;
+      }
+    } while (followingAgain);
+  } finally {
+    followingHistory = false;
+    showGroupsInUrl();
+  }
+}
+window.addEventListener("popstate", () => void followGroupsInUrl());
 
 /** Goes into the groups the address named when the page was loaded, as far as they are there. */
 async function enterAskedGroups(): Promise<void> {
+  // The address was cleared of the groups when the twin opened, so each one entered is a page of
+  // its own on top of the twin: back closes them one by one.
   for (const id of askedGroups) {
     if (!state.graph.nodes.some((n) => n.id === id && n.op === GROUP)) {
       return status(`No group ${id} here: showing ${state.inside.at(-1)?.title ?? "the twin"}.`, "bad");
@@ -3035,7 +3092,7 @@ document.addEventListener("keydown", (e) => {
     else if (state.selected) remove(state.selected);
   } else if (e.key === "Escape") {
     if (state.picked.length || state.selected) select(undefined);
-    else if (state.inside.length) void leaveGroup();
+    else if (state.inside.length) closeGroup();
   }
 });
 // ⌘V: a twin copied as text (Share ▸ Copy as text, a chat message) opens; anything else pastes

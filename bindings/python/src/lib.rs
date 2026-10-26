@@ -831,10 +831,13 @@ fn add<'py>(
     plugins: Option<&Bound<'py, Plugins>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let graph = graph_of(py, graph)?;
-    let graph = graph::normalize_written(&graph).map_err(|e| engine_error(py, &e))?;
-    let specs = Session::builtin()
-        .with_plugins(registry_of(plugins))
-        .add_graph(&graph)
+    let registry = registry_of(plugins);
+    // Without the GIL: a big twin takes a while to infer, and the editor's other requests wait.
+    let specs = py
+        .detach(|| {
+            let graph = graph::normalize_written(&graph)?;
+            Session::builtin().with_plugins(registry).add_graph(&graph)
+        })
         .map_err(|e| engine_error(py, &e))?;
     from_json(py, &serde_json::to_value(specs).unwrap_or(Value::Null))
 }
@@ -1490,8 +1493,19 @@ fn view<'py>(
         cached_only,
         ..exec::Options::default()
     };
-    let v = py
-        .detach(|| agrotwin_engine::view::view(&graph, layer, &series, options))
+    // Without the GIL, the bytes too: a long series takes a while to lay out, and every other
+    // request (entering a group, a check) would wait on it.
+    let (v, steps) = py
+        .detach(|| {
+            agrotwin_engine::view::view(&graph, layer, &series, options).map(|v| {
+                let steps: Vec<Vec<u8>> = v
+                    .steps
+                    .iter()
+                    .map(|step| step.iter().flat_map(|x| x.to_le_bytes()).collect())
+                    .collect();
+                (v, steps)
+            })
+        })
         .map_err(|e| exec_error(py, &e))?;
     let out = PyDict::new(py);
     out.set_item("width", v.width)?;
@@ -1504,9 +1518,8 @@ fn view<'py>(
         out.set_item("times", times)?;
     }
     let values = PyList::empty(py);
-    for step in &v.steps {
-        let bytes: Vec<u8> = step.iter().flat_map(|x| x.to_le_bytes()).collect();
-        values.append(pyo3::types::PyBytes::new(py, &bytes))?;
+    for bytes in &steps {
+        values.append(pyo3::types::PyBytes::new(py, bytes))?;
     }
     out.set_item("values", values)?;
     let counts = from_json(

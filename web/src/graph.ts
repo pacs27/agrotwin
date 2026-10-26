@@ -662,7 +662,8 @@ export function signature(graph: Graph, id: string, scenario?: string): string {
   if (outer) return JSON.stringify([signature(graph, outer, scenario), id]);
   const nodes = upstream(graph, id).map((i) => {
     const n = node(graph, i)!;
-    return [n.id, n.op, n.inputs ?? [], n.params ?? {}];
+    // A group's steps are what it computes: two groups of one name are two things.
+    return [n.id, n.op, n.inputs ?? [], n.params ?? {}, n.steps ?? null];
   });
   const swaps = scenario ? (graph.scenarios?.[scenario] ?? {}) : {};
   return JSON.stringify([nodes, scenario ?? null, swaps]);

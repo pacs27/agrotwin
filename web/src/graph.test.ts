@@ -234,6 +234,21 @@ describe("steps inside a flow node", () => {
   });
 });
 
+describe("the signature of a group", () => {
+  const twin = (reference: string) => ({
+    ir: "agrotwin/1",
+    nodes: [
+      { id: "plots", op: "core/group@1", inputs: [], params: {}, steps: { nodes: [{ id: "a", op: "sigpac/recinto@1", params: { reference } }] } },
+      { id: "photo", op: "core/group@1", inputs: ["plots.a"], params: {}, steps: { nodes: [] } },
+    ],
+  });
+
+  it("changes with the group's steps, so two twins with groups of one name do not share results", () => {
+    expect(signature(twin("14:900:0:0:68:122:2"), "photo")).not.toBe(signature(twin("14:42:0:0:30:157:1"), "photo"));
+    expect(signature(twin("14:42:0:0:30:157:1"), "photo")).toBe(signature(twin("14:42:0:0:30:157:1"), "photo"));
+  });
+});
+
 describe("HTTP in and out", () => {
   const g = {
     ir: "agrotwin/1",

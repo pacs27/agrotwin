@@ -17,7 +17,7 @@ import {
 } from "@tabler/icons-react";
 import { useEffect, useRef, useState } from "react";
 import { scenarioAt, triggerAt } from "../graph";
-import { add, arrange, debugLines, editor, groupPicked, history, leaveGroup, retitleGroup, select, shown, steps, type State } from "../store";
+import { add, arrange, debugLines, editor, closeGroup, groupPicked, history, retitleGroup, select, shown, steps, type State } from "../store";
 import { OP_DRAG } from "./drag";
 import { Chart } from "./Chart";
 import { Console } from "./Console";
@@ -109,7 +109,7 @@ function Inside({ state }: { state: State }) {
     <Paper className="canvas-inside" shadow="sm" withBorder px="xs" py={4}>
       <Group gap="xs" wrap="nowrap">
         <Tooltip label="Close this group: its nodes go back in it (Esc). Faded: what it reads from outside. Save writes the twin with every group closed.">
-          <Button size="compact-sm" variant="light" leftSection={<IconArrowLeft size={15} />} disabled={state.busy} onClick={() => void leaveGroup()}>
+          <Button size="compact-sm" variant="light" leftSection={<IconArrowLeft size={15} />} onClick={closeGroup}>
             Back
           </Button>
         </Tooltip>
