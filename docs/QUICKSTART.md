@@ -11,24 +11,12 @@ Prefer pictures? The [tutorial](TUTORIAL.md) walks through the editor with scree
 
 ## 1. Install
 
-agrotwin runs in Docker, so you need nothing else. Install
-[Docker Desktop](https://www.docker.com/products/docker-desktop/) (or Docker Engine on Linux),
-start it, then:
+With [uv](https://docs.astral.sh/uv/getting-started/installation/) (macOS 14+ on Apple silicon,
+or Linux with glibc 2.39+):
 
 ```sh
-# macOS and Linux
-git clone https://github.com/pacs27/agrotwin.git && cd agrotwin && ./install.sh
-```
-
-```bat
-:: Windows (Command Prompt)
-git clone https://github.com/pacs27/agrotwin.git && cd agrotwin && install.cmd
-```
-
-The first build compiles the engine and takes a while. When it ends, type:
-
-```sh
-agrotwin
+uv tool install agrotwin
+agrotwin app
 ```
 
 The editor opens in your browser at http://127.0.0.1:8765, on your folder `~/agrotwin`. That
@@ -36,7 +24,8 @@ folder holds everything of yours: your twins, flows and functions. Results are c
 `~/.cache/agrotwin`, so a second run of the same thing is instant. `Ctrl-C` in the terminal
 stops the editor.
 
-To install from source instead (no Docker), see [Install](../README.md#install) in the README.
+On Windows, an Intel Mac or an older Linux, agrotwin runs in Docker; see
+[Install](../README.md#install) in the README, which also covers installing from source.
 
 ## 2. Open an example
 

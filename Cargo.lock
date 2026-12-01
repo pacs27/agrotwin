@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "agrotwin-aquacrop"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "agrotwin-engine",
  "serde_json",
@@ -12,7 +12,7 @@ dependencies = [
 
 [[package]]
 name = "agrotwin-cdse"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "agrotwin-engine",
  "agrotwin-gdal",
@@ -21,7 +21,7 @@ dependencies = [
 
 [[package]]
 name = "agrotwin-cli"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "agrotwin-aquacrop",
  "agrotwin-cdse",
@@ -38,7 +38,7 @@ dependencies = [
 
 [[package]]
 name = "agrotwin-drone"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "agrotwin-engine",
  "agrotwin-gdal",
@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "agrotwin-engine"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "agrotwin-gdal",
  "geos",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "agrotwin-epanet"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "agrotwin-engine",
  "epanet",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "agrotwin-eucropmap"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "agrotwin-engine",
  "agrotwin-gdal",
@@ -83,14 +83,14 @@ dependencies = [
 
 [[package]]
 name = "agrotwin-gdal"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "gdal-sys",
 ]
 
 [[package]]
 name = "agrotwin-gee"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "agrotwin-engine",
  "agrotwin-gdal",
@@ -99,14 +99,14 @@ dependencies = [
 
 [[package]]
 name = "agrotwin-plugin"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "agrotwin-python"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "agrotwin-aquacrop",
  "agrotwin-cdse",
@@ -123,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "agrotwin-sigpac"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "agrotwin-engine",
  "serde_json",
@@ -132,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "agrotwin-whitebox"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "agrotwin-engine",
  "serde_json",

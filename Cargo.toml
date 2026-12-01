@@ -3,7 +3,7 @@ resolver = "2"
 members = ["engine", "engine/gdal-io", "plugins/epanet", "plugins/aquacrop", "plugins/gee", "plugins/cdse", "plugins/sigpac", "plugins/eucropmap", "plugins/drone", "plugins/whitebox", "plugins/sdk", "cli", "bindings/python"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/pacs27/agrotwin"
@@ -38,3 +38,9 @@ incremental = false
 
 [profile.dev.package."*"]
 debug = false
+
+# Release builds are not stripped: the strip rustc runs on macOS (rust-objcopy) leaves the
+# extension's string table misaligned, and dyld on macOS 27 refuses to load it ("mis-aligned
+# LINKEDIT string pool"). Without debug info to begin with, stripping saves about 1 %.
+[profile.release]
+strip = false

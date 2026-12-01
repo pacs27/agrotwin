@@ -127,34 +127,46 @@ public register. Open any of them from **Examples** in the editor.
 
 ## Install
 
-agrotwin runs in Docker, so you need nothing else: no Rust, Python or GDAL. Install
-[Docker Desktop](https://www.docker.com/products/docker-desktop/) (or Docker Engine on Linux),
-start it, then run:
-
-**macOS and Linux**
+One command, with nothing else to install first: no Rust, no GDAL. With
+[uv](https://docs.astral.sh/uv/getting-started/installation/):
 
 ```sh
-git clone https://github.com/pacs27/agrotwin.git && cd agrotwin && ./install.sh
+uv tool install agrotwin
+agrotwin app
 ```
 
-**Windows** (Command Prompt)
+(or `pipx install agrotwin`). The editor opens in your browser at http://127.0.0.1:8765, on your
+folder `~/agrotwin`, which holds your twins, flows and functions. Pick an example and press
+**Run**. To update: `uv tool upgrade agrotwin`.
 
-```bat
-git clone https://github.com/pacs27/agrotwin.git && cd agrotwin && install.cmd
-```
+The package carries the engine, the editor, GDAL, PROJ and GEOS, for macOS 14+ on Apple silicon
+and Linux (x86_64 and arm64, glibc 2.39+: Ubuntu 24.04, Debian 13, Fedora 40 and later), with
+Python 3.12 or newer.
 
-Then open it:
+<details>
+<summary><b>Windows, an Intel Mac or an older Linux: Docker</b></summary>
+
+With [Docker Desktop](https://www.docker.com/products/docker-desktop/) (or Docker Engine on
+Linux) running:
 
 ```sh
+docker run --rm -p 8766:8766 -v "$PWD:/twin" -e AGROTWIN_TOKEN=change-me ghcr.io/pacs27/agrotwin
+```
+
+runs the `field.twin.yaml` of the current folder as a service. For the editor, the installer
+builds the image and puts an `agrotwin` command on your path:
+
+```sh
+git clone https://github.com/pacs27/agrotwin.git && cd agrotwin && ./install.sh   # install.cmd on Windows
 agrotwin
 ```
 
-The editor opens at http://127.0.0.1:8765 on your folder `~/agrotwin`, which holds your twins,
-flows and functions. To update, run the installer again. The first build
-takes a while because it compiles the engine.
+The first build takes a while because it compiles the engine.
+
+</details>
 
 <details>
-<summary><b>Without Docker, from source</b></summary>
+<summary><b>From source</b></summary>
 
 Needs [`just`](https://github.com/casey/just), [`uv`](https://docs.astral.sh/uv/), `pnpm`, a
 Rust toolchain, CMake and GDAL (`brew install gdal` or `apt install libgdal-dev libclang-dev`).

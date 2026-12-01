@@ -25,18 +25,18 @@ onnx = ["agrotwin-engine/onnx"]
 epanet = ["dep:agrotwin-epanet"]
 
 [dependencies]
-agrotwin-engine = { path = "../../engine", version = "0.0.0" }
-agrotwin-aquacrop = { path = "../../plugins/aquacrop", version = "0.0.0" }
-agrotwin-epanet = { path = "../../plugins/epanet", version = "0.0.0", optional = true }
+agrotwin-engine = { path = "../../engine", version = "0.1.0" }
+agrotwin-aquacrop = { path = "../../plugins/aquacrop", version = "0.1.0" }
+agrotwin-epanet = { path = "../../plugins/epanet", version = "0.1.0", optional = true }
 # The Google Earth Engine plugin (`gee/image@1`), which reads through GDAL.
-agrotwin-gee = { path = "../../plugins/gee", version = "0.0.0", optional = true }
+agrotwin-gee = { path = "../../plugins/gee", version = "0.1.0", optional = true }
 # Sentinel-2 from the Copernicus Data Space (`cdse/sentinel2@1`), which reads through GDAL.
-agrotwin-cdse = { path = "../../plugins/cdse", version = "0.0.0", optional = true }
-agrotwin-sigpac = { path = "../../plugins/sigpac", version = "0.0.0", optional = true }
-agrotwin-eucropmap = { path = "../../plugins/eucropmap", version = "0.0.0", optional = true }
-agrotwin-drone = { path = "../../plugins/drone", version = "0.0.0", optional = true }
+agrotwin-cdse = { path = "../../plugins/cdse", version = "0.1.0", optional = true }
+agrotwin-sigpac = { path = "../../plugins/sigpac", version = "0.1.0", optional = true }
+agrotwin-eucropmap = { path = "../../plugins/eucropmap", version = "0.1.0", optional = true }
+agrotwin-drone = { path = "../../plugins/drone", version = "0.1.0", optional = true }
 # WhiteboxTools as ops (`whitebox/*`), run in the geolibre program the user installs.
-agrotwin-whitebox = { path = "../../plugins/whitebox", version = "0.0.0", optional = true }
+agrotwin-whitebox = { path = "../../plugins/whitebox", version = "0.1.0", optional = true }
 # One wheel for every Python from 3.12 on (the stable ABI), not one per version.
 pyo3 = { version = "0.29", features = ["abi3-py312"] }
 serde_json = "1"

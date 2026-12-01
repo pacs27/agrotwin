@@ -13,7 +13,7 @@ publish = false
 gdal = ["agrotwin-engine/gdal"]
 
 [dependencies]
-agrotwin-engine = { path = "../../engine", version = "0.0.0" }
+agrotwin-engine = { path = "../../engine", version = "0.1.0" }
 # The EPANET 2.3 C library (built from source, which needs CMake) and its safe bindings.
 epanet = "0.3"
 serde_json = "1"

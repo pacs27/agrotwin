@@ -10,7 +10,7 @@ publish = false
 
 [dependencies]
 # HTTP through GDAL's curl (`connectors::Http`).
-agrotwin-engine = { path = "../../engine", version = "0.0.0", features = ["gdal"] }
+agrotwin-engine = { path = "../../engine", version = "0.1.0", features = ["gdal"] }
 serde_json = "1"
 # The file name of a kept answer: the SHA-256 of its address.
 sha2 = "0.10"

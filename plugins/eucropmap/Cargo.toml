@@ -9,9 +9,9 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-agrotwin-engine = { path = "../../engine", version = "0.0.0", features = ["gdal"] }
+agrotwin-engine = { path = "../../engine", version = "0.1.0", features = ["gdal"] }
 # The maps are Cloud Optimized GeoTIFFs, warped onto the field's grid by GDAL.
-agrotwin-gdal = { path = "../../engine/gdal-io", version = "0.0.0" }
+agrotwin-gdal = { path = "../../engine/gdal-io", version = "0.1.0" }
 serde_json = "1"
 
 [lints]

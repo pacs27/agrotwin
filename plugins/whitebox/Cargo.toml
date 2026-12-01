@@ -12,7 +12,7 @@ publish = false
 # separate executable the user installs, because part of what it links is under the AGPL.
 # Its inputs and outputs are GeoTIFFs, read and written through GDAL.
 [dependencies]
-agrotwin-engine = { path = "../../engine", version = "0.0.0", features = ["gdal"] }
+agrotwin-engine = { path = "../../engine", version = "0.1.0", features = ["gdal"] }
 serde_json = "1"
 
 [lints]

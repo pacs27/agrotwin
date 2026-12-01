@@ -8,7 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-agrotwin-gdal = { path = "gdal-io", version = "0.0.0", optional = true }
+agrotwin-gdal = { path = "gdal-io", version = "0.1.0", optional = true }
 # Vector geometry (union, intersection, difference, buffer of shapes), through the GEOS C library.
 geos = { version = "11", optional = true, features = ["v3_8_0"] }
 # SHA-256 of cache keys, with the processor's SHA instructions where it has them.

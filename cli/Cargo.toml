@@ -14,15 +14,15 @@ geos = ["agrotwin-engine/geos"]
 onnx = ["agrotwin-engine/onnx"]
 
 [dependencies]
-agrotwin-engine = { path = "../engine", version = "0.0.0" }
-agrotwin-epanet = { path = "../plugins/epanet", version = "0.0.0" }
-agrotwin-aquacrop = { path = "../plugins/aquacrop", version = "0.0.0" }
-agrotwin-gee = { path = "../plugins/gee", version = "0.0.0", optional = true }
-agrotwin-cdse = { path = "../plugins/cdse", version = "0.0.0", optional = true }
-agrotwin-sigpac = { path = "../plugins/sigpac", version = "0.0.0", optional = true }
-agrotwin-eucropmap = { path = "../plugins/eucropmap", version = "0.0.0", optional = true }
-agrotwin-drone = { path = "../plugins/drone", version = "0.0.0", optional = true }
-agrotwin-whitebox = { path = "../plugins/whitebox", version = "0.0.0", optional = true }
+agrotwin-engine = { path = "../engine", version = "0.1.0" }
+agrotwin-epanet = { path = "../plugins/epanet", version = "0.1.0" }
+agrotwin-aquacrop = { path = "../plugins/aquacrop", version = "0.1.0" }
+agrotwin-gee = { path = "../plugins/gee", version = "0.1.0", optional = true }
+agrotwin-cdse = { path = "../plugins/cdse", version = "0.1.0", optional = true }
+agrotwin-sigpac = { path = "../plugins/sigpac", version = "0.1.0", optional = true }
+agrotwin-eucropmap = { path = "../plugins/eucropmap", version = "0.1.0", optional = true }
+agrotwin-drone = { path = "../plugins/drone", version = "0.1.0", optional = true }
+agrotwin-whitebox = { path = "../plugins/whitebox", version = "0.1.0", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

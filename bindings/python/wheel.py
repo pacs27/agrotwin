@@ -10,7 +10,7 @@ the flows hub the installed app signs in to by default (`agrotwin/cloud.py`).
 The wheel only installs where the bundled libraries run: a Homebrew GDAL is built for the macOS
 it was built on, so the wheel says that macOS or newer in its name; on Linux, the glibc of the
 machine (the `Dockerfile` builds it on Ubuntu 24.04). One `abi3` wheel serves Python 3.12 and
-newer. The release workflow kept for later (`packaging/release.yml`) runs this same script.
+newer. The release workflow (`.github/workflows/release.yml`) runs this same script.
 
     uv run --no-project --python 3.12 bindings/python/wheel.py [--out DIR]
 """
