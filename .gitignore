@@ -38,6 +38,8 @@ node_modules/
 
 # --- Data and caches (never in the repo; small fixtures live in tests/ via the exceptions below) ---
 data/
+# SIGPAC's crop codes (a public table), built into the plugin.
+!plugins/sigpac/data/
 cache/
 *.tif
 *.tiff

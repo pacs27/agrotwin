@@ -139,7 +139,7 @@ agrotwin app
 folder `~/agrotwin`, which holds your twins, flows and functions. Pick an example and press
 **Run**. To update: `uv tool upgrade agrotwin`.
 
-The package carries the engine, the editor, GDAL, PROJ and GEOS, for macOS 14+ on Apple silicon
+The package carries the engine, the editor, GDAL, PROJ and GEOS, for macOS 15+ on Apple silicon
 and Linux (x86_64 and arm64, glibc 2.39+: Ubuntu 24.04, Debian 13, Fedora 40 and later), with
 Python 3.12 or newer.
 

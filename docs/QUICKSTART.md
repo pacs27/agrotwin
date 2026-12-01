@@ -11,7 +11,7 @@ Prefer pictures? The [tutorial](TUTORIAL.md) walks through the editor with scree
 
 ## 1. Install
 
-With [uv](https://docs.astral.sh/uv/getting-started/installation/) (macOS 14+ on Apple silicon,
+With [uv](https://docs.astral.sh/uv/getting-started/installation/) (macOS 15+ on Apple silicon,
 or Linux with glibc 2.39+):
 
 ```sh

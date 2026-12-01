@@ -49,7 +49,7 @@ jobs:
 
   macos:
     needs: version
-    runs-on: macos-14  # the wheel says this macOS or newer, from Homebrew's GDAL built for it
+    runs-on: macos-15  # the wheel says this macOS or newer, from Homebrew's GDAL built for it
     steps:
       - uses: actions/checkout@v5
       - name: The flows hub the app signs in to (repository variables; the key is the public one)
