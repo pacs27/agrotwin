@@ -24,7 +24,7 @@ libloading = "0.8"
 wasmi = { version = "2", features = ["portable-dispatch"] }
 # A maintained fork of serde_yaml (unsafe-libyaml, its parser, is unmaintained: RUSTSEC-2024-0449).
 serde_yaml_ng = { package = "serde_norway", version = "0.9" }
-ort = { version = "=2.0.0-rc.13", optional = true }
+ort = { version = "=2.0.0-rc.15", optional = true }
 
 [dev-dependencies]
 # Test modules written in the WebAssembly text format.
