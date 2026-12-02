@@ -164,14 +164,14 @@ docker run --rm -p 8766:8766 -v "$PWD:/twin" -e AGROTWIN_TOKEN=change-me ghcr.io
 ```
 
 runs the `field.twin.yaml` of the current folder as a service. For the editor, the installer
-builds the image and puts an `agrotwin` command on your path:
+downloads the same image and puts an `agrotwin` command on your path:
 
 ```sh
 git clone https://github.com/pacs27/agrotwin.git && cd agrotwin && ./install.sh   # install.cmd on Windows
 agrotwin
 ```
 
-The first build takes a while because it compiles the engine.
+Run the installer again to update. `--build` builds the image from the source instead.
 
 </details>
 

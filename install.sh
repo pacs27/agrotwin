@@ -1,7 +1,8 @@
 #!/bin/sh
 # Installs agrotwin on macOS or Linux with one command: `./install.sh` from this folder.
-# It builds the image with Docker (the engine, GDAL and the editor inside; no Rust or Python
+# It downloads the released image (the engine, GDAL and the editor inside; no Rust or Python
 # needed here) and puts the command `agrotwin` in ~/.local/bin. Running it again updates agrotwin.
+# `./install.sh --build` builds the image from this folder instead (it compiles the engine).
 set -eu
 cd "$(dirname "$0")"
 
@@ -13,16 +14,26 @@ docker info >/dev/null 2>&1 || {
   echo "Docker is installed but not running: start it, wait until it says it is running, and run ./install.sh again."
   exit 1
 }
-docker buildx version >/dev/null 2>&1 || {
-  echo "Docker's buildx plugin is missing: install or update it (Docker Desktop ships it; on Linux, the docker-buildx package) and run ./install.sh again."
-  exit 1
-}
 
-echo "Building agrotwin (the first time takes a while: it compiles the engine)..."
-DOCKER_BUILDKIT=1 docker build -t agrotwin . || {
-  echo "The build failed: the lines above say why."
-  exit 1
-}
+IMAGE=ghcr.io/pacs27/agrotwin:latest
+if [ "${1:-}" = "--build" ]; then
+  docker buildx version >/dev/null 2>&1 || {
+    echo "Docker's buildx plugin is missing: install or update it (Docker Desktop ships it; on Linux, the docker-buildx package) and run ./install.sh --build again."
+    exit 1
+  }
+  echo "Building agrotwin (this takes a while: it compiles the engine)..."
+  DOCKER_BUILDKIT=1 docker build -t agrotwin . || {
+    echo "The build failed: the lines above say why."
+    exit 1
+  }
+else
+  echo "Downloading agrotwin ($IMAGE)..."
+  docker pull "$IMAGE" || {
+    echo "The download failed: the lines above say why. ./install.sh --build builds the image here instead."
+    exit 1
+  }
+  docker tag "$IMAGE" agrotwin
+fi
 
 BIN="$HOME/.local/bin"
 mkdir -p "$BIN"
