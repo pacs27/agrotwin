@@ -5,7 +5,6 @@
 *.pem
 *.key
 secrets/
-.claude/settings.local.json
 CLAUDE.local.md
 cloud/hub.local
 cloud/hub.remote
