@@ -27,6 +27,21 @@
   <img src="docs/images/hero.webp" alt="The agrotwin editor in dark mode: the palette of sources on the left; at the top the twin's graph (two Sentinel-2 searches, NDVI before and after a hailstorm, the drop, the damaged patches), each box with its result; below, the NDVI drop over the field on a satellite map; on the right, the selected step's settings" width="100%">
 </p>
 
+<p align="center">
+  <img src="docs/images/demo.webp" alt="The editor running a twin: the NDVI of a maize field from Sentinel-2, shown on the map image by image from the bare soil of May to the closed canopy of July, then its mean over the field as a curve in the Chart tab" width="800"><br>
+  <sub>A maize field's NDVI from Sentinel-2, image by image from May to July, and its mean over the field (<code>examples/ndvi_mean_per_image.twin.yaml</code>).</sub>
+</p>
+
+**Try it** (macOS on Apple silicon or Linux; needs only [uv](https://docs.astral.sh/uv/getting-started/installation/)):
+
+```sh
+uv tool install agrotwin
+agrotwin app
+```
+
+The editor opens in your browser. Pick an example and press **Run**. On Windows or an Intel
+Mac, run it in Docker instead; see [Install](#install).
+
 ## Why agrotwin
 
 - **Share in one click, reuse in one box.** Publish a twin to **agrotwin cloud**, a free hub
