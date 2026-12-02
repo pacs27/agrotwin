@@ -1,22 +1,37 @@
 #!/bin/sh
-# Installs agrotwin on macOS or Linux with one command: `./install.sh` from this folder.
+# Installs agrotwin on macOS or Linux with one command, from a clone (`./install.sh`) or
+# without one:
+#
+#   curl -fsSL https://raw.githubusercontent.com/pacs27/agrotwin/main/install.sh | sh
+#
 # It downloads the released image (the engine, GDAL and the editor inside; no Rust or Python
 # needed here) and puts the command `agrotwin` in ~/.local/bin. Running it again updates agrotwin.
 # `./install.sh --build` builds the image from this folder instead (it compiles the engine).
 set -eu
-cd "$(dirname "$0")"
+RAW=https://raw.githubusercontent.com/pacs27/agrotwin/main
+# Run from a clone, the files next to this script are used; piped to sh, they are downloaded.
+if [ -f "$0" ] && [ -f "$(dirname "$0")/packaging/agrotwin.sh" ]; then
+  cd "$(dirname "$0")"
+  CLONE=1
+else
+  CLONE=0
+fi
 
 command -v docker >/dev/null 2>&1 || {
-  echo "agrotwin needs Docker: install Docker Desktop (https://www.docker.com/products/docker-desktop/) or Docker Engine, and run ./install.sh again."
+  echo "agrotwin needs Docker: install Docker Desktop (https://www.docker.com/products/docker-desktop/) or Docker Engine, and run the installer again."
   exit 1
 }
 docker info >/dev/null 2>&1 || {
-  echo "Docker is installed but not running: start it, wait until it says it is running, and run ./install.sh again."
+  echo "Docker is installed but not running: start it, wait until it says it is running, and run the installer again."
   exit 1
 }
 
 IMAGE=ghcr.io/pacs27/agrotwin:latest
 if [ "${1:-}" = "--build" ]; then
+  [ "$CLONE" = 1 ] || {
+    echo "--build needs the source: git clone https://github.com/pacs27/agrotwin.git, then ./install.sh --build in it."
+    exit 1
+  }
   docker buildx version >/dev/null 2>&1 || {
     echo "Docker's buildx plugin is missing: install or update it (Docker Desktop ships it; on Linux, the docker-buildx package) and run ./install.sh --build again."
     exit 1
@@ -37,7 +52,14 @@ fi
 
 BIN="$HOME/.local/bin"
 mkdir -p "$BIN"
-cp packaging/agrotwin.sh "$BIN/agrotwin"
+if [ "$CLONE" = 1 ]; then
+  cp packaging/agrotwin.sh "$BIN/agrotwin"
+else
+  curl -fsSL "$RAW/packaging/agrotwin.sh" -o "$BIN/agrotwin" || {
+    echo "Could not download $RAW/packaging/agrotwin.sh"
+    exit 1
+  }
+fi
 chmod +x "$BIN/agrotwin"
 
 echo

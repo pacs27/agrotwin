@@ -34,8 +34,19 @@ uv tool install agrotwin
 agrotwin app
 ```
 
-The editor opens in your browser. Pick an example and press **Run**. On Windows or an Intel
-Mac, run it in Docker instead; see [Install](#install).
+The editor opens in your browser. Pick an example and press **Run**.
+
+On Windows, an Intel Mac or an older Linux, it runs in Docker. With
+[Docker Desktop](https://www.docker.com/products/docker-desktop/) running, install it once and
+then run `agrotwin` in a new terminal:
+
+```powershell
+irm https://raw.githubusercontent.com/pacs27/agrotwin/main/install.ps1 | iex   # Windows (PowerShell)
+```
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/pacs27/agrotwin/main/install.sh | sh   # macOS, Linux
+```
 
 ## Why agrotwin
 
@@ -164,14 +175,9 @@ docker run --rm -p 8766:8766 -v "$PWD:/twin" -e AGROTWIN_TOKEN=change-me ghcr.io
 ```
 
 runs the `field.twin.yaml` of the current folder as a service. For the editor, the installer
-downloads the same image and puts an `agrotwin` command on your path:
-
-```sh
-git clone https://github.com/pacs27/agrotwin.git && cd agrotwin && ./install.sh   # install.cmd on Windows
-agrotwin
-```
-
-Run the installer again to update. `--build` builds the image from the source instead.
+above downloads the same image and puts an `agrotwin` command on your path.
+Run it again to update. From a clone, `./install.sh` (`install.cmd` on Windows) does the same,
+and `--build` builds the image from the source instead.
 
 </details>
 
